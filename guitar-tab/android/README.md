@@ -1,0 +1,135 @@
+# GuitarTab Studio · 安卓离线版（APK 2.2）
+
+本目录是安卓安装包的源码与构建脚本。产物：
+
+```
+guitar-tab/dist/GuitarTabStudio-android-2.2-offline.apk
+```
+
+- 包名：`com.guitartab.studio`；versionCode 4 / versionName 2.2
+- minSdk 24（Android 7.0）/ targetSdk 34；debug 签名（APK Signature Scheme v2/v3）
+- 大小 9,567,383 字节；SHA-256 见 `guitar-tab/dist/SHA256SUMS.txt`
+
+## 1. 这是什么
+
+- **完全离线**：APK 内置 Pyodide 0.28.2（CPython 3.13.2 + numpy 2.2.5，WebAssembly）与全部前端/后端代码；
+  安装后不需要电脑、不需要联网、不需要局域网服务，音频分析与 TAB 生成全部在手机上完成。
+- 界面与桌面版/网页版一致：TAB、音符（默认折叠 5 行）、指板、和弦解读、效果器参数、播放高亮、乐器（电吉他/木吉他）、调弦（7 套）/变调夹/量化/BPM、卡片折叠。
+- 木吉他模式：选择「木吉他（原声）」后，和弦/TAB/指板完整可用；效果器参数仅作音色参考（原声模式说明），内置 `demo_acoustic.wav` 示例。
+- 支持 wav / mp3 / flac / m4a / ogg / webm 上传，支持手机麦克风录音（本地 `127.0.0.1` 属于安全上下文）。
+- TXT / JSON 导出保存到系统「下载 / GuitarTab」目录（Android 10+ 走 MediaStore，旧系统走应用下载目录）。
+
+## 2. 安装
+
+1. 把 `GuitarTabStudio-android-2.2-offline.apk` 传到手机（数据线、微信文件传输、网盘均可）。
+2. 在手机上点开 APK，按提示允许「安装未知应用」。
+   - APK 使用 **debug 签名**（仅自用/内测）。Play Protect 若提示未知来源，请选择仍要安装。
+3. 安装后桌面出现「GuitarTab Studio」图标，首次打开会花几秒加载内置 Python 引擎（界面会显示「离线引擎 · 本机运行 · 无需电脑」）。
+
+> 旧版 1.0/2.0/2.1 已从 `dist/` 删除；包名相同，安装 2.2 会覆盖旧版。
+
+## 3. 使用
+
+1. 打开 App；等状态栏显示「离线引擎 · 本机运行 · 无需电脑」。
+2. 在「2 · 参数」先选择乐器（电吉他 / 木吉他（原声）），再点「拖拽音频到这里」选择手机里的音频，或点「● 录音」（首次会请求麦克风权限），或「载入示例」。
+3. 分析完成后查看六线 TAB、音符、指板、和弦解读与效果器参数；可折叠卡片、播放试听、修改参数后点「重新分析」。
+4. 「导出 TXT / 导出 JSON」会保存到系统「下载 / GuitarTab」。
+
+### 常见问题
+
+- **一直显示「离线引擎未就绪」/ 页面空白**：多为系统 WebView 过旧或损坏。到应用商店更新「Android System WebView」或 Chrome，再重开 App。
+  本 App 需要 WebView 支持 WebAssembly（Android 8+ 通常满足；Android 7 旧机型请先更新 WebView）。
+- **录音按钮无反应**：请在系统设置里给「GuitarTab Studio」麦克风权限；或改用「选择音频文件」。
+- **导出找不到文件**：Android 10+ 在系统「文件」App →「下载」→「GuitarTab」；旧系统在 `Android/data/com.guitartab.studio/files/Download/GuitarTab`。
+- **分析很慢/闪退**：Pyodide + numpy 需要约 300 MB 内存；低内存旧机建议先关闭其他 App。8 秒示例在电脑 Chromium 约 0.4–1 秒，
+  手机上会明显更慢（估算数秒），属正常。
+- **完全没有联网也能用**：App 只在本机 `127.0.0.1` 起一个只读资源服务给 WebView 使用，不访问外网。
+
+## 4. 权限与安全
+
+- `INTERNET`：只用于本机回环 `http://127.0.0.1:<随机端口>` 加载内置前端/Pyodide 资源，不会上传任何音频或数据。
+- `RECORD_AUDIO`：仅在你点「● 录音」时请求；可拒绝，拒绝后仍可用文件上传。
+- 应用不申请存储写权限：导出通过 MediaStore（Android 10+）或应用专属目录完成。
+
+## 5. 重新构建
+
+构建工具链（本机已安装，非仓库内容）：`C:\Users\82072\AppData\Local\AndroidBuild`
+（Corretto JDK 17 + Android SDK platform-34 / build-tools 34.0.0 + debug.keystore）。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File guitar-tab\android\build_apk.ps1
+```
+
+流程：
+
+1. `stage_www.ps1`：先清空 `android/assets/www/`，再把 `frontend/`（index.html、styles.css、app.js、offline.js、manifest、图标、demo.wav）、
+   `backend/`（含 `constants.py`、`frames.py`、`pipeline.py`、`offline_entry.py`）与 `assets/demo_riff.wav`、`assets/demo_acoustic.wav`
+   复制到 `android/assets/www/`，并复制 `pyodide/` 运行时（见下）。
+2. `aapt2 compile/link`（资源 + Manifest，versionCode 4 / versionName 2.2）。
+3. `javac`（android.jar）→ `d8` → 写入 `classes.dex`。
+4. 以正斜杠路径把 `assets/www/**` 写入 APK（避免 Windows 下 aapt2 生成反斜杠资源名）。
+5. `zipalign` → `apksigner`（debug keystore）→ 输出 `dist/GuitarTabStudio-android-2.2-offline.apk`。
+
+签名证书：`C:\Users\82072\AppData\Local\AndroidBuild\debug.keystore`（`androiddebugkey`，口令 `android`）。
+
+### Pyodide 运行时（离线内置）
+
+`android/assets/www/pyodide/` 需要以下文件（来自 Pyodide 0.28.2 官方发行）：
+
+| 文件 | 字节 |
+| --- | --- |
+| `pyodide.js` | 17,340 |
+| `pyodide.asm.js` | 1,072,977 |
+| `pyodide.asm.wasm` | 8,645,911 |
+| `python_stdlib.zip` | 2,416,715 |
+| `pyodide-lock.json` | 109,732 |
+| `numpy-2.2.5-cp313-cp313-pyodide_2025_0_wasm32.whl` | 3,109,648 |
+
+`stage_www.ps1` 只把这些文件复制进 `www/pyodide/`（不打包其他包），保证 APK 体积可控。
+
+### 构建后静态验收
+
+本机无 Android 设备/模拟器，构建脚本会执行并建议人工复核：
+
+```powershell
+# 签名
+& "...\build-tools\34.0.0\apksigner.bat" verify --verbose dist\GuitarTabStudio-android-2.2-offline.apk
+# 清单/版本/权限
+& "...\build-tools\34.0.0\aapt2.exe" dump badging dist\GuitarTabStudio-android-2.2-offline.apk
+# 类
+& "...\build-tools\34.0.0\dexdump.exe" classes.dex | findstr "MainActivity AssetServer LocalBridge"
+```
+
+另需检查 APK 内 `assets/www` 条目全部使用正斜杠、包含 `index.html / static/ / backend/ / pyodide/ / assets/demo_riff.wav / assets/demo_acoustic.wav`，
+且不含任何 `test-*.html` 或 `__pycache__`。离线前端可在电脑 Chromium 打开 `?offline=1` 做同构验收（见仓库根 README）。
+
+## 6. 架构速览
+
+- `java/com/guitartab/studio/MainActivity.java`：启动 `AssetServer`，WebView 加载
+  `http://127.0.0.1:<port>/?offline=1&app=android`；文件选择、录音权限、返回键、菜单。
+- `AssetServer.java`：只绑定 `127.0.0.1` 的极简只读 HTTP 服务（4 个 daemon 线程），从 APK 的 `assets/www/` 读文件；
+  无目录遍历、无写接口；`no-store` 缓存策略。
+- `LocalBridge.java`：`GTSAndroid.saveText(filename, text)` → 系统下载目录（MediaStore / 应用目录），供 TXT/JSON 导出。
+- 前端 `static/offline.js`：加载 `pyodide.js` → `loadPackage('numpy')` → 把内置 `backend/*.py` 写入 Pyodide 虚拟文件系统 →
+  音频解码（WAV 自研 / 其他格式交给 Web Audio）→ 重采样 22050 → 写 float32 → 调用 `backend.offline_entry.transcribe_f32` → 返回与桌面相同的 JSON。
+- 后端：`backend/pipeline.transcribe_samples` 与 HTTP 版共用同一套 onset/pitch/tab/chords/effects。
+
+## 7. 版本记录
+
+- **2.2 木吉他/乐器模式（2026-12-13）**：三端同步新增乐器选择（电吉他/木吉他（原声））、7 套调弦（新增 DADGAD / Open D / Open G）、
+  内置 `demo_acoustic.wav` 示例与木吉他效果器说明；APK `dist/GuitarTabStudio-android-2.2-offline.apk`，9,567,383 字节，
+  SHA-256 `45B22E53CA2BA12C24C2E4DA60F4FDEF72AEDF7AA419516BA44ADC0F298EFE89`；versionCode 4 / versionName 2.2，
+  minSdk 24 / targetSdk 34，debug v2/v3；内置 Pyodide 0.28.2 + numpy 2.2.5 与新版 Web 资源（42 条目 / 31 assets，含 acoustic demo，无测试页）；
+  全量 278 项测试通过；旧 `2.1` APK 已删除。
+- **2.1 视觉升级（2026-12-13）**：三端统一 UI v2 视觉（品牌顶栏、卡片层级、和弦渐变卡、效果器双列对比条、
+  移动端卡片头折行与双列和弦图）；APK `dist/GuitarTabStudio-android-2.1-offline.apk`，9,239,622 字节，
+  SHA-256 `88C1FC68E47524997E201531ED554FD32680A05004A4964D85C8A894F7CFA642`；versionCode 3 / versionName 2.1，
+  minSdk 24 / targetSdk 34，debug v2/v3；内置 Pyodide 0.28.2 + numpy 2.2.5 与新版 Web 资源（41 条目 / 30 assets，无测试页）；
+  全量 273 项测试通过；旧 `2.0` APK 已删除。
+- **2.0 离线版（2026-12-12）**：内置 Pyodide 0.28.2 + numpy 2.2.5；本机回环资源服务；离线分析、手机录音、
+  TXT/JSON 导出到「下载/GuitarTab」；WebAssembly 能力检测与 `largeHeap`；深色 ActionBar/图标。
+  APK 9,239,622 字节，SHA-256 `EEF75B471B8A0CC9960842B16756AE5F79FDCAF4A502293D47DA5F57CEB87B2D`。
+  静态验收：`aapt2 badging`（com.guitartab.studio / 2.0 / minSdk 24 / targetSdk 34）、`apksigner` v2/v3、`dexdump` 类齐全、
+  APK 内资源 41 项且无测试页；离线 Chromium 实测 demo 31 音符/4 小节/12 和弦/6 参数，TAB 与桌面 golden 完全一致。
+  本机无真机/模拟器，未做真机安装与性能实测。
+- **1.0 LAN 客户端（2026-12-12，已删除）**：WebView 加载电脑端 `--lan` 页面；被 2.0 离线版取代，旧 APK 已从 `dist/` 删除。

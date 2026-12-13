@@ -1,0 +1,65 @@
+# GuitarTab Studio
+
+**音频 → 电吉他 / 木吉他六线 TAB**：上传或录制一段音乐，自动提取单声部旋律、生成六线 ASCII TAB、指板位置、和弦解读与效果器参数参考。
+
+本项目是 Windows 本地离线应用，提供三种使用形态：
+
+- **Web / 移动网页**：guitar-tab\start.cmd（本机浏览器），或 guitar-tab\start-mobile.cmd（同一 Wi-Fi 下手机访问）
+- **Windows 桌面版**：guitar-tab\start-desktop.cmd（Tkinter，独立于浏览器，支持高 DPI）
+- **Android 离线 APK**：内置 Pyodide + numpy，完全在手机本地分析，无需电脑/网络
+
+> 完整工程位于 [guitar-tab/](guitar-tab/) 子目录。仓库保留该层级，文档中的 `guitar-tab\...` 命令可直接从仓库根复制运行。
+
+## 快速开始
+
+`at
+git clone https://github.com/82072578-tech/guitar-tab-studio.git
+cd guitar-tab-studio
+guitar-tab\start.cmd            :: Web 版，自动打开浏览器
+guitar-tab\start-desktop.cmd    :: Windows 桌面版
+`
+
+依赖：Windows + Python 3.12（或 DSH 内置 Python）+ ffmpeg（非 WAV 格式需要）。
+可选增强：guitar-tab\setup_deps.cmd 安装 scipy / soundfile / librosa。
+
+**Android 安装包**：[guitar-tab/dist/GuitarTabStudio-android-2.2-offline.apk](guitar-tab/dist/GuitarTabStudio-android-2.2-offline.apk)
+（9,567,383 字节，SHA-256 见 [SHA256SUMS.txt](guitar-tab/dist/SHA256SUMS.txt)，debug 签名 v2/v3）。
+
+## 功能
+
+- 音频格式：wav / mp3 / flac / m4a / ogg / webm；手机麦克风录音（安全上下文）
+- 电吉他 / 木吉他（原声）模式；标准、Drop D、降半音、D 标准、DADGAD、Open D、Open G 共 7 套调弦
+- 起音检测、单声部音高追踪（YIN）、节奏估计、吉他指法 DP、六线 ASCII TAB
+- 和弦解读（启发式，实验性）、效果器参数估计（启发式，仅供参考）
+- 波形播放、音符/指板/TAB 联动高亮、TXT / JSON 导出
+- 可折叠结果卡片；响应式移动布局；桌面版高 DPI 清晰渲染
+
+## 文档
+
+- 使用说明：[guitar-tab/README.md](guitar-tab/README.md)
+- 规格与接口契约：[guitar-tab/SPEC.md](guitar-tab/SPEC.md)
+- 安卓离线版：[guitar-tab/android/README.md](guitar-tab/android/README.md)
+- 环境勘察：[guitar-tab/docs/ENV.md](guitar-tab/docs/ENV.md)
+
+## 截图
+
+| Web / 桌面 | 移动端 |
+| --- | --- |
+| ![桌面版](guitar-tab/artifacts/desktop/desktop-main.png) | ![移动端](guitar-tab/artifacts/mobile/mobile-390-top.png) |
+| ![木吉他](guitar-tab/artifacts/acoustic/web-acoustic-1280.png) | ![移动端结果](guitar-tab/artifacts/mobile/mobile-390-results.png) |
+
+## 测试
+
+`at
+guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab
+`
+
+当前 **278 项**测试通过（Windows，Python 3.12.14 + numpy 2.3.5）。Android 侧无真机/模拟器，交付前完成构建、签名、APK 资源检查与桌面 Chromium 离线同构验证。
+
+## 许可
+
+本仓库目前未指定开源许可证（默认保留所有权利）。如需允许他人复制、修改、分发，请补充 LICENSE（如 MIT / Apache-2.0）。
+
+---
+
+维护者：[@82072578-tech](https://github.com/82072578-tech)

@@ -1,0 +1,257 @@
+/* GuitarTab Studio 离线分析引擎（Android / Pyodide 版）。
+ *
+ * 仅在 `?offline=1` 时由 app.js 动态加载。全部计算在浏览器内完成：
+ *   Web Audio / WAV 解析 → 单声道 22050 Hz 重采样 → Pyodide(CPython)+numpy
+ *   → backend.pipeline（与桌面/HTTP 完全同一套 Python 实现）。
+ *
+ * 对外接口：window.GTSOffline = { preload, transcribe, version }
+ */
+'use strict';
+
+(function () {
+  var PYODIDE_DIR = '/pyodide/';
+  var BACKEND_FILES = [
+    '__init__.py',
+    'constants.py',
+    'frames.py',
+    'onset.py',
+    'pitch.py',
+    'tab.py',
+    'chords.py',
+    'effects.py',
+    'pipeline.py',
+    'offline_entry.py',
+  ];
+  var TARGET_SR = 22050;
+  var SAMPLES_PATH = '/tmp/guitar-tab-offline.f32';
+  var FLOAT32_BYTES = 4;
+  var enginePromise = null;
+  var audioContext = null;
+
+  function loadScript(src) {
+    return new Promise(function (resolve, reject) {
+      var existing = document.querySelector('script[data-gts-src="' + src + '"]');
+      if (existing) { existing.addEventListener('load', function () { resolve(); }); return; }
+      var script = document.createElement('script');
+      script.src = src;
+      script.async = true;
+      script.setAttribute('data-gts-src', src);
+      script.onload = function () { resolve(); };
+      script.onerror = function () { reject(new Error('无法加载 ' + src)); };
+      document.head.appendChild(script);
+    });
+  }
+
+  function ensureEngine() {
+    if (enginePromise) return enginePromise;
+    enginePromise = (async function () {
+      if (typeof WebAssembly !== 'object' || typeof WebAssembly.instantiate !== 'function') {
+        throw new Error('当前 Android WebView 过旧，不支持 WebAssembly，无法运行离线引擎。请更新「Android System WebView」或使用较新的手机。');
+      }
+      if (typeof window.loadPyodide !== 'function') {
+        await loadScript(PYODIDE_DIR + 'pyodide.js');
+      }
+      var py = await window.loadPyodide({ indexURL: PYODIDE_DIR });
+      await py.loadPackage('numpy');
+      py.FS.mkdirTree('/home/pyodide/backend');
+      for (var index = 0; index < BACKEND_FILES.length; index += 1) {
+        var name = BACKEND_FILES[index];
+        var response = await fetch('/backend/' + name, { cache: 'no-store' });
+        if (!response.ok) throw new Error('缺少离线模块 /backend/' + name + '（HTTP ' + response.status + '）');
+        py.FS.writeFile('/home/pyodide/backend/' + name, await response.text());
+      }
+      py.runPython("import sys\nif '/home/pyodide' not in sys.path: sys.path.insert(0, '/home/pyodide')");
+      var status = JSON.parse(py.runPython(
+        "import backend.offline_entry as oe\noe.status()"
+      ));
+      return { py: py, status: status };
+    })();
+    enginePromise.catch(function () { enginePromise = null; });
+    return enginePromise;
+  }
+
+  /* ------------------------------------------------------------------ 解码 */
+
+  function decodeWav(buffer) {
+    var view = new DataView(buffer);
+    if (buffer.byteLength < 44) throw new Error('WAV 太短');
+    if (view.getUint32(0, false) !== 0x52494646 || view.getUint32(8, false) !== 0x57415645) {
+      throw new Error('不是 WAV');
+    }
+    var offset = 12;
+    var fmt = null;
+    var dataOffset = -1;
+    var dataSize = 0;
+    while (offset + 8 <= buffer.byteLength) {
+      var id = view.getUint32(offset, false);
+      var size = view.getUint32(offset + 4, true);
+      var body = offset + 8;
+      if (id === 0x666d7420 && body + 16 <= buffer.byteLength) {
+        fmt = {
+          format: view.getUint16(body, true),
+          channels: view.getUint16(body + 2, true),
+          sampleRate: view.getUint32(body + 4, true),
+          blockAlign: view.getUint16(body + 12, true),
+          bits: view.getUint16(body + 14, true),
+        };
+      } else if (id === 0x64617461) {
+        dataOffset = body;
+        dataSize = Math.min(size, buffer.byteLength - body);
+      }
+      offset = body + size + (size % 2);
+    }
+    if (!fmt || dataOffset < 0 || fmt.blockAlign <= 0) throw new Error('WAV 缺少 fmt/data');
+    var frames = Math.floor(dataSize / fmt.blockAlign);
+    if (frames <= 0) throw new Error('WAV 没有采样');
+    var out = new Float32Array(frames);
+    var channels = fmt.channels;
+    var bits = fmt.bits;
+    var format = fmt.format;
+    for (var frame = 0; frame < frames; frame += 1) {
+      var base = dataOffset + frame * fmt.blockAlign;
+      var sum = 0;
+      for (var channel = 0; channel < channels; channel += 1) {
+        var at = base + channel * (bits / 8);
+        if (format === 1) {
+          if (bits === 8) sum += (view.getUint8(at) - 128) / 128;
+          else if (bits === 16) sum += view.getInt16(at, true) / 32768;
+          else if (bits === 24) {
+            var raw24 = view.getUint8(at) | (view.getUint8(at + 1) << 8) | (view.getUint8(at + 2) << 16);
+            if (raw24 & 0x800000) raw24 |= ~0xffffff;
+            sum += raw24 / 8388608;
+          } else if (bits === 32) sum += view.getInt32(at, true) / 2147483648;
+          else throw new Error('不支持的 WAV 位深 ' + bits);
+        } else if (format === 3 && bits === 32) {
+          sum += view.getFloat32(at, true);
+        } else {
+          throw new Error('不支持的 WAV 编码 format=' + format + ' bits=' + bits);
+        }
+      }
+      out[frame] = sum / channels;
+    }
+    return { sampleRate: fmt.sampleRate, samples: out };
+  }
+
+  function getAudioContext() {
+    if (audioContext) return audioContext;
+    var Ctor = window.AudioContext || window.webkitAudioContext;
+    if (!Ctor) throw new Error('当前 WebView 不支持 Web Audio，无法解码该格式');
+    audioContext = new Ctor();
+    return audioContext;
+  }
+
+  async function decodeWithWebAudio(buffer) {
+    var context = getAudioContext();
+    var decoded = await context.decodeAudioData(buffer.slice(0));
+    var channels = decoded.numberOfChannels;
+    var length = decoded.length;
+    var out = new Float32Array(length);
+    for (var channel = 0; channel < channels; channel += 1) {
+      var data = decoded.getChannelData(channel);
+      for (var i = 0; i < length; i += 1) out[i] += data[i];
+    }
+    if (channels > 1) {
+      for (var j = 0; j < length; j += 1) out[j] /= channels;
+    }
+    return { sampleRate: decoded.sampleRate, samples: out };
+  }
+
+  async function resampleTo22050(audio, onProgress) {
+    if (audio.sampleRate === TARGET_SR) return audio.samples;
+    onProgress('正在重采样到 ' + TARGET_SR + ' Hz…');
+    var length = Math.max(1, Math.round(audio.samples.length * TARGET_SR / audio.sampleRate));
+    var OfflineCtor = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    if (!OfflineCtor) throw new Error('当前 WebView 不支持 OfflineAudioContext');
+    var offline = new OfflineCtor(1, length, TARGET_SR);
+    var sourceBuffer;
+    if (typeof AudioBuffer === 'function') {
+      sourceBuffer = new AudioBuffer({
+        length: audio.samples.length,
+        sampleRate: audio.sampleRate,
+        numberOfChannels: 1,
+      });
+    } else {
+      var tmpCtor = window.AudioContext || window.webkitAudioContext;
+      var tmp = new tmpCtor({ sampleRate: audio.sampleRate });
+      sourceBuffer = tmp.createBuffer(1, audio.samples.length, audio.sampleRate);
+      tmp.close();
+    }
+    sourceBuffer.getChannelData(0).set(audio.samples);
+    var source = offline.createBufferSource();
+    source.buffer = sourceBuffer;
+    source.connect(offline.destination);
+    source.start();
+    var rendered = await offline.startRendering();
+    return rendered.getChannelData(0);
+  }
+
+  async function decodeFile(file, onProgress) {
+    onProgress('正在读取音频文件…');
+    var buffer = await file.arrayBuffer();
+    var audio = null;
+    try {
+      audio = decodeWav(buffer);
+    } catch (wavError) {
+      audio = null;
+    }
+    if (!audio) {
+      onProgress('正在解码 ' + (file.name || '音频') + '…');
+      audio = await decodeWithWebAudio(buffer);
+    }
+    if (!audio.samples.length) throw new Error('未能解码出音频样本');
+    var samples = await resampleTo22050(audio, onProgress);
+    if (!samples.length) throw new Error('重采样后音频为空');
+    return samples;
+  }
+
+  /* --------------------------------------------------------------- Pyodide */
+
+  async function transcribe(file, params, onProgress) {
+    var report = typeof onProgress === 'function' ? onProgress : function () {};
+    report('正在启动离线引擎（首次加载约 5–15 秒）…');
+    var engine = await ensureEngine();
+    var py = engine.py;
+    var runtime = engine.status || {};
+    var runtimeLabel = 'Pyodide ' + (runtime.pyodide || runtime.version || '') +
+      ' / Python ' + (runtime.python || '') + ' / numpy ' + (runtime.numpy || '');
+    report('离线引擎就绪（' + runtimeLabel + '）');
+    var samples = await decodeFile(file, report);
+    report('正在本地分析：起音 → 音高 → 指法 → TAB → 和弦/效果器…');
+    var bytes = new Uint8Array(samples.length * FLOAT32_BYTES);
+    var view = new DataView(bytes.buffer);
+    for (var index = 0; index < samples.length; index += 1) {
+      view.setFloat32(index * FLOAT32_BYTES, samples[index], true);
+    }
+    py.FS.writeFile(SAMPLES_PATH, bytes);
+    py.globals.set('gts_path', SAMPLES_PATH);
+    py.globals.set('gts_instrument', String(params.instrument || 'electric'));
+    py.globals.set('gts_tuning', String(params.tuning || 'standard'));
+    py.globals.set('gts_capo', Number(params.capo) || 0);
+    py.globals.set('gts_quantize', Number(params.quantize));
+    py.globals.set('gts_bpm', params.bpm === null || params.bpm === undefined ? -1 : Number(params.bpm));
+    py.globals.set('gts_filename', String(file.name || 'offline.wav'));
+    var startedAt = (window.performance && performance.now) ? performance.now() : Date.now();
+    var raw = py.runPython(
+      "import backend.offline_entry as oe\n" +
+      "oe.transcribe_f32(gts_path, sr=22050, instrument=gts_instrument, tuning=gts_tuning, capo=int(gts_capo), " +
+      "quantize=int(gts_quantize), bpm=(None if gts_bpm < 0 else float(gts_bpm)), filename=gts_filename)"
+    );
+    var envelope = JSON.parse(raw);
+    if (!envelope.ok) throw new Error(envelope.error || '离线分析失败');
+    var result = envelope.result;
+    result.meta.offline = true;
+    result.meta.offline_engine = runtimeLabel;
+    result.meta.offline_wall_ms = Math.round(((window.performance && performance.now) ? performance.now() : Date.now()) - startedAt);
+    return result;
+  }
+
+  function preload() {
+    return ensureEngine().then(function () { return true; });
+  }
+
+  window.GTSOffline = {
+    preload: preload,
+    transcribe: transcribe,
+    version: 'pyodide-0.28.2+numpy-2.2.5',
+  };
+})();

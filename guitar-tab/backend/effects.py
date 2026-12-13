@@ -1,0 +1,385 @@
+# -*- coding: utf-8 -*-
+"""效果器参数分析（实验性）：从单声道波形估计失真、音色、混响、延迟、压缩、调制。
+
+这不是吉他效果链还原：真实效果器参数（如 Tube Screamer 的 drive/tone、延迟时间、混响
+decay）取决于硬件与录音链路，单声道混音后不可逆。这里给出的是"听感特征"的启发式估计，
+用于辅助判断"这个音色大概偏干净还是偏失真、偏亮还是偏暖、湿还是干"，结果附 ``warnings``。
+
+输出结构（HTTP JSON）：
+
+    {
+      "available": true,
+      "confidence": "低-中（启发式）",
+      "summary": "失真 34% · 轻度过载；音色偏亮；混响约 28%",
+      "parameters": [
+        {"key": "drive", "label": "失真 / 过载", "percent": 34,
+         "level": "轻度过载", "value_text": "强度约 34/100（轻度过载）"},
+        ...
+      ],
+      "features": {"crest_db": 12.4, "clip_ratio": 0.012, ...},
+      "warnings": [...]
+    }
+
+全部计算确定性（无随机数），数值保留 3 位小数；输入 22050 Hz mono float64。
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from .constants import SR
+from .frames import bounded_frames
+
+__all__ = ["analyze_effects"]
+
+_ENV_FRAME = 1024
+_ENV_HOP = 512
+_TONE_FRAME = 2048
+_TONE_HOP = 1024
+_SILENCE_PEAK = 1e-6
+
+
+def _clamp01(value: float) -> float:
+    return float(min(1.0, max(0.0, value)))
+
+
+def _db(value: float) -> float:
+    return 20.0 * math.log10(max(float(value), 1e-9))
+
+
+def _rounded(value: float, digits: int = 3) -> float:
+    return float(round(float(value), digits))
+
+
+def _envelope(samples: np.ndarray, sr: int):
+    """短时 RMS 包络（帧 1024 / 跳 512）。"""
+
+    if samples.size < _ENV_FRAME:
+        padded = np.zeros(_ENV_FRAME, dtype=np.float64)
+        padded[: samples.size] = samples
+        return np.array([math.sqrt(float(np.mean(padded * padded)))], dtype=np.float64)
+
+    count = 1 + (samples.size - _ENV_FRAME) // _ENV_HOP
+    frames = bounded_frames(samples, _ENV_FRAME, _ENV_HOP, count)
+    return np.sqrt(np.mean(frames * frames, axis=1))
+
+
+def _tone_balance(samples: np.ndarray, sr: int):
+    """累计功率谱并返回（低频%, 中频%, 高频%）与频段能量明细。"""
+
+    if samples.size < _TONE_FRAME:
+        padded = np.zeros(_TONE_FRAME, dtype=np.float64)
+        padded[: samples.size] = samples
+        chunks = [padded]
+    else:
+        count = 1 + (samples.size - _TONE_FRAME) // _TONE_HOP
+        chunks = bounded_frames(samples, _TONE_FRAME, _TONE_HOP, count)
+
+    window = np.hanning(_TONE_FRAME)
+    power = None
+    for chunk in chunks:
+        spectrum = np.abs(np.fft.rfft(np.asarray(chunk, dtype=np.float64) * window)) ** 2
+        power = spectrum if power is None else power + spectrum
+    if power is None:
+        return 0, 0, 0, {"low": 0.0, "mid": 0.0, "high": 0.0}
+
+    freqs = np.fft.rfftfreq(_TONE_FRAME, 1.0 / float(sr))
+    upper = min(11000.0, 0.45 * float(sr))
+    total_mask = (freqs >= 20.0) & (freqs <= upper)
+    total = float(np.sum(power[total_mask])) + 1e-12
+    low = float(np.sum(power[(freqs >= 20.0) & (freqs < 200.0)]))
+    mid = float(np.sum(power[(freqs >= 200.0) & (freqs < 2000.0)]))
+    high = float(np.sum(power[(freqs >= 2000.0) & (freqs <= upper)]))
+    low_pct = int(round(100.0 * low / total))
+    mid_pct = int(round(100.0 * mid / total))
+    high_pct = max(0, 100 - low_pct - mid_pct)
+    return low_pct, mid_pct, high_pct, {"low": _rounded(low / total), "mid": _rounded(mid / total), "high": _rounded(high / total)}
+
+
+def _reverb(env: np.ndarray, sr: int):
+    """用包络低位占比估计混响量（0..1），并用峰值后衰减斜率估计 RT60（秒）。
+
+    对"湿"的混音，音符之间的间隔被混响尾音填充，包络 p20 相对 p50 明显抬高；
+    干声则低很多。该指标对连奏/持续音会偏高，属启发式估计。
+    """
+
+    if env.size < 8 or float(np.max(env)) < _SILENCE_PEAK:
+        return 0.0, None
+    hop_s = _ENV_HOP / float(sr)
+    reference = float(np.max(env))
+    peaks = []
+    for index in range(1, env.size - 1):
+        if env[index] >= env[index - 1] and env[index] > env[index + 1] and env[index] >= 0.12 * reference:
+            peaks.append(index)
+    peaks = peaks[:60]
+
+    decay_rates = []
+    start_offset = max(1, int(round(0.06 / hop_s)))
+    end_offset = max(2, int(round(0.40 / hop_s)))
+    for index in peaks:
+        first = index + start_offset
+        last = index + end_offset
+        if last >= env.size:
+            continue
+        tail = env[first:last]
+        if tail.size < 2:
+            continue
+        times = np.arange(tail.size, dtype=np.float64) * hop_s
+        levels = np.maximum(tail, 1e-9)
+        slope = float(np.polyfit(times, np.log10(levels), 1)[0])
+        if slope < -1e-6:
+            decay_rates.append(-slope * 20.0)
+
+    p90 = max(float(np.percentile(env, 90)), 1e-9)
+    quiet_fraction = float(np.mean(env < 0.05 * p90))
+    peak_index = int(np.argmax(env))
+    tail_offset = peak_index + int(round(0.35 / hop_s))
+    if quiet_fraction >= 0.15 and tail_offset < env.size:
+        # 稀疏演奏：用全局峰值后 0.35 s 的残留能量相对峰值判断"湿"程度。
+        tail_ratio = float(env[tail_offset]) / p90
+        amount = _clamp01((tail_ratio - 0.01) / 0.12)
+    else:
+        # 密集演奏：音符间隙被演奏本身填满，退化为包络低位占比的粗略估计。
+        p20 = float(np.percentile(env, 20))
+        p50 = max(float(np.percentile(env, 50)), 1e-9)
+        amount = _clamp01((p20 / p50 - 0.30) / 0.45)
+
+    decay_seconds = None
+    if decay_rates:
+        db_per_second = float(np.median(decay_rates))
+        if 2.0 <= db_per_second <= 400.0:
+            decay_seconds = _rounded(min(8.0, max(0.15, 60.0 / db_per_second)), 2)
+    return _rounded(amount), decay_seconds
+
+
+def _delay(env: np.ndarray, sr: int):
+    """包络起音自相关：返回（周期秒, 相关系数, 反馈估计%）或 ``None``。"""
+
+    if env.size < 8:
+        return None
+    hop_s = _ENV_HOP / float(sr)
+    onset = np.maximum(np.diff(env), 0.0)
+    if onset.size < 8 or float(np.std(onset)) < 1e-9:
+        return None
+    max_lag = min(int(round(1.2 / hop_s)), onset.size - 2, 60)
+    min_lag = max(2, int(round(0.08 / hop_s)))
+    best_lag = 0
+    best_corr = 0.0
+    for lag in range(min_lag, max_lag + 1):
+        left = onset[:-lag]
+        right = onset[lag:]
+        denominator = math.sqrt(float(np.dot(left, left)) * float(np.dot(right, right)))
+        if denominator < 1e-12:
+            continue
+        corr = float(np.dot(left, right)) / denominator
+        if corr > best_corr:
+            best_corr = corr
+            best_lag = lag
+    if best_lag == 0 or best_corr < 0.28:
+        return None
+
+    window = onset.size - best_lag
+    if window > 0:
+        head = float(np.max(onset[:window]))
+        echo = float(np.max(onset[best_lag:best_lag + window]))
+        feedback = _clamp01(echo / head) if head > 1e-9 else 0.0
+    else:
+        feedback = 0.0
+    return _rounded(best_lag * hop_s, 3), _rounded(best_corr, 3), _rounded(feedback)
+
+
+def _compression(env: np.ndarray):
+    """短时 RMS 的 p90/p10 动态范围 → 压缩程度 0..1。"""
+
+    if env.size < 4:
+        return 0.0, 0.0
+    p10 = max(float(np.percentile(env, 10)), 1e-9)
+    p90 = max(float(np.percentile(env, 90)), 1e-9)
+    dynamic_db = _db(p90) - _db(p10)
+    score = _clamp01((18.0 - dynamic_db) / 14.0)
+    return _rounded(score), _rounded(dynamic_db, 2)
+
+
+def _empty(summary: str) -> dict:
+    return {
+        "available": False,
+        "confidence": "低",
+        "summary": summary,
+        "parameters": [],
+        "features": {},
+        "warnings": ["效果器参数为单声道音频特征的启发式估计，不能还原真实硬件参数。"],
+    }
+
+
+def analyze_effects(samples, sr: int = SR, bpm: float | None = None) -> dict:
+    """估计效果器听感参数（实验性）。"""
+
+    array = np.asarray(samples, dtype=np.float64)
+    sr = int(sr)
+    if array.size < int(0.12 * sr):
+        return _empty("音频过短，无法估计效果器参数。")
+    peak = float(np.max(np.abs(array)))
+    if peak < _SILENCE_PEAK:
+        return _empty("音频近似静音，无法估计效果器参数。")
+
+    rms = math.sqrt(float(np.mean(array * array))) + 1e-12
+    crest_db = _db(peak) - _db(rms)
+    clipped = float(np.mean(np.abs(array) > 0.90 * peak))
+    crest_score = _clamp01((10.0 - crest_db) / 7.0)
+    clip_score = _clamp01(clipped * 40.0)
+    drive = _clamp01(0.6 * crest_score + 0.4 * clip_score)
+
+    env = _envelope(array, sr)
+    low_pct, mid_pct, high_pct, balance = _tone_balance(array, sr)
+    reverb, decay_seconds = _reverb(env, sr)
+    delay = _delay(env, sr)
+    delay_ambiguous = False
+    if delay is not None and bpm is not None and 30.0 <= float(bpm) <= 300.0:
+        beat = 60.0 / float(bpm)
+        nearest = round(delay[0] / beat) * beat
+        if abs(delay[0] - nearest) <= max(0.06 * beat, 0.03):
+            delay_ambiguous = True
+            delay = None
+    compression, dynamic_db = _compression(env)
+    noise_floor_raw = _db(float(np.percentile(env, 2)))
+    noise_floor = max(noise_floor_raw, -96.0)
+
+    if drive < 0.25:
+        drive_label = "偏干净"
+        drive_level = "clean"
+    elif drive < 0.55:
+        drive_label = "轻度过载"
+        drive_level = "edge"
+    elif drive < 0.8:
+        drive_label = "明显失真"
+        drive_level = "crunch"
+    else:
+        drive_label = "重度失真"
+        drive_level = "heavy"
+
+    if high_pct >= 30:
+        tone_label = "偏亮"
+    elif low_pct >= 40:
+        tone_label = "偏暖"
+    else:
+        tone_label = "均衡"
+
+    reverb_pct = int(round(reverb * 100.0))
+    if reverb_pct < 20:
+        reverb_label = "偏干"
+    elif reverb_pct < 55:
+        reverb_label = "适中"
+    else:
+        reverb_label = "偏湿"
+
+    compression_pct = int(round(compression * 100.0))
+    if compression_pct < 30:
+        compression_label = "动态足"
+    elif compression_pct < 65:
+        compression_label = "中等压缩"
+    else:
+        compression_label = "强压缩"
+
+    if noise_floor < -60.0:
+        noise_label = "底噪低"
+    elif noise_floor < -45.0:
+        noise_label = "底噪一般"
+    else:
+        noise_label = "底噪偏高"
+
+    parameters = [
+        {
+            "key": "drive",
+            "label": "失真 / 过载",
+            "percent": int(round(drive * 100.0)),
+            "level": drive_level,
+            "value_text": f"强度约 {int(round(drive * 100.0))}/100（{drive_label}）",
+        },
+        {
+            "key": "tone",
+            "label": "音色 / EQ",
+            "percent": None,
+            "level": tone_label,
+            "value_text": f"低 {low_pct}% · 中 {mid_pct}% · 高 {high_pct}%（{tone_label}）",
+        },
+        {
+            "key": "reverb",
+            "label": "混响",
+            "percent": reverb_pct,
+            "level": reverb_label,
+            "value_text": (
+                f"约 {reverb_pct}/100（{reverb_label}）"
+                + (f"，估计衰减 {decay_seconds}s" if decay_seconds is not None else "")
+            ),
+        },
+        {
+            "key": "delay",
+            "label": "延迟 / 回声",
+            "percent": int(round(delay[2] * 100.0)) if delay is not None else 0,
+            "level": "检测到" if delay is not None else ("与节拍重合" if delay_ambiguous else "未检测到"),
+            "value_text": (
+                f"回声周期约 {int(round(delay[0] * 1000.0))} ms（相关 {delay[1]:.2f}，反馈约 {int(round(delay[2] * 100.0))}%）"
+                if delay is not None
+                else (
+                    "检测到的周期性响应与节拍重合，无法区分延迟与节奏"
+                    if delay_ambiguous
+                    else "未检测到明显回声（与节拍重合时可能误判）"
+                )
+            ),
+        },
+        {
+            "key": "compression",
+            "label": "压缩 / 动态",
+            "percent": compression_pct,
+            "level": compression_label,
+            "value_text": f"动态范围约 {dynamic_db:.1f} dB（{compression_label}）",
+        },
+        {
+            "key": "noise_gate",
+            "label": "噪声门参考",
+            "percent": None,
+            "level": noise_label,
+            "value_text": (
+                f"底噪约 {noise_floor:.1f} dBFS（{noise_label}，可作噪声门阈值参考）"
+                if noise_floor_raw >= -96.0
+                else "底噪低于 -96 dBFS（近似静音，可作噪声门阈值参考）"
+            ),
+        },
+    ]
+
+    summary_parts = [f"失真约 {int(round(drive * 100.0))}%（{drive_label}）", f"音色{tone_label}"]
+    if delay is not None:
+        summary_parts.append(f"延迟约 {int(round(delay[0] * 1000.0))} ms")
+    summary_parts.append(f"混响约 {reverb_pct}%")
+    summary = "；".join(summary_parts) + "。启发式估计，仅供参考。"
+
+    features = {
+        "peak": _rounded(peak, 4),
+        "rms": _rounded(rms, 4),
+        "crest_db": _rounded(crest_db, 2),
+        "clip_ratio": _rounded(clipped, 4),
+        "eq_percent": {"low": low_pct, "mid": mid_pct, "high": high_pct},
+        "eq_ratios": balance,
+        "reverb_ratio": _rounded(reverb, 3),
+        "reverb_decay_s": decay_seconds,
+        "delay_s": delay[0] if delay is not None else None,
+        "delay_corr": delay[1] if delay is not None else None,
+        "delay_ambiguous": delay_ambiguous,
+        "dynamic_range_db": dynamic_db,
+        "compression_score": compression,
+        "noise_floor_dbfs": _rounded(noise_floor, 1),
+    }
+
+    return {
+        "available": True,
+        "confidence": "低-中（启发式）",
+        "summary": summary,
+        "parameters": parameters,
+        "features": features,
+        "warnings": [
+            "效果器参数为单声道音频特征的启发式估计，不能还原真实硬件参数。",
+            "延迟检测与歌曲节拍重合时可能误判；混响在密集混音中区分度有限。",
+        ],
+    }

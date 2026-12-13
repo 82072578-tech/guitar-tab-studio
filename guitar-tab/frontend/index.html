@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#0b0f14" />
+  <meta name="description" content="本地离线把音乐音频转成电吉他 / 木吉他六线 TAB；支持手机访问与录音上传。" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="GuitarTab" />
+  <title>GuitarTab Studio · 音频转电吉他 / 木吉他 TAB</title>
+  <link rel="manifest" href="/static/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/static/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/icon-192.png" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+<div id="app" class="app">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">GT</div>
+      <div class="brand-text">
+        <h1>GuitarTab Studio</h1>
+        <p>音频 → 电吉他 / 木吉他六线 TAB · 本地离线运行</p>
+      </div>
+    </div>
+    <div class="health" id="health" role="status" aria-live="polite">
+      <span class="health-dot" id="health-dot" aria-hidden="true"></span>
+      <span class="health-text" id="health-text">正在连接后端…</span>
+    </div>
+    <div class="topbar-tools">
+      <button id="btn-collapse-cards" type="button" class="btn btn-ghost btn-small"
+              aria-label="全部折叠或展开结果卡片" aria-pressed="false">全部折叠</button>
+    </div>
+  </header>
+
+  <div id="error-bar" class="error-bar" role="alert" hidden>
+    <span class="error-icon" aria-hidden="true">!</span>
+    <span class="error-text" id="error-text"></span>
+    <button type="button" class="error-close" id="btn-error-close" aria-label="关闭错误提示">×</button>
+  </div>
+
+  <main class="layout">
+    <div class="col col-left">
+      <section class="card" id="card-upload" data-collapsible="true">
+        <div class="card-head">
+          <h2>1 · 选择音频</h2>
+          <span class="badge" id="format-badge">wav / mp3 / flac / m4a / ogg / webm</span>
+        </div>
+        <div id="drop-zone" class="drop-zone" role="button" tabindex="0" aria-label="拖拽音频文件到此处，或点击选择文件">
+          <div class="dz-icon" aria-hidden="true">⇪</div>
+          <p class="dz-title">拖拽音频到这里</p>
+          <p class="dz-sub">或点击选择文件 · 最大 64 MB</p>
+          <input id="file-input" type="file" class="visually-hidden" tabindex="-1"
+                 aria-label="选择音频文件"
+                 accept=".wav,.mp3,.flac,.m4a,.ogg,.webm,audio/wav,audio/mpeg,audio/flac,audio/mp4,audio/ogg,audio/webm" />
+        </div>
+        <div class="file-row" id="file-row" hidden>
+          <div class="file-info">
+            <span class="file-name" id="file-name">未选择文件</span>
+            <span class="file-detail" id="file-detail">—</span>
+          </div>
+        </div>
+        <div class="upload-actions">
+          <button id="btn-record" type="button" class="btn btn-ghost" aria-pressed="false"
+                  aria-label="使用麦克风录音并分析（需要浏览器麦克风权限）">● 录音</button>
+          <button id="btn-sample" type="button" class="btn btn-ghost" aria-label="载入示例音频并自动分析">载入示例</button>
+          <button id="btn-transcribe" type="button" class="btn btn-primary" aria-label="开始分析音频" disabled>开始分析</button>
+        </div>
+        <p class="hint record-status" id="record-status" aria-live="polite" hidden></p>
+        <p class="hint" id="upload-hint">选择文件后会自动分析一次；修改下方参数会重新分析，旧结果保留到新结果返回。手机可用「录音」直接弹奏后上传（浏览器需允许麦克风）。电吉他可选拾音/效果器音频，木吉他会按原声模式给出音色参考。</p>
+      </section>
+
+      <section class="card" id="card-params" data-collapsible="true">
+        <div class="card-head">
+          <h2>2 · 参数</h2>
+          <span class="badge" id="param-badge">乐器 / 调弦 / 变调夹 / 量化 / BPM</span>
+        </div>
+        <div class="controls">
+          <label class="field" for="instrument">
+            <span>乐器</span>
+            <select id="instrument" aria-label="选择乐器类型（电吉他会分析效果器参数，木吉他为原声模式）">
+              <option value="electric" selected>电吉他</option>
+              <option value="acoustic">木吉他（原声）</option>
+            </select>
+          </label>
+          <label class="field" for="tuning">
+            <span>调弦</span>
+            <select id="tuning" aria-label="选择吉他调弦">
+              <option value="standard">标准调弦</option>
+              <option value="drop_d">Drop D</option>
+              <option value="eb_standard">降半音（Eb）</option>
+              <option value="d_standard">D 标准调弦</option>
+              <option value="dadgad">DADGAD（木吉他）</option>
+              <option value="open_d">Open D（木吉他）</option>
+              <option value="open_g">Open G（木吉他）</option>
+            </select>
+          </label>
+          <label class="field" for="capo">
+            <span>变调夹</span>
+            <select id="capo" aria-label="选择变调夹品位"></select>
+          </label>
+          <label class="field" for="quantize">
+            <span>量化</span>
+            <select id="quantize" aria-label="选择量化精度">
+              <option value="0">关闭</option>
+              <option value="4">1/4</option>
+              <option value="8">1/8</option>
+              <option value="16" selected>1/16</option>
+              <option value="32">1/32</option>
+            </select>
+          </label>
+          <label class="field" for="bpm">
+            <span>BPM</span>
+            <input id="bpm" type="number" min="30" max="300" step="0.1" inputmode="decimal"
+                   placeholder="自动" aria-label="手动输入 BPM，留空则自动检测" />
+          </label>
+        </div>
+        <p class="hint">BPM 留空 = 自动检测（30–300）；量化只影响 TAB 渲染列，音符时间保持原始值。木吉他建议选原声与开放调弦，效果器参数仅作音色参考。</p>
+      </section>
+
+      <section class="card" id="card-status" data-collapsible="true">
+        <div class="card-head">
+          <h2>3 · 分析状态</h2>
+          <span class="badge" id="elapsed">—</span>
+        </div>
+        <div id="progress" class="steps" aria-label="分析进度">
+          <div class="step" data-step="decode"><span class="step-dot" aria-hidden="true"></span><span class="step-label">解码</span></div>
+          <div class="step" data-step="onset"><span class="step-dot" aria-hidden="true"></span><span class="step-label">起音</span></div>
+          <div class="step" data-step="pitch"><span class="step-dot" aria-hidden="true"></span><span class="step-label">音高</span></div>
+          <div class="step" data-step="tab"><span class="step-dot" aria-hidden="true"></span><span class="step-label">TAB</span></div>
+        </div>
+        <p id="status" class="status-text" role="status" aria-live="polite">等待选择音频…</p>
+        <div id="loading" class="loading" hidden>
+          <span class="spinner" aria-hidden="true"></span>
+          <span id="loading-text">正在分析…</span>
+        </div>
+        <p id="meta-line" class="meta-line"></p>
+      </section>
+
+      <section class="card" id="card-playback" data-collapsible="true">
+        <div class="card-head">
+          <h2>4 · 播放</h2>
+          <span class="badge" id="play-state">未就绪</span>
+        </div>
+        <div class="transport">
+          <button id="btn-play" type="button" class="btn btn-play" aria-label="播放" disabled>
+            <span id="play-icon" aria-hidden="true">▶</span>
+          </button>
+          <div class="seek-wrap">
+            <input id="seek" type="range" min="0" max="1" step="0.01" value="0" aria-label="播放进度" disabled />
+            <div class="time-row"><span id="time-now">00:00.0</span><span id="time-total">00:00.0</span></div>
+          </div>
+        </div>
+        <p class="hint">空格键播放 / 暂停（输入框内不拦截）；点击波形可跳转。</p>
+        <audio id="audio" preload="metadata"></audio>
+      </section>
+
+      <section class="card" id="card-notes" data-collapsible="true">
+        <div class="card-head">
+          <h2>5 · 音符</h2>
+          <span class="badge" id="note-count-badge">0 个</span>
+        </div>
+        <div class="table-scroll">
+          <table class="note-table">
+            <caption class="visually-hidden">音符列表（序号、音名、开始、时长、弦/品、MIDI）</caption>
+            <thead>
+              <tr><th scope="col">#</th><th scope="col">音名</th><th scope="col">开始</th><th scope="col">时长</th><th scope="col">弦/品</th><th scope="col">力度</th></tr>
+            </thead>
+            <tbody id="note-list"></tbody>
+          </table>
+        </div>
+        <p class="empty-inline" id="note-empty">暂无音符。</p>
+      </section>
+    </div>
+
+    <div class="col col-right">
+      <section class="card summary-card" id="card-summary" data-collapsible="true">
+        <div class="card-head">
+          <h2>分析结果</h2>
+          <span class="badge engine" id="engine-badge">—</span>
+        </div>
+        <div class="summary-grid">
+          <div class="stat"><span class="stat-label">音符</span><span class="stat-value" id="stat-notes">—</span></div>
+          <div class="stat"><span class="stat-label">小节</span><span class="stat-value" id="stat-measures">—</span></div>
+          <div class="stat"><span class="stat-label">时长</span><span class="stat-value" id="stat-duration">—</span></div>
+          <div class="stat"><span class="stat-label">速度</span><span class="stat-value" id="stat-bpm">—</span></div>
+          <div class="stat"><span class="stat-label">调弦</span><span class="stat-value" id="stat-tuning">—</span></div>
+          <div class="stat"><span class="stat-label">变调夹</span><span class="stat-value" id="stat-capo">—</span></div>
+        </div>
+        <p id="engine-note" class="hint" hidden></p>
+        <div id="warning-list" class="warnings" hidden></div>
+      </section>
+
+      <section class="card" id="card-waveform" data-collapsible="true">
+        <div class="card-head">
+          <h2>波形</h2>
+          <span class="badge" id="wave-badge">—</span>
+        </div>
+        <div class="wave-wrap" id="wave-wrap">
+          <canvas id="waveform" width="1200" height="160" role="img" aria-label="音频波形，点击可跳转播放位置"></canvas>
+          <div class="playhead" id="playhead" hidden></div>
+          <p class="wave-empty" id="wave-empty">选择音频后显示波形</p>
+        </div>
+        <p class="hint">蓝色柱为振幅包络，竖线为播放位置；点击任意位置跳转。</p>
+      </section>
+
+      <section class="card" id="results" data-collapsible="true">
+        <div class="card-head">
+          <h2>六线 TAB</h2>
+          <div class="card-actions">
+            <button id="btn-copy" type="button" class="btn btn-ghost btn-small" aria-label="复制六线 TAB 文本" disabled>复制</button>
+            <button id="btn-export-txt" type="button" class="btn btn-ghost btn-small" aria-label="导出 TXT 文件" disabled>导出 TXT</button>
+            <button id="btn-export-json" type="button" class="btn btn-ghost btn-small" aria-label="导出 JSON 文件" disabled>导出 JSON</button>
+          </div>
+        </div>
+        <div class="tab-scroll" id="tab-scroll">
+          <pre id="tab-ascii" class="tab-ascii" aria-label="六线 ASCII TAB"></pre>
+        </div>
+        <p class="empty-inline" id="empty-result" hidden>该音频未检测到可用音符：建议使用单声部、清晰的录音，或调整参数后重新分析。</p>
+        <div class="empty-state" id="empty-state">
+          <p class="empty-title">还没有分析结果</p>
+          <p class="empty-sub">点击「载入示例」，或上传一段单声部音频开始第一次转写。</p>
+          <p class="empty-sub">TAB 示例（SPEC §6.6，8 个音符 / 2 小节）：</p>
+          <pre id="sample-tab" class="sample-tab" aria-label="示例六线 TAB">e|0-----------------------------------------------|------------3-----------0-----------------------|
+B|------------0-----------------------1-----------|3-----------------------------------------------|
+G|------------------------0-----------------------|------------------------------------2-----------|
+D|------------------------------------------------|------------------------------------------------|
+A|------------------------------------------------|------------------------------------------------|
+E|------------------------------------------------|------------------------------------------------|</pre>
+        </div>
+      </section>
+
+      <section class="card" id="card-chords" data-collapsible="true">
+        <div class="card-head">
+          <h2>和弦解读</h2>
+          <span class="badge" id="chord-badge">实验性</span>
+        </div>
+        <p class="hint" id="chord-key-line">分析后显示调性与和弦进行（每 2 个八分音符聚合）。</p>
+        <div id="chord-timeline" class="chord-timeline" role="list" aria-label="和弦进行时间线"></div>
+        <div id="chord-grid" class="chord-grid"></div>
+        <p class="empty-inline" id="chord-empty">上传音频并分析后显示和弦解读。</p>
+      </section>
+
+      <section class="card" id="card-effects" data-collapsible="true">
+        <div class="card-head">
+          <h2>效果器参数</h2>
+          <span class="badge" id="effects-badge">启发式估计</span>
+        </div>
+        <p class="hint" id="effects-summary">分析后显示音色、失真、混响、延迟等参数的启发式估计；百分比仅供参考。</p>
+        <div id="effects-list" class="effects-list"></div>
+        <p class="empty-inline" id="effects-empty">上传音频并分析后显示效果器参数估计。</p>
+      </section>
+
+      <section class="card" id="card-fretboard" data-collapsible="true">
+        <div class="card-head">
+          <h2>指板位置</h2>
+          <span class="badge" id="fretboard-badge">0–24 品</span>
+        </div>
+        <div class="fretboard-scroll">
+          <div id="fretboard" class="fretboard" role="img" aria-label="吉他指板位置图（6 弦 × 0–24 品）"></div>
+        </div>
+        <p class="hint">数字 = 推算品位；圆点 = 常用品位标记；高亮 = 当前播放音符。</p>
+      </section>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <span>GuitarTab Studio v1.0.0 · SPEC v1.2 · 纯本地运行，无外部网络请求</span>
+    <span>快捷键：空格 播放/暂停 · 点击波形 跳转 · 手机请用同一 Wi-Fi 访问局域网地址</span>
+  </footer>
+</div>
+<button id="btn-jump-results" type="button" class="btn-jump-results" aria-label="跳到六线 TAB 分析结果" hidden>↓ TAB</button>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<script src="/static/app.js" defer></script>
+</body>
+</html>

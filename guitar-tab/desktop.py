@@ -1,0 +1,1580 @@
+# -*- coding: utf-8 -*-
+"""GuitarTab Studio 桌面版（Tkinter，独立于浏览器）。
+
+设计目标（用户 2026-12-12 需求）：
+
+- **独立于浏览器**：不启动 HTTP 服务，直接调用 ``backend`` 管线；单个原生窗口；
+- **音符常态折叠**：「音符」列表默认只显示前 ``PREVIEW_NOTES`` 行（常态折叠一部分），
+  点「展开全部」后只把更多行装进**同高**的列表里（内部滚动），窗口与布局不会被拉长；
+- **界面简洁**：左侧固定为「音频 / 参数 / 摘要 / 波形」，右侧为
+  「TAB / 音符 / 和弦·效果器·指板」三块，信息分层、无多余装饰。
+
+启动：``guitar-tab\\start-desktop.cmd``（或 ``guitar-tab\\py.cmd desktop.py``）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import tempfile
+import threading
+import time
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+
+from backend.audio_io import AudioDecodeError, SUPPORTED_EXTS, load_audio
+from backend.constants import DEFAULT_INSTRUMENT, INSTRUMENTS
+from backend.tab import DEFAULT_QUANTIZE, MAX_FRET, QUANTIZE_CHOICES, TUNINGS
+from backend.transcribe import transcribe_file
+
+# ---------------------------------------------------------------------------
+# 常量 / 主题
+# ---------------------------------------------------------------------------
+
+APP_TITLE = "GuitarTab Studio · 桌面版"
+APP_VERSION = "1.0.0-desktop"
+PROJECT_ROOT = Path(__file__).resolve().parent
+PREVIEW_NOTES = 5          # 音符列表默认只显示前 5 行（“常态折叠一部分”）
+MAX_FILE_BYTES = 64 * 1024 * 1024
+
+BG = "#0a0e14"
+PANEL = "#121923"
+CARD = "#18212e"
+BORDER = "#263447"
+TEXT = "#e9eff7"
+MUTED = "#94a3b6"
+ACCENT = "#57c9ff"
+ACCENT_SOFT = "#48e0a4"
+WARN = "#ffb45c"
+MONO = "#dbeafe"
+PANEL_DARK = "#0d141d"
+
+FONT = "Microsoft YaHei UI"
+MONO_FONT = "Consolas"
+
+NOTE_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+
+TUNING_ITEMS = [(spec["label"], key) for key, spec in TUNINGS.items()]
+INSTRUMENT_ITEMS = [(label, key) for key, label in INSTRUMENTS.items()]
+QUANTIZE_ITEMS = [
+    ("1/16（默认）", 16),
+    ("1/8", 8),
+    ("1/4", 4),
+    ("1/32", 32),
+    ("不吸附", 0),
+]
+
+
+# ---------------------------------------------------------------------------
+# 纯函数辅助（不依赖 Tk，便于单元测试）
+# ---------------------------------------------------------------------------
+
+
+def midi_to_name(midi: int | None) -> str:
+    """MIDI 音高 → 科学音名（C4 = 60）；非法值返回 ``—``。"""
+    if midi is None:
+        return "—"
+    try:
+        value = int(midi)
+    except (TypeError, ValueError):
+        return "—"
+    return f"{NOTE_NAMES[value % 12]}{value // 12 - 1}"
+
+
+def format_duration(seconds: float | None) -> str:
+    """秒 → ``8.0 s`` / ``1:15.5``；非法值返回 ``—``。"""
+    if seconds is None:
+        return "—"
+    try:
+        value = float(seconds)
+    except (TypeError, ValueError):
+        return "—"
+    if value < 0:
+        return "—"
+    if value < 60:
+        return f"{value:.1f} s"
+    minutes = int(value // 60)
+    return f"{minutes}:{value - minutes * 60:04.1f}"
+
+
+def format_file_size(size: int | None) -> str:
+    if size is None:
+        return "—"
+    value = float(size)
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1024 or unit == "GB":
+            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024.0
+    return "—"
+
+
+def parse_bpm(text: str | None) -> float | None:
+    """BPM 输入解析：空串 = 自动；否则 30–300，非法抛 ``ValueError``。"""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError("BPM 需为数字，或留空自动检测。") from exc
+    if not 30.0 <= value <= 300.0:
+        raise ValueError("BPM 需在 30–300 之间。")
+    return value
+
+
+def parse_capo(text: str | None) -> int:
+    """变调夹显示文字 → 品数；非法抛 ``ValueError``。"""
+    raw = (text or "").strip()
+    if not raw:
+        return 0
+    try:
+        value = int(raw.split()[0])
+    except (ValueError, IndexError) as exc:
+        raise ValueError("变调夹需为 0–12 的整数。") from exc
+    if not 0 <= value <= 12:
+        raise ValueError("变调夹需在 0–12 品之间。")
+    return value
+
+
+def resolve_demo_path(root: Path | None = None, instrument: str = DEFAULT_INSTRUMENT) -> Path | None:
+    """示例音频路径（按乐器选择，canonical 优先，回退旧路径）；不存在返回 ``None``。"""
+    base = Path(root) if root is not None else PROJECT_ROOT
+    if instrument == "acoustic":
+        candidates = (base / "assets" / "demo_acoustic.wav", base / "frontend" / "demo_acoustic.wav")
+    else:
+        candidates = (base / "assets" / "demo_riff.wav", base / "frontend" / "demo.wav")
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def note_rows(result: dict | None, limit: int | None = None) -> list[tuple[str, ...]]:
+    """把转写结果转成表格行：``(#, 音名, 开始, 时长, 弦/品, 力度)``。"""
+    if not result:
+        return []
+    notes = result.get("notes") or []
+    positions = (result.get("tab") or {}).get("positions") or []
+    rows: list[tuple[str, ...]] = []
+    for index, note in enumerate(notes):
+        position = positions[index] if index < len(positions) else None
+        if position:
+            string = position.get("string")
+            fret = position.get("fret")
+            fingering = f"{string} 弦 {fret} 品"
+        else:
+            fingering = "—"
+        rows.append(
+            (
+                str(index + 1),
+                midi_to_name(note.get("midi")),
+                f"{float(note.get('start', 0.0)):.2f}",
+                f"{float(note.get('duration', 0.0)):.2f}",
+                fingering,
+                str(note.get("velocity", "—")),
+            )
+        )
+        if limit is not None and len(rows) >= limit:
+            break
+    return rows
+
+
+def chord_view(chords: dict | None) -> dict:
+    """和弦分析结果 → 界面可直接使用的文本结构。"""
+    empty = {"key_line": "调性：—", "progression": "—", "segment_rows": [], "palette_line": "按法：—"}
+    if not chords or not chords.get("available"):
+        return empty
+    key = chords.get("key") or {}
+    name = key.get("name") or "—"
+    confidence = key.get("confidence")
+    key_line = f"调性：{name}"
+    if isinstance(confidence, (int, float)):
+        key_line += f" · 置信 {round(confidence * 100)}%"
+    progression = " → ".join(chords.get("progression") or []) or "—"
+    segment_rows: list[tuple[str, ...]] = []
+    for segment in (chords.get("segments") or [])[:200]:
+        confidence_value = segment.get("confidence")
+        percent = f"{round(confidence_value * 100)}%" if isinstance(confidence_value, (int, float)) else "—"
+        segment_rows.append(
+            (
+                f"{float(segment.get('start', 0.0)):.2f}–{float(segment.get('end', 0.0)):.2f} s",
+                str(segment.get("name") or "N.C."),
+                percent,
+            )
+        )
+    palette_parts: list[str] = []
+    for item in (chords.get("palette") or [])[:8]:
+        frets = " ".join("x" if int(fret) < 0 else str(int(fret)) for fret in item.get("frets") or [])
+        base = item.get("base_fret") or 0
+        suffix = f"（{base} 品起）" if int(base) > 1 else ""
+        palette_parts.append(f"{item.get('name', '?')} {frets or '—'}{suffix}")
+    return {
+        "key_line": key_line,
+        "progression": progression,
+        "segment_rows": segment_rows,
+        "palette_line": "按法：" + (" ｜ ".join(palette_parts) if palette_parts else "—"),
+    }
+
+
+def effect_rows(effects: dict | None) -> list[dict]:
+    """效果器结果 → 行列表 ``{label, value, percent, level}``。"""
+    if not effects or not effects.get("available"):
+        return []
+    rows: list[dict] = []
+    for entry in effects.get("parameters") or []:
+        percent = entry.get("percent")
+        rows.append(
+            {
+                "label": str(entry.get("label") or entry.get("key") or "—"),
+                "value": str(entry.get("value_text") or entry.get("level") or "—"),
+                "level": str(entry.get("level") or ""),
+                "percent": percent if isinstance(percent, (int, float)) else None,
+            }
+        )
+    return rows
+
+
+def fretboard_points(tab: dict | None) -> list[tuple[int, int]]:
+    """TAB 位置 → ``(string 1..6, fret 0..24)`` 列表（用于指板绘制/测试）。"""
+    if not tab:
+        return []
+    points: list[tuple[int, int]] = []
+    for position in tab.get("positions") or []:
+        try:
+            string = int(position.get("string"))
+            fret = int(position.get("fret"))
+        except (TypeError, ValueError):
+            continue
+        if 1 <= string <= 6 and 0 <= fret <= MAX_FRET:
+            points.append((string, fret))
+    return points
+
+
+# ---------------------------------------------------------------------------
+# 桌面主窗口
+# ---------------------------------------------------------------------------
+
+
+class DesktopApp:
+    """单窗口 Tkinter 应用：直接调用 backend，不启动 HTTP 服务。"""
+
+    def __init__(self, root: tk.Tk) -> None:
+        self.root = root
+        self.scale = _detect_ui_scale(root)
+        self.audio_path: Path | None = None
+        self.result: dict | None = None
+        self.busy = False
+        self.notes_expanded = False
+        self.wave_samples = None
+        self.wave_sr = 0
+        self.wave_duration = 0.0
+        self._temp_playback: str | None = None
+        self._play_after: str | None = None
+        self._worker: threading.Thread | None = None
+
+        self._full_note_rows: list[tuple[str, ...]] = []
+
+        self.root.title(APP_TITLE)
+        self.root.configure(bg=BG)
+        self._set_window_geometry()
+        self._set_icon()
+
+        self._init_vars()
+        self._init_style()
+        self._build_layout()
+        self._bind_events()
+        self._clear_results()
+        self._set_status("就绪：打开音频或载入示例，然后点击「开始分析」。")
+
+    # -- 初始化 ----------------------------------------------------------
+
+    def _s(self, value: float) -> int:
+        """把 96 DPI 下的设计像素换算为当前 DPI 的物理像素。"""
+        return int(round(float(value) * self.scale))
+
+    def _set_window_geometry(self) -> None:
+        screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
+        width = min(self._s(1240), screen_w - self._s(32))
+        height = min(self._s(740), screen_h - self._s(56))
+        width = max(width, min(self._s(1040), screen_w - self._s(20)))
+        height = max(height, min(self._s(690), screen_h - self._s(40)))
+        self.root.minsize(
+            min(self._s(1040), screen_w - self._s(20)),
+            min(self._s(690), screen_h - self._s(40)),
+        )
+        x = max(0, (screen_w - width) // 2)
+        y = max(0, (screen_h - height) // 2 - self._s(8))
+        self.root.geometry(f"{width}x{height}+{x}+{y}")
+
+    def _set_icon(self) -> None:
+        for candidate in (
+            PROJECT_ROOT / "frontend" / "guitar.ico",
+            PROJECT_ROOT / "guitar.ico",
+        ):
+            if candidate.is_file():
+                try:
+                    self.root.iconbitmap(default=str(candidate))
+                    return
+                except tk.TclError:
+                    return
+
+    def _init_vars(self) -> None:
+        self.file_var = tk.StringVar(value="未选择音频文件")
+        self.file_meta_var = tk.StringVar(value="支持 wav / mp3 / flac / m4a / ogg / webm，最大 64 MB")
+        self.status_var = tk.StringVar(value="就绪")
+        self.engine_var = tk.StringVar(value="")
+        self.instrument_var = tk.StringVar(value=INSTRUMENT_ITEMS[0][0])
+        self.tuning_var = tk.StringVar(value=TUNING_ITEMS[0][0])
+        self.capo_var = tk.StringVar(value="0 品（无）")
+        self.quantize_var = tk.StringVar(value=QUANTIZE_ITEMS[0][0])
+        self.bpm_var = tk.StringVar(value="")
+        self.notes_title_var = tk.StringVar(value="音符")
+        self.notes_toggle_var = tk.StringVar(value="展开全部")
+        self.chord_key_var = tk.StringVar(value="调性：—")
+        self.chord_prog_var = tk.StringVar(value="进行：—")
+        self.chord_palette_var = tk.StringVar(value="按法：—")
+        self.effects_summary_var = tk.StringVar(value="分析后显示效果器参数估计。")
+        self.effect_percent: list[tk.IntVar] = [tk.IntVar(value=0) for _ in range(6)]
+        self.effect_labels: list[tk.StringVar] = [tk.StringVar(value="—") for _ in range(6)]
+        self.effect_values: list[tk.StringVar] = [tk.StringVar(value="—") for _ in range(6)]
+        self.stat_vars = {key: tk.StringVar(value="—") for key in ("notes", "measures", "duration", "bpm", "instrument", "tuning", "capo", "engine", "elapsed")}
+        self.hint_var = tk.StringVar(
+            value=f"Python {sys.version_info.major}.{sys.version_info.minor} · numpy · ffmpeg · 本地离线"
+        )
+
+    def _init_style(self) -> None:
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure(".", background=BG, foreground=TEXT, font=(FONT, 10))
+        style.configure("Header.TFrame", background=PANEL)
+        style.configure("Side.TFrame", background=BG)
+        style.configure("Status.TFrame", background=BG)
+        style.configure("Card.TFrame", background=PANEL)
+        style.configure("Card.TLabelframe", background=PANEL)
+        style.configure("Muted.TLabel", background=PANEL, foreground=MUTED, font=(FONT, 9))
+        style.configure("CardTitle.TLabel", background=PANEL, foreground=TEXT, font=(FONT, 10, "bold"))
+        style.configure(
+            "TButton",
+            background=CARD,
+            foreground=TEXT,
+            borderwidth=0,
+            padding=(self._s(13), self._s(7)),
+            font=(FONT, 9, "bold"),
+        )
+        style.map(
+            "TButton",
+            background=[("active", "#22334a"), ("pressed", "#1b2939"), ("disabled", PANEL)],
+            foreground=[("active", "#ffffff"), ("disabled", "#55657d")],
+        )
+        style.configure(
+            "Accent.TButton",
+            background=ACCENT,
+            foreground="#04121f",
+            font=(FONT, 10, "bold"),
+            padding=(self._s(17), self._s(8)),
+        )
+        style.map(
+            "Accent.TButton",
+            background=[("active", "#8ae2ff"), ("pressed", "#3fb8ec"), ("disabled", "#173248")],
+            foreground=[("disabled", "#4b657a")],
+        )
+        style.configure(
+            "Ghost.TButton",
+            background=CARD,
+            foreground="#c8d4e3",
+            borderwidth=0,
+            padding=(self._s(10), self._s(6)),
+            font=(FONT, 9),
+        )
+        style.map(
+            "Ghost.TButton",
+            background=[("active", "#22334a"), ("pressed", "#1b2939"), ("disabled", PANEL)],
+            foreground=[("active", "#ffffff"), ("disabled", "#55657d")],
+        )
+        style.configure("TCombobox", fieldbackground=PANEL_DARK, background=CARD, foreground=TEXT, arrowcolor="#b9c7d8")
+        style.map("TCombobox", fieldbackground=[("readonly", PANEL_DARK)], foreground=[("readonly", TEXT)])
+        style.configure("TEntry", fieldbackground=PANEL_DARK, foreground=TEXT, insertcolor=TEXT)
+        style.configure(
+            "Treeview",
+            background=PANEL_DARK,
+            fieldbackground=PANEL_DARK,
+            foreground=TEXT,
+            rowheight=self._s(30),
+            borderwidth=0,
+            font=(FONT, 9),
+        )
+        style.configure("Treeview.Heading", background="#0f1722", foreground=MUTED, font=(FONT, 9, "bold"), borderwidth=0)
+        style.map("Treeview", background=[("selected", "#1e3a5f")], foreground=[("selected", "#ffffff")])
+        style.configure("TNotebook", background=BG, borderwidth=0)
+        style.configure(
+            "TNotebook.Tab",
+            background=PANEL,
+            foreground=MUTED,
+            padding=(self._s(17), self._s(8)),
+            font=(FONT, 9, "bold"),
+        )
+        style.map("TNotebook.Tab", background=[("selected", CARD)], foreground=[("selected", ACCENT)])
+        style.configure("TProgressbar", background=ACCENT, troughcolor="#0b1118", borderwidth=0, thickness=self._s(7))
+        style.configure(
+            "Effect.Horizontal.TProgressbar",
+            background=ACCENT,
+            troughcolor="#0b1118",
+            borderwidth=0,
+            thickness=self._s(7),
+        )
+        style.configure("Vertical.TScrollbar", background="#1c2838", troughcolor=BG, arrowcolor=MUTED, borderwidth=0)
+        style.configure("Horizontal.TScrollbar", background="#1c2838", troughcolor=BG, arrowcolor=MUTED, borderwidth=0)
+
+    # -- 布局 ------------------------------------------------------------
+
+    def _build_layout(self) -> None:
+        self.root.grid_rowconfigure(0, weight=0)
+        self.root.grid_rowconfigure(1, weight=1)
+        self.root.grid_rowconfigure(2, weight=0)
+        self.root.grid_columnconfigure(0, weight=0, minsize=self._s(320))
+        self.root.grid_columnconfigure(1, weight=1)
+
+        self._build_header()
+        self._build_sidebar()
+        self._build_workspace()
+        self._build_statusbar()
+        self._apply_ui_scale()
+
+    def _apply_ui_scale(self) -> None:
+        """按 DPI 缩放已构建控件的像素级选项（内存布局一次完成，避免重复缩放）。"""
+        factor = self.scale
+        if abs(factor - 1.0) < 1e-6:
+            return
+
+        def scaled_int(value: object) -> int:
+            try:
+                return int(round(float(value) * factor))  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                return 0
+
+        def scaled_pads(value: object) -> str:
+            parts: list[str] = []
+            for chunk in str(value).split():
+                try:
+                    parts.append(str(int(round(float(chunk) * factor))))
+                except ValueError:
+                    parts.append(chunk)
+            return " ".join(parts)
+
+        def walk(widget: tk.Widget) -> None:
+            for option in ("padx", "pady"):
+                try:
+                    raw = widget.cget(option)
+                except tk.TclError:
+                    continue
+                number = scaled_int(raw)
+                if number > 0:
+                    try:
+                        widget.configure(**{option: number})
+                    except tk.TclError:
+                        pass
+            for option in ("wraplength", "highlightthickness"):
+                try:
+                    raw = widget.cget(option)
+                except tk.TclError:
+                    continue
+                number = scaled_int(raw)
+                if number > 0:
+                    try:
+                        widget.configure(**{option: number})
+                    except tk.TclError:
+                        pass
+            try:
+                number = scaled_int(widget.cget("length"))
+                if number > 0:
+                    widget.configure(length=number)
+            except tk.TclError:
+                pass
+            if isinstance(widget, (tk.Frame, tk.Canvas)):
+                for option in ("width", "height"):
+                    try:
+                        raw = widget.cget(option)
+                    except tk.TclError:
+                        continue
+                    number = scaled_int(raw)
+                    if number > 0:
+                        try:
+                            widget.configure(**{option: number})
+                        except tk.TclError:
+                            pass
+
+            try:
+                grid_info = widget.grid_info()
+            except tk.TclError:
+                grid_info = {}
+            updates = {
+                option: scaled_pads(grid_info[option])
+                for option in ("padx", "pady", "ipadx", "ipady")
+                if grid_info.get(option) not in (None, "")
+            }
+            if updates:
+                try:
+                    widget.grid_configure(**updates)
+                except tk.TclError:
+                    pass
+
+            try:
+                pack_info = widget.pack_info()
+            except tk.TclError:
+                pack_info = {}
+            updates = {
+                option: scaled_pads(pack_info[option])
+                for option in ("padx", "pady", "ipadx", "ipady")
+                if pack_info.get(option) not in (None, "")
+            }
+            if updates:
+                try:
+                    widget.pack_configure(**updates)
+                except tk.TclError:
+                    pass
+
+            for child in widget.winfo_children():
+                walk(child)
+
+        for child in self.root.winfo_children():
+            walk(child)
+
+    def _build_header(self) -> None:
+        header = tk.Frame(self.root, bg=PANEL, highlightbackground=BORDER, highlightthickness=1, padx=18, pady=10)
+        header.grid(row=0, column=0, columnspan=2, sticky="ew", padx=10, pady=(10, 0))
+
+        brand = tk.Label(header, text="GT", bg=ACCENT, fg="#04121f", font=(FONT, 14, "bold"), padx=10, pady=4)
+        brand.pack(side="left")
+        tk.Label(header, text="GuitarTab Studio", bg=PANEL, fg=TEXT, font=(FONT, 15, "bold")).pack(side="left", padx=(12, 0))
+        tk.Label(header, text="桌面版 · 音频 → 电吉他六线 TAB", bg=PANEL, fg=MUTED, font=(FONT, 9)).pack(
+            side="left", padx=(12, 0), pady=(4, 0)
+        )
+
+        self.analyze_btn = ttk.Button(header, text="开始分析", style="Accent.TButton", command=self.start_analysis, state="disabled")
+        self.analyze_btn.pack(side="right", padx=(8, 0))
+        self.demo_btn = ttk.Button(header, text="载入示例", style="Ghost.TButton", command=self.load_demo)
+        self.demo_btn.pack(side="right", padx=(8, 0))
+        self.open_btn = ttk.Button(header, text="打开音频", style="Ghost.TButton", command=self.choose_file)
+        self.open_btn.pack(side="right", padx=(8, 0))
+        self.play_btn = ttk.Button(header, text="▶ 试听", style="Ghost.TButton", command=self.toggle_playback, state="disabled")
+        self.play_btn.pack(side="right", padx=(8, 0))
+
+    def _build_sidebar(self) -> None:
+        side = tk.Frame(self.root, bg=BG, padx=14, width=320)
+        side.grid(row=1, column=0, sticky="nsew", pady=(0, 10))
+        side.grid_propagate(False)
+        side.grid_rowconfigure(3, weight=1)
+        side.grid_columnconfigure(0, weight=1)
+
+        audio_card = self._make_card(side, "1 · 音频")
+        audio_card.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        body = audio_card._body  # type: ignore[attr-defined]
+        tk.Label(body, textvariable=self.file_var, bg=PANEL, fg=TEXT, anchor="w", font=(FONT, 10, "bold"), wraplength=250).pack(fill="x")
+        tk.Label(body, textvariable=self.file_meta_var, bg=PANEL, fg=MUTED, anchor="w", font=(FONT, 8), wraplength=250, justify="left").pack(fill="x", pady=(4, 0))
+
+        params_card = self._make_card(side, "2 · 参数")
+        params_card.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        body = params_card._body  # type: ignore[attr-defined]
+        body.columnconfigure(1, weight=1)
+        rows = (
+            ("乐器", self.instrument_var, [item[0] for item in INSTRUMENT_ITEMS], 0),
+            ("调弦", self.tuning_var, [item[0] for item in TUNING_ITEMS], 1),
+            ("变调夹", self.capo_var, ["0 品（无）"] + [f"{i} 品" for i in range(1, 13)], 2),
+            ("量化", self.quantize_var, [item[0] for item in QUANTIZE_ITEMS], 3),
+        )
+        for label, variable, values, row in rows:
+            ttk.Label(body, text=label, style="Muted.TLabel").grid(row=row, column=0, sticky="w", pady=3)
+            box = ttk.Combobox(body, textvariable=variable, values=values, state="readonly", width=14)
+            box.grid(row=row, column=1, sticky="ew", padx=(8, 0), pady=3)
+            if row == 0:
+                self.instrument_box = box
+            elif row == 1:
+                self.tuning_box = box
+            elif row == 2:
+                self.capo_box = box
+            else:
+                self.quantize_box = box
+        ttk.Label(body, text="BPM", style="Muted.TLabel").grid(row=4, column=0, sticky="w", pady=3)
+        self.bpm_entry = ttk.Entry(body, textvariable=self.bpm_var, width=10)
+        self.bpm_entry.grid(row=4, column=1, sticky="ew", padx=(8, 0), pady=3)
+        tk.Label(body, text="BPM 留空=自动检测（30–300）；木吉他按原声模式，效果器参数仅供参考。", bg=PANEL, fg=MUTED, font=(FONT, 8), anchor="w", wraplength=260, justify="left").grid(row=5, column=0, columnspan=2, sticky="w", pady=(6, 0))
+
+        summary_card = self._make_card(side, "3 · 摘要")
+        summary_card.grid(row=2, column=0, sticky="ew", pady=(0, 10))
+        body = summary_card._body  # type: ignore[attr-defined]
+        items = [
+            ("notes", "音符"),
+            ("measures", "小节"),
+            ("duration", "时长"),
+            ("bpm", "速度"),
+            ("instrument", "乐器"),
+            ("tuning", "调弦"),
+            ("capo", "变调夹"),
+            ("engine", "引擎"),
+            ("elapsed", "耗时"),
+        ]
+        for column in range(3):
+            body.columnconfigure(column, weight=1)
+        for index, (key, label) in enumerate(items):
+            row, column = divmod(index, 3)
+            cell = tk.Frame(body, bg=PANEL)
+            cell.grid(row=row, column=column, sticky="w", padx=(0, 10), pady=(0, 6))
+            tk.Label(cell, text=label, bg=PANEL, fg="#7e8ea2", font=(FONT, 8)).pack(anchor="w")
+            tk.Label(cell, textvariable=self.stat_vars[key], bg=PANEL, fg="#f2f7fe", font=(FONT, 9, "bold")).pack(anchor="w")
+
+        wave_card = self._make_card(side, "4 · 波形")
+        wave_card.grid(row=3, column=0, sticky="nsew")
+        body = wave_card._body  # type: ignore[attr-defined]
+        self.wave_canvas = tk.Canvas(body, bg="#0a1322", highlightthickness=0, height=70)
+        self.wave_canvas.pack(fill="both", expand=True)
+        self.wave_canvas.bind("<Configure>", lambda _event: self._draw_waveform())
+        tk.Label(body, text="波形辅助定位；试听仅播放 WAV。", bg=PANEL, fg=MUTED, font=(FONT, 8), anchor="w").pack(fill="x", pady=(4, 0))
+
+        self.progress = ttk.Progressbar(summary_card._body, mode="indeterminate", length=200)  # type: ignore[attr-defined]
+        self.progress.pack_forget()
+
+    def _build_workspace(self) -> None:
+        workspace = tk.Frame(self.root, bg=BG)
+        workspace.grid(row=1, column=1, sticky="nsew", padx=(0, 16), pady=(0, 10))
+        workspace.grid_rowconfigure(0, minsize=self._s(176), weight=0)
+        workspace.grid_rowconfigure(1, minsize=self._s(202), weight=0)
+        workspace.grid_rowconfigure(2, minsize=self._s(248), weight=1)
+        workspace.grid_columnconfigure(0, weight=1)
+
+        self._build_tab_card(workspace).grid(row=0, column=0, sticky="nsew", pady=(0, 8))
+        self._build_notes_card(workspace).grid(row=1, column=0, sticky="nsew", pady=(0, 8))
+        self._build_analysis_area(workspace).grid(row=2, column=0, sticky="nsew")
+
+    def _build_tab_card(self, parent: tk.Frame) -> tk.Frame:
+        card = self._make_card(parent, "六线 TAB")
+        card.grid_propagate(True)
+        head = card._head  # type: ignore[attr-defined]
+        self.copy_btn = ttk.Button(head, text="复制", style="Ghost.TButton", command=self.copy_tab, state="disabled")
+        self.copy_btn.pack(side="right", padx=(6, 0))
+        self.export_btn = ttk.Button(head, text="导出 TXT", style="Ghost.TButton", command=self.export_txt, state="disabled")
+        self.export_btn.pack(side="right", padx=(6, 0))
+
+        body = card._body  # type: ignore[attr-defined]
+        self.tab_text = tk.Text(
+            body,
+            height=6,
+            wrap="none",
+            bg="#0a1322",
+            fg=MONO,
+            insertbackground=TEXT,
+            relief="flat",
+            bd=0,
+            font=(MONO_FONT, 10),
+            padx=12,
+            pady=8,
+        )
+        ysb = ttk.Scrollbar(body, orient="vertical", command=self.tab_text.yview)
+        xsb = ttk.Scrollbar(body, orient="horizontal", command=self.tab_text.xview)
+        self.tab_text.configure(yscrollcommand=ysb.set, xscrollcommand=xsb.set)
+        self.tab_text.grid(row=0, column=0, sticky="nsew")
+        ysb.grid(row=0, column=1, sticky="ns")
+        xsb.grid(row=1, column=0, sticky="ew")
+        body.grid_rowconfigure(0, weight=1)
+        body.grid_columnconfigure(0, weight=1)
+        self.tab_text.insert("1.0", "载入音频并分析后，这里显示六线 TAB。\n\n提示：默认只显示可见区域，可用右侧滚动条查看长曲。")
+        self.tab_text.configure(state="disabled")
+        return card
+
+    def _build_notes_card(self, parent: tk.Frame) -> tk.Frame:
+        card = self._make_card(parent, "音符")
+        head = card._head  # type: ignore[attr-defined]
+        tk.Label(head, textvariable=self.notes_title_var, bg=PANEL, fg=MUTED, font=(FONT, 9)).pack(side="left", padx=(8, 0))
+        self.notes_toggle_btn = ttk.Button(head, textvariable=self.notes_toggle_var, style="Ghost.TButton", command=self.toggle_notes, state="disabled")
+        self.notes_toggle_btn.pack(side="right")
+        tk.Label(
+            head,
+            text="默认折叠为前 5 行；展开只加载更多行，列表高度不变",
+            bg=PANEL,
+            fg=MUTED,
+            font=(FONT, 8),
+        ).pack(side="right", padx=(0, 12))
+
+        body = card._body  # type: ignore[attr-defined]
+        columns = ("index", "name", "start", "duration", "fingering", "velocity")
+        headings = ("#", "音名", "开始", "时长", "弦 / 品", "力度")
+        widths = (self._s(48), self._s(64), self._s(76), self._s(76), self._s(110), self._s(60))
+        self.notes_tree = ttk.Treeview(body, columns=columns, show="headings", height=PREVIEW_NOTES, selectmode="none")
+        for column, heading, width in zip(columns, headings, widths):
+            self.notes_tree.heading(column, text=heading)
+            anchor = "center" if column in ("index", "name", "velocity") else "w"
+            self.notes_tree.column(column, width=width, anchor=anchor, stretch=column == "fingering")
+        notes_ysb = ttk.Scrollbar(body, orient="vertical", command=self.notes_tree.yview)
+        self.notes_tree.configure(yscrollcommand=notes_ysb.set)
+        self.notes_tree.pack(side="left", fill="both", expand=True)
+        self.notes_ysb = notes_ysb
+        notes_ysb.pack(side="right", fill="y")
+        return card
+
+    def _build_analysis_area(self, parent: tk.Frame) -> ttk.Notebook:
+        notebook = ttk.Notebook(parent)
+        self.notebook = notebook
+
+        chord_tab = tk.Frame(notebook, bg=PANEL, padx=14, pady=10)
+        self.chord_tab = chord_tab
+        top = tk.Frame(chord_tab, bg=PANEL)
+        top.pack(fill="x")
+        tk.Label(top, textvariable=self.chord_key_var, bg=PANEL, fg=ACCENT, font=(FONT, 10, "bold"), anchor="w").pack(side="left")
+        tk.Label(top, text="实验性", bg="#23344d", fg=WARN, font=(FONT, 8), padx=6).pack(side="right")
+        tk.Label(
+            chord_tab, textvariable=self.chord_prog_var, bg=PANEL, fg=MUTED, font=(FONT, 9), anchor="w", justify="left", wraplength=760
+        ).pack(fill="x", pady=(6, 8))
+        chord_body = tk.Frame(chord_tab, bg=PANEL)
+        chord_body.pack(fill="both", expand=True)
+        self.chord_tree = ttk.Treeview(chord_body, columns=("time", "name", "confidence"), show="headings", height=3, selectmode="none")
+        for column, heading, width, anchor in (
+            ("time", "时间段", self._s(150), "w"),
+            ("name", "和弦", self._s(90), "center"),
+            ("confidence", "置信度", self._s(80), "center"),
+        ):
+            self.chord_tree.heading(column, text=heading)
+            self.chord_tree.column(column, width=width, anchor=anchor, stretch=column == "time")
+        chord_ysb = ttk.Scrollbar(chord_body, orient="vertical", command=self.chord_tree.yview)
+        self.chord_tree.configure(yscrollcommand=chord_ysb.set)
+        self.chord_tree.pack(side="left", fill="both", expand=True)
+        chord_ysb.pack(side="right", fill="y")
+        tk.Label(
+            chord_tab, textvariable=self.chord_palette_var, bg=PANEL, fg=MUTED, font=(FONT, 8), anchor="w", justify="left", wraplength=840
+        ).pack(fill="x", pady=(6, 0))
+        self.chord_empty = tk.Label(
+            chord_tab, text="分析后显示调性、和弦进行与吉他按法。", bg=PANEL, fg=MUTED, font=(FONT, 9), anchor="w"
+        )
+        self.chord_empty.pack(fill="x")
+
+        effects_tab = tk.Frame(notebook, bg=PANEL, padx=14, pady=10)
+        self.effects_tab = effects_tab
+        tk.Label(effects_tab, text="启发式估计，不是真实设备建模，仅供参考。", bg=PANEL, fg=MUTED, font=(FONT, 8), anchor="w").pack(fill="x")
+        tk.Label(
+            effects_tab, textvariable=self.effects_summary_var, bg=PANEL, fg=TEXT, font=(FONT, 9), anchor="w", justify="left", wraplength=760
+        ).pack(fill="x", pady=(4, 8))
+        rows_frame = tk.Frame(effects_tab, bg=PANEL)
+        rows_frame.pack(fill="both", expand=True)
+        self._effect_widgets: dict[int, tuple[ttk.Progressbar, tk.Label]] = {}
+        for index, _ in enumerate(range(6)):
+            row = tk.Frame(rows_frame, bg="#0f1722")
+            row.pack(fill="x", pady=2)
+            tk.Label(
+                row,
+                textvariable=self.effect_labels[index],
+                bg="#0f1722",
+                fg="#a9b8ca",
+                font=(FONT, 9),
+                width=13,
+                anchor="w",
+                padx=8,
+                pady=7,
+            ).pack(side="left")
+            bar = ttk.Progressbar(
+                row, maximum=100, variable=self.effect_percent[index], length=170, style="Effect.Horizontal.TProgressbar"
+            )
+            bar.pack(side="left", padx=(6, 12))
+            value = tk.Label(
+                row,
+                textvariable=self.effect_values[index],
+                bg="#0f1722",
+                fg=TEXT,
+                font=(FONT, 8),
+                anchor="w",
+                justify="left",
+                padx=4,
+            )
+            value.pack(side="left", fill="x", expand=True)
+            self._effect_widgets[index] = (bar, value)
+        self.effects_empty = tk.Label(
+            effects_tab, text="分析后显示失真 / 音色 / 混响 / 延迟 / 压缩 / 噪声门参考。", bg=PANEL, fg=MUTED, font=(FONT, 9), anchor="w"
+        )
+        self.effects_empty.pack(fill="x")
+
+        fret_tab = tk.Frame(notebook, bg=PANEL, padx=10, pady=8)
+        self.fret_tab = fret_tab
+        self.fret_canvas = tk.Canvas(fret_tab, bg="#0a1322", highlightthickness=0)
+        self.fret_canvas.pack(fill="both", expand=True)
+        self.fret_canvas.bind("<Configure>", lambda _event: self._draw_fretboard())
+        tk.Label(
+            fret_tab, text="圆点 = 推算品位；0 = 空弦；指板 0–24 品。", bg=PANEL, fg=MUTED, font=(FONT, 8), anchor="w"
+        ).pack(fill="x", pady=(4, 0))
+
+        notebook.add(chord_tab, text="和弦解读")
+        notebook.add(effects_tab, text="效果器参数")
+        notebook.add(fret_tab, text="指板位置")
+        return notebook
+
+    def _build_statusbar(self) -> None:
+        bar = tk.Frame(self.root, bg=BG, padx=18, pady=4)
+        bar.grid(row=2, column=0, columnspan=2, sticky="ew")
+        tk.Label(bar, textvariable=self.status_var, bg=BG, fg=MUTED, font=(FONT, 8), anchor="w").pack(side="left")
+        tk.Label(bar, textvariable=self.hint_var, bg=BG, fg="#5b6c84", font=(FONT, 8), anchor="e").pack(side="right")
+
+    def _make_card(self, parent: tk.Widget, title: str) -> tk.Frame:
+        """带标题的卡片：``_head`` 为标题行，``_body`` 为内容区。"""
+        outer = tk.Frame(parent, bg=PANEL, highlightbackground=BORDER, highlightthickness=1, bd=0)
+        inner = tk.Frame(outer, bg=PANEL)
+        inner.pack(fill="both", expand=True, padx=14, pady=12)
+        head = tk.Frame(inner, bg=PANEL)
+        head.pack(fill="x")
+        accent = tk.Frame(head, bg=ACCENT, width=3, height=14)
+        accent.pack(side="left", padx=(0, 8), pady=(2, 0))
+        tk.Label(head, text=title, bg=PANEL, fg=TEXT, font=(FONT, 10, "bold")).pack(side="left")
+        body = tk.Frame(inner, bg=PANEL)
+        body.pack(fill="both", expand=True, pady=(8, 0))
+        outer._head = head  # type: ignore[attr-defined]
+        outer._body = body  # type: ignore[attr-defined]
+        return outer
+
+    # -- 事件 ------------------------------------------------------------
+
+    def _bind_events(self) -> None:
+        self.root.bind("<Control-o>", lambda _event: self.choose_file())
+        self.root.bind("<Control-Return>", lambda _event: self.start_analysis())
+        self.root.bind("<F5>", lambda _event: self.load_demo())
+        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+
+    # -- 文件与参数 ------------------------------------------------------
+
+    def choose_file(self) -> None:
+        path = filedialog.askopenfilename(
+            title="选择音频文件",
+            filetypes=[
+                ("音频文件", "*.wav *.mp3 *.flac *.m4a *.ogg *.webm"),
+                ("所有文件", "*.*"),
+            ],
+        )
+        if path:
+            self.load_path(Path(path))
+
+    def load_demo(self) -> None:
+        instrument_key = dict(INSTRUMENT_ITEMS).get(self.instrument_var.get(), DEFAULT_INSTRUMENT)
+        path = resolve_demo_path(instrument=instrument_key)
+        if path is None:
+            expected = "assets/demo_acoustic.wav" if instrument_key == "acoustic" else "assets/demo_riff.wav"
+            messagebox.showwarning(
+                "示例不可用",
+                f"未找到 {expected}。\n可运行 guitar-tab\\py.cmd tools/make_demo_acoustic.py 生成木吉他示例，"
+                "或使用 guitar-tab\\py.cmd -m backend.benchmark --demo 生成电吉他示例。",
+                parent=self.root,
+            )
+            return
+        self.load_path(path, auto_analyze=True)
+
+    def load_path(self, path: Path, auto_analyze: bool = False) -> None:
+        suffix = path.suffix.lower()
+        if suffix not in SUPPORTED_EXTS:
+            messagebox.showerror("格式不支持", f"不支持的文件类型：{suffix or '（无扩展名）'}。\n支持 wav / mp3 / flac / m4a / ogg / webm。", parent=self.root)
+            return
+        try:
+            size = path.stat().st_size
+        except OSError as exc:
+            messagebox.showerror("无法读取文件", str(exc), parent=self.root)
+            return
+        if size > MAX_FILE_BYTES:
+            messagebox.showerror("文件过大", "文件超过 64 MB 上限，请截取更短的片段。", parent=self.root)
+            return
+        self.audio_path = path
+        self.file_var.set(path.name)
+        self.file_meta_var.set(f"{format_file_size(size)} · {path.parent}")
+        self._clear_results()
+        self._load_waveform_async(path)
+        self._set_status(f"已载入 {path.name}，点击「开始分析」。")
+        self._update_action_state()
+        self._set_hint(f"就绪 · {path.name}")
+        if auto_analyze:
+            self.root.after(120, self.start_analysis)
+
+    def _load_waveform_async(self, path: Path) -> None:
+        def worker() -> None:
+            try:
+                samples, sr = load_audio(str(path))
+                self.root.after(0, lambda: self._set_waveform(samples, sr))
+            except Exception:
+                self.root.after(0, lambda: self._set_waveform(None, 0))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _set_waveform(self, samples, sr: int) -> None:
+        self.wave_samples = samples
+        self.wave_sr = sr
+        self.wave_duration = (len(samples) / sr) if samples is not None and sr else 0.0
+        self._draw_waveform()
+
+    def _params(self) -> dict:
+        instrument = dict(INSTRUMENT_ITEMS).get(self.instrument_var.get())
+        if instrument is None:
+            raise ValueError("未知乐器。")
+        tuning = dict(TUNING_ITEMS).get(self.tuning_var.get())
+        if tuning is None:
+            raise ValueError("未知调弦。")
+        capo = parse_capo(self.capo_var.get())
+        quantize = dict(QUANTIZE_ITEMS).get(self.quantize_var.get(), DEFAULT_QUANTIZE)
+        bpm = parse_bpm(self.bpm_var.get())
+        return {"instrument": instrument, "tuning": tuning, "capo": capo, "quantize": quantize, "bpm": bpm}
+
+    # -- 分析 ------------------------------------------------------------
+
+    def start_analysis(self) -> None:
+        if self.busy or self.audio_path is None:
+            return
+        try:
+            params = self._params()
+        except ValueError as exc:
+            messagebox.showerror("参数有误", str(exc), parent=self.root)
+            return
+        self.busy = True
+        self._update_action_state()
+        self._set_status("正在分析：解码 → 起音 → 音高 → 指法 → 和弦/效果器…")
+        self._set_hint("分析中…")
+        self._start_progress()
+        path = self.audio_path
+
+        def worker() -> None:
+            try:
+                result = transcribe_file(
+                    str(path),
+                    instrument=params["instrument"],
+                    tuning=params["tuning"],
+                    capo=params["capo"],
+                    quantize=params["quantize"],
+                    bpm=params["bpm"],
+                    engine="auto",
+                )
+                self.root.after(0, lambda: self._on_result(result))
+            except Exception as exc:  # noqa: BLE001 - GUI 边界统一提示
+                self.root.after(0, lambda: self._on_error(exc))
+
+        self._worker = threading.Thread(target=worker, daemon=True)
+        self._worker.start()
+
+    def _on_result(self, result: dict) -> None:
+        self.busy = False
+        self.result = result
+        self._stop_progress()
+        self._render_result(result)
+        self._update_action_state()
+        meta = result.get("meta") or {}
+        elapsed = meta.get("elapsed_ms")
+        engine = (meta.get("engine") or {}).get("name", "numpy")
+        self._set_status(f"分析完成：{meta.get('note_count', 0)} 个音符 · {engine} · {elapsed} ms")
+        self._set_hint(f"完成 · {engine} · {format_duration(meta.get('duration'))}")
+
+    def _on_error(self, exc: Exception) -> None:
+        self.busy = False
+        self._stop_progress()
+        self._update_action_state()
+        message = str(exc) or exc.__class__.__name__
+        if isinstance(exc, AudioDecodeError):
+            title = "无法解码音频"
+        elif isinstance(exc, ValueError):
+            title = "分析失败"
+        else:
+            title = "分析失败"
+        self._set_status(f"失败：{message}")
+        self._set_hint("分析失败，可重试或更换音频")
+        messagebox.showerror(title, message, parent=self.root)
+
+    def _start_progress(self) -> None:
+        self.progress = getattr(self, "progress", None)
+        if self.progress is not None:
+            self.progress.pack_forget()
+
+    def _stop_progress(self) -> None:
+        pass
+
+    # -- 渲染 ------------------------------------------------------------
+
+    def _render_result(self, result: dict) -> None:
+        meta = result.get("meta") or {}
+        tab = result.get("tab") or {}
+        analysis = result.get("analysis") or {}
+        self._render_stats(meta)
+        self._render_tab(tab)
+        self._render_chord_view(analysis.get("chords") or {})
+        self._render_effects(analysis.get("effects") or {})
+        self.notes_expanded = False
+        self._full_note_rows = note_rows(result)
+        self._render_notes()
+        self.notes_toggle_btn.configure(state="normal" if len(self._full_note_rows) > PREVIEW_NOTES else "disabled")
+        self._draw_fretboard()
+        self._draw_waveform()
+        self.notes_title_var.set(f"音符 · {len(self._full_note_rows)}")
+        self.copy_btn.configure(state="normal")
+        self.export_btn.configure(state="normal")
+        self._update_play_state()
+
+    def _render_stats(self, meta: dict) -> None:
+        tuning_key = meta.get("tuning")
+        label = TUNINGS.get(tuning_key, {}).get("label", tuning_key or "—") if isinstance(tuning_key, str) else "—"
+        engine = (meta.get("engine") or {}).get("name", "—")
+        instrument_key = meta.get("instrument", DEFAULT_INSTRUMENT)
+        instrument_label = meta.get("instrument_label") or INSTRUMENTS.get(instrument_key, str(instrument_key))
+        self.stat_vars["notes"].set(str(meta.get("note_count", "—")))
+        self.stat_vars["measures"].set("—")
+        self.stat_vars["duration"].set(format_duration(meta.get("duration")))
+        self.stat_vars["bpm"].set(str(meta.get("tempo_bpm", "—")))
+        self.stat_vars["instrument"].set(str(instrument_label))
+        self.stat_vars["tuning"].set(label)
+        self.stat_vars["capo"].set(str(meta.get("capo", "—")))
+        self.stat_vars["engine"].set(str(engine))
+        self.stat_vars["elapsed"].set(f"{meta.get('elapsed_ms', '—')} ms")
+
+    def _render_tab(self, tab: dict) -> None:
+        lines = tab.get("ascii") or []
+        text = "\n".join(lines) if lines else "（没有可显示的 TAB）"
+        self.tab_text.configure(state="normal")
+        self.tab_text.delete("1.0", "end")
+        self.tab_text.insert("1.0", text)
+        self.tab_text.configure(state="disabled")
+        # measures 统计（若可用）
+        measures = tab.get("measures") or []
+        if measures:
+            self.stat_vars["measures"].set(str(len(measures)))
+
+    def _render_notes(self) -> None:
+        for item in self.notes_tree.get_children():
+            self.notes_tree.delete(item)
+        rows = self._full_note_rows if self.notes_expanded else self._full_note_rows[:PREVIEW_NOTES]
+        for row in rows:
+            self.notes_tree.insert("", "end", values=row)
+        total = len(self._full_note_rows)
+        shown = len(rows)
+        self.notes_toggle_var.set("收起" if self.notes_expanded else f"展开全部（{total}）")
+        self.notes_title_var.set(f"音符 · 显示 {shown}/{total}" if total else "音符")
+
+    def toggle_notes(self) -> None:
+        if len(self._full_note_rows) <= PREVIEW_NOTES:
+            return
+        self.notes_expanded = not self.notes_expanded
+        self._render_notes()
+        # 展开/收起只改变加载行数，不改变 Treeview 高度（内部滚动）。
+
+    def _render_chord_view(self, chords: dict) -> None:
+        view = chord_view(chords)
+        if not chords or not chords.get("available"):
+            self.chord_key_var.set("调性：—")
+            self.chord_prog_var.set("进行：—")
+            self.chord_palette_var.set("按法：—")
+            for item in self.chord_tree.get_children():
+                self.chord_tree.delete(item)
+            if not self.chord_empty.winfo_ismapped():
+                self.chord_empty.pack(fill="x")
+            return
+        if self.chord_empty.winfo_ismapped():
+            self.chord_empty.pack_forget()
+        self.chord_key_var.set(view["key_line"])
+        self.chord_prog_var.set("进行：" + view["progression"])
+        self.chord_palette_var.set(view["palette_line"])
+        for item in self.chord_tree.get_children():
+            self.chord_tree.delete(item)
+        for row in view["segment_rows"]:
+            self.chord_tree.insert("", "end", values=row)
+
+    def _render_effects(self, effects: dict) -> None:
+        rows = effect_rows(effects)
+        if not rows:
+            self.effects_summary_var.set("分析后显示效果器参数估计。")
+            for index in range(6):
+                self.effect_labels[index].set("—")
+                self.effect_values[index].set("—")
+                self.effect_percent[index].set(0)
+            if not self.effects_empty.winfo_ismapped():
+                self.effects_empty.pack(fill="x")
+            return
+        if self.effects_empty.winfo_ismapped():
+            self.effects_empty.pack_forget()
+        summary = effects.get("summary") or "启发式估计，仅供参考。"
+        self.effects_summary_var.set(summary)
+        for index in range(6):
+            if index < len(rows):
+                row = rows[index]
+                self.effect_labels[index].set(row["label"])
+                self.effect_values[index].set(row["value"])
+                percent = row["percent"]
+                self.effect_percent[index].set(int(percent) if percent is not None else 0)
+            else:
+                self.effect_labels[index].set("—")
+                self.effect_values[index].set("—")
+                self.effect_percent[index].set(0)
+
+    # -- 绘制 ------------------------------------------------------------
+
+    def _draw_waveform(self) -> None:
+        canvas = getattr(self, "wave_canvas", None)
+        if canvas is None:
+            return
+        canvas.delete("all")
+        width = max(1, canvas.winfo_width())
+        height = max(1, canvas.winfo_height())
+        canvas.create_rectangle(0, 0, width, height, fill="#0a1017", outline="")
+        mid = height / 2
+        canvas.create_line(0, mid, width, mid, fill="#1b2a3b")
+        if self.wave_samples is None or self.wave_sr <= 0:
+            canvas.create_text(width / 2, mid, text="选择音频后显示波形", fill="#5b6c84", font=(FONT, 9))
+            return
+        try:
+            import numpy as np
+
+            samples = np.asarray(self.wave_samples, dtype="float64")
+            if samples.size == 0:
+                return
+            buckets = max(1, width)
+            step = max(1, samples.size // buckets)
+            usable = buckets * step
+            trimmed = np.abs(samples[:usable]).reshape(buckets, step).max(axis=1)
+            scale = float(np.max(trimmed)) or 1.0
+            for index, value in enumerate(trimmed):
+                amplitude = (value / scale) * (height / 2 - self._s(6))
+                canvas.create_line(index, mid - amplitude, index, mid + amplitude, fill=ACCENT)
+        except Exception:
+            canvas.create_text(width / 2, mid, text="波形不可用", fill="#4b5f7a", font=(FONT, 9))
+            return
+        label_y = height - self._s(9)
+        left_x = self._s(6)
+        canvas.create_rectangle(
+            left_x - self._s(4), label_y - self._s(8), left_x + self._s(58), label_y + self._s(8), fill="#0a1017", outline=""
+        )
+        canvas.create_text(left_x, label_y, text="0.0 s", fill="#5b6c84", anchor="w", font=(FONT, 8))
+        total = format_duration(self.wave_duration)
+        right_x = width - self._s(6)
+        canvas.create_rectangle(
+            right_x - self._s(64), label_y - self._s(8), right_x + self._s(4), label_y + self._s(8), fill="#0a1017", outline=""
+        )
+        canvas.create_text(right_x, label_y, text=f"{total}", fill="#5b6c84", anchor="e", font=(FONT, 8))
+
+    def _draw_fretboard(self) -> None:
+        canvas = getattr(self, "fret_canvas", None)
+        if canvas is None:
+            return
+        canvas.delete("all")
+        width = max(1, canvas.winfo_width())
+        height = max(1, canvas.winfo_height())
+        if width < 40 or height < 40:
+            return
+        tab = (self.result or {}).get("tab") or {}
+        points = fretboard_points(tab)
+        tuning_key = ((self.result or {}).get("meta") or {}).get("tuning") or "standard"
+        names = TUNINGS.get(tuning_key, {}).get("names", ("e", "B", "G", "D", "A", "E"))
+        left, right = self._s(34), width - self._s(16)
+        top, bottom = self._s(30), height - self._s(26)
+        string_gap = (bottom - top) / 5
+        fret_count = MAX_FRET
+        step = (right - left) / (fret_count + 1)
+        for index in range(6):
+            y = top + index * string_gap
+            canvas.create_line(left, y, right, y, fill="#22344a", width=2 if index == 0 else 1)
+            canvas.create_text(self._s(12), y, text=names[index], fill=MUTED, anchor="w", font=(MONO_FONT, 9))
+        for fret in range(fret_count + 1):
+            x = left + fret * step
+            color = "#9fb3cc" if fret == 0 else "#1e2a3a"
+            canvas.create_line(x, top - self._s(6), x, bottom + self._s(6), fill=color, width=2 if fret == 0 else 1)
+            if fret > 0:
+                canvas.create_text(x - step / 2, top - self._s(14), text=str(fret), fill="#6b7f96", font=(FONT, 7))
+        for string, fret in points:
+            y = top + (string - 1) * string_gap
+            if fret == 0:
+                x = left - self._s(12)
+            else:
+                x = left + fret * step - step * 0.15
+            radius = self._s(6)
+            canvas.create_oval(x - radius, y - radius, x + radius, y + radius, fill=ACCENT, outline="")
+            canvas.create_text(x, y, text=str(fret), fill="#04121f", font=(FONT, 8, "bold"))
+        if not points:
+            canvas.create_text(width / 2, top + (bottom - top) / 2, text="分析后显示指板位置", fill="#4b5f7a", font=(FONT, 9))
+
+    # -- 试听 ------------------------------------------------------------
+
+    def _update_play_state(self) -> None:
+        can_play = self.audio_path is not None and self.result is not None
+        self.play_btn.configure(state="normal" if can_play else "disabled")
+
+    def toggle_playback(self) -> None:
+        if self.audio_path is None:
+            return
+        try:
+            import winsound
+        except ImportError:
+            messagebox.showinfo("试听不可用", "当前系统不支持 winsound，请使用网页版播放。", parent=self.root)
+            return
+        if getattr(self, "_playing", False):
+            winsound.PlaySound(None, winsound.SND_PURGE)
+            self._playing = False
+            self.play_btn.configure(text="▶ 试听")
+            self._set_status("已停止试听。")
+            return
+        path = self.audio_path
+        try:
+            if path.suffix.lower() != ".wav":
+                temp_dir = tempfile.mkdtemp(prefix="guitartab-desktop-")
+                from backend.audio_io import decode_to_wav
+
+                converted = decode_to_wav(str(path), temp_dir)
+                self._temp_playback = converted
+                path = Path(converted)
+            winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("试听失败", str(exc), parent=self.root)
+            return
+        self._playing = True
+        self.play_btn.configure(text="■ 停止")
+        self._set_status(f"正在试听：{self.audio_path.name}")
+        duration = self.wave_duration or 8.0
+        if self._play_after:
+            try:
+                self.root.after_cancel(self._play_after)
+            except tk.TclError:
+                pass
+        self._play_after = self.root.after(int((duration + 0.5) * 1000), self._playback_finished)
+
+    def _playback_finished(self) -> None:
+        self._playing = False
+        self.play_btn.configure(text="▶ 试听")
+
+    # -- 导出 / 复制 -----------------------------------------------------
+
+    def copy_tab(self) -> None:
+        if not self.result:
+            return
+        text = "\n".join(((self.result.get("tab") or {}).get("ascii") or []))
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self._set_status("TAB 已复制到剪贴板。")
+
+    def export_txt(self) -> None:
+        if not self.result:
+            return
+        meta = self.result.get("meta") or {}
+        stem = (self.audio_path.stem if self.audio_path else "guitartab") + "_tab"
+        path = filedialog.asksaveasfilename(
+            title="导出 TAB 文本",
+            defaultextension=".txt",
+            initialfile=stem + ".txt",
+            filetypes=[("文本文件", "*.txt"), ("所有文件", "*.*")],
+        )
+        if not path:
+            return
+        lines = [
+            f"GuitarTab Studio 桌面版 {APP_VERSION}",
+            f"文件：{meta.get('filename', '—')}",
+            f"时长：{format_duration(meta.get('duration'))}    采样率：{meta.get('sr', '—')} Hz",
+            f"乐器：{meta.get('instrument_label', '—')}    速度：{meta.get('tempo_bpm', '—')} BPM    调弦：{meta.get('tuning', '—')}    变调夹：{meta.get('capo', 0)} 品",
+            f"音符：{meta.get('note_count', '—')}",
+            "",
+        ]
+        lines.extend((self.result.get("tab") or {}).get("ascii") or [])
+        try:
+            Path(path).write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
+        except OSError as exc:
+            messagebox.showerror("导出失败", str(exc), parent=self.root)
+            return
+        self._set_status(f"已导出：{path}")
+
+    # -- 状态 ------------------------------------------------------------
+
+    def _set_status(self, text: str) -> None:
+        self.status_var.set(text)
+
+    def _set_hint(self, text: str) -> None:
+        python_hint = f"Python {sys.version_info.major}.{sys.version_info.minor}"
+        self.hint_var.set(f"{python_hint} · {text}")
+
+    def _update_action_state(self) -> None:
+        has_audio = self.audio_path is not None
+        self.analyze_btn.configure(state="normal" if has_audio and not self.busy else "disabled")
+        self.open_btn.configure(state="disabled" if self.busy else "normal")
+        self.demo_btn.configure(state="disabled" if self.busy else "normal")
+        self.play_btn.configure(state="normal" if self.result is not None and not self.busy else "disabled")
+
+    def _clear_results(self) -> None:
+        self.result = None
+        self._full_note_rows = []
+        self.notes_expanded = False
+        for key in self.stat_vars:
+            self.stat_vars[key].set("—")
+        self.tab_text.configure(state="normal")
+        self.tab_text.delete("1.0", "end")
+        self.tab_text.configure(state="disabled")
+        for item in self.notes_tree.get_children():
+            self.notes_tree.delete(item)
+        self.notes_title_var.set("音符")
+        self.notes_toggle_var.set("展开全部")
+        self.notes_toggle_btn.configure(state="disabled")
+        self._render_chord_view({})
+        self._render_effects({})
+        self.copy_btn.configure(state="disabled")
+        self.export_btn.configure(state="disabled")
+        self._draw_fretboard()
+        self._update_action_state()
+        self._playing = False
+        if hasattr(self, "play_btn"):
+            self.play_btn.configure(text="▶ 试听")
+
+    def on_close(self) -> None:
+        try:
+            import winsound
+
+            winsound.PlaySound(None, winsound.SND_PURGE)
+        except Exception:
+            pass
+        if self._temp_playback:
+            try:
+                os.unlink(self._temp_playback)
+                os.rmdir(Path(self._temp_playback).parent)
+            except OSError:
+                pass
+        self.root.destroy()
+
+
+# ---------------------------------------------------------------------------
+# 入口
+# ---------------------------------------------------------------------------
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="GuitarTab Studio 桌面版（Tkinter，不依赖浏览器）")
+    parser.add_argument("audio", nargs="?", help="可选：启动时直接载入的音频文件")
+    parser.add_argument("--screenshot", metavar="PATH", help="截图后退出（开发/验收用）")
+    parser.add_argument("--expand-notes", action="store_true", help="截图前展开音符列表")
+    parser.add_argument("--tab", choices=("chords", "effects", "fretboard"), default="chords", help="截图前选择分析标签页")
+    parser.add_argument("--instrument", choices=("electric", "acoustic"), default=None, help="指定乐器（默认电吉他）")
+    return parser
+
+
+def _detect_ui_scale(root: tk.Tk) -> float:
+    """按系统 DPI 计算 UI 缩放因子（96 DPI = 1.0）。"""
+    override = os.environ.get("GUITARTAB_UI_SCALE", "").strip()
+    if override:
+        try:
+            value = float(override)
+            if 1.0 <= value <= 3.0:
+                return value
+        except ValueError:
+            pass
+    dpi = 96.0
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            dpi = float(ctypes.windll.user32.GetDpiForSystem())
+        except Exception:
+            dpi = 96.0
+    try:
+        dpi = max(dpi, float(root.winfo_fpixels("1i")))
+    except Exception:
+        pass
+    scale = dpi / 96.0
+    if not 1.0 <= scale <= 3.0:
+        return 1.0
+    return scale
+
+
+def _enable_dpi_awareness() -> None:
+    """启用 DPI 感知（所有模式），避免 Windows 对整窗位图缩放导致文字模糊。"""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # PROCESS_PER_MONITOR_DPI_AWARE
+    except Exception:
+        try:
+            import ctypes
+
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+
+def _print_window(root: tk.Tk):
+    """用 PrintWindow 直接抓取窗口客户区，避免被桌面上的置顶歌词等浮层遮挡。"""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        from PIL import Image
+    except ImportError:
+        return None
+
+    user32 = ctypes.windll.user32
+    gdi32 = ctypes.windll.gdi32
+    user32.GetDC.restype = ctypes.c_void_p
+    user32.GetDC.argtypes = [wintypes.HWND]
+    user32.ReleaseDC.argtypes = [wintypes.HWND, ctypes.c_void_p]
+    user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.GetClientRect.restype = wintypes.BOOL
+    user32.PrintWindow.argtypes = [wintypes.HWND, ctypes.c_void_p, wintypes.UINT]
+    user32.PrintWindow.restype = wintypes.BOOL
+    gdi32.CreateCompatibleDC.restype = ctypes.c_void_p
+    gdi32.CreateCompatibleDC.argtypes = [ctypes.c_void_p]
+    gdi32.CreateCompatibleBitmap.restype = ctypes.c_void_p
+    gdi32.CreateCompatibleBitmap.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+    gdi32.SelectObject.restype = ctypes.c_void_p
+    gdi32.SelectObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    gdi32.DeleteObject.argtypes = [ctypes.c_void_p]
+    gdi32.DeleteDC.argtypes = [ctypes.c_void_p]
+    gdi32.GetDIBits.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint]
+    gdi32.GetDIBits.restype = ctypes.c_int
+
+    hwnd = root.winfo_id()
+    rect = wintypes.RECT()
+    if not user32.GetClientRect(hwnd, ctypes.byref(rect)):
+        return None
+    width, height = int(rect.right), int(rect.bottom)
+    if width <= 0 or height <= 0:
+        return None
+    hdc = user32.GetDC(hwnd)
+    if not hdc:
+        return None
+    mem_dc = gdi32.CreateCompatibleDC(hdc)
+    bitmap = gdi32.CreateCompatibleBitmap(hdc, width, height)
+    if not mem_dc or not bitmap:
+        user32.ReleaseDC(hwnd, hdc)
+        return None
+    old = gdi32.SelectObject(mem_dc, bitmap)
+    try:
+        ok = user32.PrintWindow(hwnd, mem_dc, 2) or user32.PrintWindow(hwnd, mem_dc, 0)
+        if not ok:
+            return None
+
+        class BITMAPINFOHEADER(ctypes.Structure):
+            _fields_ = [
+                ("biSize", wintypes.DWORD),
+                ("biWidth", wintypes.LONG),
+                ("biHeight", wintypes.LONG),
+                ("biPlanes", wintypes.WORD),
+                ("biBitCount", wintypes.WORD),
+                ("biCompression", wintypes.DWORD),
+                ("biSizeImage", wintypes.DWORD),
+                ("biXPelsPerMeter", wintypes.LONG),
+                ("biYPelsPerMeter", wintypes.LONG),
+                ("biClrUsed", wintypes.DWORD),
+                ("biClrImportant", wintypes.DWORD),
+            ]
+
+        class BITMAPINFO(ctypes.Structure):
+            _fields_ = [("bmiHeader", BITMAPINFOHEADER), ("bmiColors", wintypes.DWORD * 3)]
+
+        info = BITMAPINFO()
+        info.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+        info.bmiHeader.biWidth = width
+        info.bmiHeader.biHeight = -height
+        info.bmiHeader.biPlanes = 1
+        info.bmiHeader.biBitCount = 32
+        info.bmiHeader.biCompression = 0
+        buffer = ctypes.create_string_buffer(width * height * 4)
+        lines = gdi32.GetDIBits(mem_dc, bitmap, 0, height, buffer, ctypes.byref(info), 0)
+        if lines != height:
+            return None
+        image = Image.frombuffer("RGB", (width, height), buffer, "raw", "BGRX", 0, 1)
+        if image.convert("L").getextrema()[1] <= 8:
+            return None
+        return image.copy()
+    finally:
+        gdi32.SelectObject(mem_dc, old)
+        gdi32.DeleteObject(bitmap)
+        gdi32.DeleteDC(mem_dc)
+        user32.ReleaseDC(hwnd, hdc)
+
+
+def _capture_window(root: tk.Tk, path: str) -> bool:
+    try:
+        from PIL import Image  # noqa: F401
+    except ImportError:
+        return False
+    try:
+        root.update_idletasks()
+        image = _print_window(root)
+        if image is None:
+            from PIL import ImageGrab
+
+            scale = 1.0
+            try:
+                screen_width = ImageGrab.grab().width
+                scale = screen_width / max(1, root.winfo_screenwidth())
+            except Exception:
+                scale = 1.0
+            x = round(root.winfo_rootx() * scale)
+            y = round(root.winfo_rooty() * scale)
+            width = round(root.winfo_width() * scale)
+            height = round(root.winfo_height() * scale)
+            image = ImageGrab.grab(bbox=(x, y, x + width, y + height))
+        image.save(path)
+        return True
+    except Exception:
+        return False
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    _enable_dpi_awareness()
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        print(f"无法创建桌面窗口：{exc}", file=sys.stderr)
+        return 2
+    ui_scale = _detect_ui_scale(root)
+    try:
+        # 让 Tk 的字体按 DPI 放大（point → 物理像素），与控件像素缩放保持一致。
+        root.tk.call("tk", "scaling", 96.0 * ui_scale / 72.0)
+    except tk.TclError:
+        pass
+    app = DesktopApp(root)
+
+    if args.instrument:
+        instrument_label = INSTRUMENTS.get(args.instrument, INSTRUMENTS[DEFAULT_INSTRUMENT])
+        app.instrument_var.set(instrument_label)
+
+    if args.audio:
+        app.load_path(Path(args.audio), auto_analyze=True)
+
+    if args.screenshot:
+        deadline = time.time() + 25.0
+
+        def maybe_capture() -> None:
+            if app.busy:
+                if time.time() < deadline:
+                    root.after(200, maybe_capture)
+                return
+            if args.expand_notes:
+                app.toggle_notes()
+            if args.tab == "effects":
+                app.notebook.select(1)
+            elif args.tab == "fretboard":
+                app.notebook.select(2)
+            else:
+                app.notebook.select(0)
+            root.update_idletasks()
+
+            def finish() -> None:
+                root.lift()
+                try:
+                    root.attributes("-topmost", True)
+                    root.focus_force()
+                except tk.TclError:
+                    pass
+                root.update()
+                time.sleep(0.25)
+                _capture_window(root, args.screenshot)
+                app.on_close()
+
+            root.after(500, finish)
+
+        root.after(300, maybe_capture)
+
+    try:
+        root.mainloop()
+    except KeyboardInterrupt:
+        app.on_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

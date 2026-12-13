@@ -1,0 +1,1023 @@
+# GuitarTab Studio 规格说明书（SPEC）
+
+| 项目 | 内容 |
+|---|---|
+| 文档版本 | **v1.2.4**（2026-12-13，木吉他/乐器模式与调弦扩展；§15 含 v1.2.1–v1.2.4） |
+| 状态 | **冻结（Frozen）** —— 下游实现与验收的唯一契约来源 |
+| 负责人 | architect（需求与架构负责人） |
+| 适用范围 | 本地运行的「音频 → 电吉他单声部 TAB」工具，浏览器中文界面 |
+| 变更流程 | 任何签名 / JSON 键 / 阈值变更必须先改本文件并通知 captain；实现代码与测试不得自行偏离 |
+
+> 本文件是团队唯一契约。凡与本文冲突的实现、测试或文档，一律以本文为准。v1.2 相对 v1.1 的变化见 §15 变更记录。
+
+---
+
+## 1. 目标与非目标
+
+### 1.1 产品目标（v1 必达）
+
+1. **输入**：本地音乐音频文件（`.wav` / `.mp3` / `.flac` / `.m4a` / `.ogg`），单文件 ≤ 64 MB、时长 ≤ 10 分钟。
+2. **服务端**：Python 3.12 + numpy（+ 可选 scipy / soundfile / librosa）完成：解码 → 起音检测（onset）→ 单音旋律提取（YIN 音高追踪 + 音符切分）→ 吉他指法动态规划 → 六线 ASCII TAB 渲染。
+3. **浏览器端**：展示波形、音符列表、六线 ASCII TAB、指板位置图；支持乐器（电吉他 / 木吉他原声）、调弦（7 种）、变调夹（0–12 品）、量化（关/4/8/16/32 分音符）、BPM（30–300，或自动）；播放高亮（波形 / 音符 / 指板 / TAB 列联动）；导出 TXT 与 JSON。
+4. **本地一键启动**：`guitar-tab\start.cmd` 或 `guitar-tab\py.cmd run.py`，自动打开浏览器；服务只监听 `127.0.0.1`。
+5. **中文界面**：所有面向用户的文案（按钮、提示、错误、导出头）均为简体中文。
+6. **运行期离线**：启动后不访问任何外部网络/ CDN；前端零构建（原生 HTML/CSS/JS）。
+
+### 1.2 明确非目标（v1 不做，避免范围蔓延）
+
+- 复音分离 / 和弦识别 / 多轨分轨；混合音乐只做“主导旋律最佳努力”，并在 `meta.warnings` 中说明。
+- MusicXML / GP 文件导入导出（只做 TXT 与 JSON）。
+- 移动端原生 App、云部署、账号体系、数据库。
+- 模型训练或在线下载模型（basic-pitch 仅作为**可选**本地增强引擎，缺失自动回退，见 §10.2）。
+- 自动制谱排版（多声部、时值符号、休止符标记）——ASCII TAB 用等宽网格表达。
+
+---
+
+## 2. 术语与数据模型（冻结）
+
+### 2.1 音符 `note`（JSON 对象，键名与类型冻结）
+
+```json
+{"start": 0.0, "duration": 0.45, "midi": 64, "velocity": 96, "confidence": 0.96}
+```
+
+| 键 | 类型 | 约束 | 含义 |
+|---|---|---|---|
+| `start` | float | ≥ 0，秒，绝对时间 | 音符起始（相对音频开头） |
+| `duration` | float | ≥ 0.06（见 §5.3），秒 | 音符时长 |
+| `midi` | int | 28–84（受 `FMIN/FMAX` 限制） | MIDI 音高（A4=69=440 Hz） |
+| `velocity` | int | 1–127 | 力度（由 RMS 映射） |
+| `confidence` | float | 0.0–1.0 | 置信度（YIN 非周期度反推） |
+
+- 音符列表按 `start` **严格升序**，且 **不重叠**（`notes[i].start + notes[i].duration <= notes[i+1].start + 1e-9`）。
+- 只允许新增以 `x_` 开头的扩展键；客户端必须忽略未知键。不得重命名/删除上述 5 个键。
+
+### 2.2 指法位置 `position`（JSON 对象）
+
+```json
+{"string": 1, "fret": 0, "midi": 64, "start": 0.0, "duration": 0.45, "confidence": 0.96}
+```
+
+| 键 | 类型 | 约束 | 含义 |
+|---|---|---|---|
+| `string` | int | 1–6 | 弦号：**1 = 高音 e 弦**，6 = 低音 E 弦 |
+| `fret` | int | 0–24 | 品位；0 = 空弦 |
+| `midi` | int | — | 与音符一致 |
+| `start` / `duration` / `confidence` | — | — | 与 §2.1 同义 |
+
+- 不可弹奏的音（超出所选调弦 + 变调夹的音域）**不进入** `positions`，计入 `meta.warnings`。
+- 位置列表与 `tab.positions` 中顺序按 `start` 升序；同一时刻只允许单音（v1 单声部）。
+- 键集合固定为上述 6 个；实现**不输出** `end`（时长由 `start + duration` 计算）。`tab.positions` 与 `measures[].notes` 均为该 6 键对象；显式传入含额外键的 `positions` 时按 §7.3 第 8 条规范化（未知键丢弃）。
+
+### 2.3 弦品位公式（全项目唯一口径）
+
+```text
+open_midi[tuning][string]         # 弦 1..6 的空弦音高（§8.1）
+midi = open_midi[tuning][string] + capo + fret
+fret = midi - open_midi[tuning][string] - capo      # 反解，要求 0 <= fret <= 24
+```
+
+### 2.4 调弦字典 `tuning`（冻结）
+
+```python
+TUNINGS = {
+  "standard":    {"label": "标准调弦",     "names": ("e", "B", "G", "D", "A", "E"),  "midi": (64, 59, 55, 50, 45, 40)},
+  "drop_d":      {"label": "Drop D",      "names": ("e", "B", "G", "D", "A", "D"),  "midi": (64, 59, 55, 50, 45, 38)},
+  "eb_standard": {"label": "降半音（Eb）", "names": ("Eb", "Bb", "Gb", "Db", "Ab", "Eb"), "midi": (63, 58, 54, 49, 44, 39)},
+  "d_standard":  {"label": "D 标准调弦",   "names": ("D", "A", "F", "C", "G", "D"),  "midi": (62, 57, 53, 48, 43, 38)},
+  "dadgad":      {"label": "DADGAD",      "names": ("D", "A", "G", "D", "A", "D"),  "midi": (62, 57, 55, 50, 45, 38)},
+  "open_d":      {"label": "Open D",      "names": ("D", "A", "F#", "D", "A", "D"), "midi": (62, 57, 54, 50, 45, 38)},
+  "open_g":      {"label": "Open G",      "names": ("D", "B", "G", "D", "G", "D"),  "midi": (62, 59, 55, 50, 43, 38)},
+}
+```
+
+> v1.2.4 在保持现有 4 套调弦不变的前提下新增 `dadgad` / `open_d` / `open_g`（names 为 1 弦→6 弦，midi 同序）。
+
+### 2.5 时间与网格
+
+- 所有时间单位均为**秒**（float），保留原始浮点精度；JSON 中不做强制小数位截断（示例中 2–3 位仅为可读）。
+- 量化网格：`grid_q` ∈ {4, 8, 16, 32}（4=四分、8=八分、16=十六分、32=三十二分）；`quantize=0` 表示“不吸附”，但 ASCII 渲染仍使用十六分音符网格（`grid_q=16`）。
+- 槽时长：`slot = (60 / bpm) * 4 / grid_q`；吸附规则：`slot_index = floor(start / slot + 0.5)`（四舍五入，避免银行家舍入）。
+- 小节：`measure_duration = (60 / bpm) * beats_per_measure`（v1 默认 `beats_per_measure = 4`，即 4/4 拍；接口允许 1–16，前端固定 4/4）。
+
+---
+
+## 3. 目录结构、入口与依赖政策
+
+### 3.1 目录结构（必须一致；空目录可先保留占位）
+
+```text
+guitar-tab/
+├── SPEC.md                 # 本文件（契约）
+├── README.md               # 使用说明（t10 集成任务负责）
+├── py.cmd                  # 统一 Python 入口（已冻结，见 §3.2）
+├── setup_deps.cmd          # 可选依赖安装（项目内 .venv）
+├── requirements.txt        # 锁定版本依赖清单
+├── run.py                  # 服务启动器（CLI，见 §5.6）
+├── start.cmd               # 一键启动（双击即用）
+├── backend/
+│   ├── __init__.py
+│   ├── audio_io.py
+│   ├── onset.py
+│   ├── pitch.py
+│   ├── tab.py
+│   ├── transcribe.py
+│   ├── app.py
+│   ├── benchmark.py
+│   └── engine_basic_pitch.py   # 可选增强引擎（§12，存在才启用）
+├── frontend/
+│   ├── index.html
+│   ├── styles.css
+│   ├── app.js
+│   └── demo.wav            # 旧 /static 示例回退（与 assets/demo_riff.wav 字节一致，t10）
+├── tests/
+│   ├── __init__.py
+│   ├── test_audio_io.py
+│   ├── test_onset.py
+│   ├── test_pitch.py
+│   ├── test_tab.py
+│   ├── test_transcribe.py
+│   ├── test_benchmark.py
+│   ├── test_api.py
+│   ├── test_ui_static.py   # 前端静态契约（15 条，t7）
+│   └── test_frontend_contract.py  # 前端行为契约 + 交付完整性回归（t10）
+├── assets/
+│   └── demo_riff.wav       # 8 s 演示 riff（benchmark --demo 生成，canonical）
+├── docs/ENV.md             # 环境勘察记录（t1/t2 产出）
+├── artifacts/              # benchmark / demo / 验收产物（gitignore）
+└── .venv/                  # 可选虚拟环境（setup_deps.cmd 创建；gitignore）
+```
+
+### 3.2 `guitar-tab\py.cmd`（已存在，行为冻结）
+
+- 设置 `PYTHONPATH=<guitar-tab>`（保持已有 PYTHONPATH 追加在后）与 `PYTHONUTF8=1`。
+- 首选 `guitar-tab\.venv\Scripts\python.exe`；若 `.venv` 不存在**或其 `import numpy` 失败**，回退到内置运行时：
+  `C:\Users\82072\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe`。
+- 全部参数原样透传；返回子进程退出码；找不到解释器时打印英文错误并以 `9009` 退出。
+- 约束：不得依赖调用者 cwd（用 `%~dp0` 定位），不得写死 `python`（PATH 上的 `py` 是 3.15，见 `docs/ENV.md`）。
+
+### 3.3 `setup_deps.cmd` 与 `requirements.txt`
+
+- `setup_deps.cmd`：`chcp 65001` + 中文输出；创建 `guitar-tab\.venv`（`--system-site-packages`，直接复用内置 numpy），然后 `pip install -r requirements.txt`。
+- 支持环境变量 `GT_PIP_INDEX` 指定镜像（默认 PyPI）。
+- **返回码语义**：`0` = 解释器就绪（可选依赖可能因网络缺失，主流程仍可运行）；非 `0` 仅当虚拟环境创建失败。
+- 可选依赖安装失败必须打印中文警告并继续，**不得阻塞**产品运行。
+- `requirements.txt` 锁定：`numpy==2.3.5`、`scipy==1.18.1`、`soundfile==0.14.0`、`librosa==0.10.2.post1`（本机网络受限未完成全部安装，策略见 §10 与 `docs/ENV.md` 附录）。
+
+### 3.4 一键启动
+
+```text
+guitar-tab\start.cmd            # 等价于 py.cmd run.py，默认打开浏览器
+guitar-tab\py.cmd run.py        # 手动启动，Ctrl+C 停止
+guitar-tab\py.cmd run.py --no-browser --port 8770
+```
+
+`start.cmd` 内容冻结为：
+
+```bat
+@echo off
+chcp 65001 >nul
+cd /d "%~dp0"
+call py.cmd run.py
+```
+
+---
+
+## 4. 模块接口契约（签名逐字冻结）
+
+> 规则：以下签名、常量名、返回键**不得新增/重命名/删除**；允许新增以 `_` 开头的私有函数或以 `x_` 开头的扩展键。所有模块必须可 `import` 且不产生副作用（不启动服务、不写文件）。公共函数对非法输入抛 `ValueError`（参数类）或 `AudioDecodeError`（解码类）。
+
+### 4.1 `backend/audio_io.py`
+
+```python
+SR: int = 22050
+SUPPORTED_EXTS: tuple[str, ...] = (".wav", ".mp3", ".flac", ".m4a", ".ogg")
+MAX_DURATION_S: float = 600.0
+
+class AudioDecodeError(Exception): ...
+
+def ffmpeg_path() -> str | None
+def decode_to_wav(src_path: str, dst_dir: str, sample_rate: int = SR) -> str
+def load_audio(path: str, sample_rate: int = SR) -> tuple[np.ndarray, int]
+def probe_duration(path: str) -> float
+```
+
+- `ffmpeg_path()`：依次检查 `C:\Users\82072\AppData\Local\Python\bin\ffmpeg.exe`、PATH 上的 `ffmpeg`、环境变量 `FFMPEG`；返回绝对路径，找不到返回 `None`。
+- `decode_to_wav(src, dst_dir, sr)`：调用 ffmpeg 输出 **16-bit PCM、单声道、`sr` Hz** 的 WAV（`-y -i <src> -ar <sr> -ac 1 -sample_fmt s16 <dst>`），返回解码后 WAV 的绝对路径；失败抛 `AudioDecodeError`（消息含 ffmpeg stderr 尾部 ≤ 400 字符）。
+- `load_audio(path, sr)`：成功返回 `(samples, sr)`；`samples` 为 `np.float64`、一维、已归一化到 `[-1.0, 1.0]`（int16 除以 32768.0）。`.wav` 优先标准库 `wave` 读取；其他格式先 `decode_to_wav` 到临时目录再读。允许在 `soundfile` 可用时走快速路径，但 `ImportError` 时必须回退且行为一致。空/过短音频（< 0.05 s）抛 `AudioDecodeError`。
+- `probe_duration(path)`：WAV 用文件头计算；其他格式经 ffmpeg 解码到临时 WAV 后计算；失败抛 `AudioDecodeError`。
+
+### 4.2 `backend/onset.py`
+
+```python
+FRAME: int = 2048
+HOP: int = 256
+SMOOTH: int = 3
+DELTA: float = 0.8
+MIN_GAP: float = 0.03
+
+def onset_strength(samples: np.ndarray, sr: int = SR, frame: int = FRAME, hop: int = HOP) -> tuple[np.ndarray, np.ndarray]
+def detect_onsets(samples: np.ndarray, sr: int = SR, frame: int = FRAME, hop: int = HOP,
+                  delta: float = DELTA, min_gap: float = MIN_GAP) -> dict[str, np.ndarray]
+def estimate_tempo(times, strengths=None, min_bpm: float = 40.0, max_bpm: float = 240.0,
+                   default_bpm: float = 120.0) -> float
+```
+
+- `onset_strength` → `(times, strength)`：帧中心时间（秒，float64）与谱通量强度（归一化到 `[0,1]`，峰值为 1.0）。
+- `detect_onsets` → `{"times": float64 array, "strengths": float64 array}`，两数组等长、`times` 严格升序、`strengths ∈ [0,1]`、`strengths` 最大值为 1.0（无起音时两数组长度均为 0）。峰选择规则见 §5.1。
+- `estimate_tempo`：返回 BPM（float，四舍五入 1 位小数），范围 `[min_bpm, max_bpm]`；起音数 < 2 时返回 `default_bpm`。`strengths` 缺省时等权。
+
+### 4.3 `backend/pitch.py`
+
+```python
+FRAME: int = 2048
+HOP: int = 256
+FMIN: float = 65.0
+FMAX: float = 1400.0
+YIN_THRESHOLD: float = 0.15
+MIN_NOTE_DURATION: float = 0.06
+MAX_MIDI: int = 84
+
+def track_pitch(samples: np.ndarray, sr: int = SR, frame: int = FRAME, hop: int = HOP,
+                fmin: float = FMIN, fmax: float = FMAX,
+                threshold: float = YIN_THRESHOLD) -> dict[str, np.ndarray]
+def extract_notes(samples: np.ndarray, sr: int = SR, frame: int = FRAME, hop: int = HOP,
+                  fmin: float = FMIN, fmax: float = FMAX, threshold: float = YIN_THRESHOLD,
+                  min_note_duration: float = MIN_NOTE_DURATION,
+                  max_midi: int = MAX_MIDI) -> list[dict]
+```
+
+- `track_pitch` → 键固定为 `times`、`freqs`、`confidence`、`rms`（均为 float64，等长）：
+  `freqs[i] == 0.0` 表示该帧无可靠音高；`confidence ∈ [0,1]`；`rms ∈ [0,1]`（按 32768 归一）。
+- `extract_notes` → §2.1 的 note 列表（升序、不重叠）。切分规则冻结见 §5.2。
+- 允许 `librosa` 可用时仅作辅助校验，但输出必须与 numpy 主路径语义一致；不得因缺少可选依赖改变行为。
+
+### 4.4 `backend/tab.py`
+
+```python
+TUNINGS: dict[str, dict]                     # 见 §2.4（键与内容冻结）
+MAX_FRET: int = 24
+CAPO_MAX: int = 12
+DEFAULT_QUANTIZE: int = 16
+QUANTIZE_CHOICES: tuple[int, ...] = (0, 4, 8, 16, 32)
+BPM_MIN: float = 30.0
+BPM_MAX: float = 300.0
+DEFAULT_BPM: float = 120.0
+
+def string_midi(tuning: str, string: int, fret: int, capo: int = 0) -> int
+def fit_string(midi: int, tuning: str = "standard", capo: int = 0, max_fret: int = MAX_FRET) -> int | None
+def assign_positions(notes: list[dict], tuning: str = "standard", capo: int = 0,
+                     max_fret: int = MAX_FRET) -> list[dict]
+def to_tab(notes: list[dict], positions: list[dict] | None = None, tuning: str = "standard",
+           capo: int = 0, quantize: int = DEFAULT_QUANTIZE, bpm: float = DEFAULT_BPM,
+           beats_per_measure: int = 4) -> dict
+```
+
+- `string_midi`：`open_midi + capo + fret`；非法 `string/tuning/capo/fret` 抛 `ValueError`。
+- `fit_string`：返回可弹该音的最优弦号（1–6）：优先 **fret 最小**，并列取 **弦号小**；不可弹返回 `None`。
+- `assign_positions(notes, tuning, capo)`：对可弹音符做动态规划，返回位置列表（§2.2）。成本函数与裁决规则冻结见 §7.2。不可弹音符被跳过（调用方负责 warning）。
+- `to_tab(...)`：返回键固定为：
+
+```text
+{"positions": [...], "measures": [...], "ascii": [6 行], "bpm": float,
+ "quantize": int, "tuning": str, "tuning_label": str, "capo": int}
+```
+
+  `measures[i] = {"index": 1 起, "start": float, "end": float, "bpm": float,
+  "notes": [position...], "ascii": [6 行]}`，`ascii` 恰为 6 行（弦 1 → 弦 6，弦 1 在前）。
+  量化/小节/字符规则见 §7.3。非法 `tuning/capo/quantize/bpm/beats_per_measure` 抛 `ValueError`。
+
+### 4.5 `backend/transcribe.py`
+
+```python
+def transcribe_file(src_path: str, tuning: str = "standard", capo: int = 0,
+                    quantize: int = 16, bpm: float | None = None,
+                    engine: str = "auto") -> dict
+```
+
+- 返回 `{"meta": {...}, "notes": [...], "tab": {...}}`（不含 `ok`；HTTP 层再加 `ok`，见 §7.5）。
+- `meta` 键固定为（v1.2.4 起 17 键）：`filename, duration, sr, samples, tempo_bpm, tempo_source, instrument, instrument_label, tuning, tuning_label, capo, quantize, note_count, onset_count, warnings, elapsed_ms, engine`。
+  - `instrument` ∈ `{"electric","acoustic"}`，默认 `electric`；`instrument_label` 为中文展示名（`电吉他` / `木吉他（原声）`）。
+  - `tempo_source` ∈ `{"auto", "user"}`；`engine = {"name": "numpy"|"basic_pitch", "version": str, "fallback_reason": str|null}`。
+  - `warnings`：中文短句列表（如“有 2 个音超出所选调弦的可弹音域，已从 TAB 省略”），无警告为 `[]`。
+- 流程：`load_audio` → `detect_onsets` → 音符提取（引擎选择，§10.2）→ 节奏（`estimate_tempo` 或用户 `bpm`）→ `assign_positions` → `to_tab`。
+- 校验顺序：`instrument ∈ INSTRUMENTS`（缺省 electric）→ `tuning ∈ TUNINGS` → `1 <= capo <= 12`？**注意**：`capo=0` 有效，因此 `0 <= capo <= CAPO_MAX`；`quantize ∈ QUANTIZE_CHOICES`；`bpm` 为 `None` 或 `30 <= bpm <= 300`；`engine ∈ {"auto","numpy","basic_pitch"}`。非法抛 `ValueError`（HTTP 400）。
+- `meta.elapsed_ms` 为本次转写耗时（int 毫秒），仅此字段允许非确定性。
+
+### 4.6 `backend/app.py`
+
+```python
+MAX_BODY_BYTES: int = 64 * 1024 * 1024
+
+def create_server(host: str = "127.0.0.1", port: int = 8765) -> http.server.ThreadingHTTPServer
+```
+
+- 返回已 `bind` 的 `ThreadingHTTPServer`（`daemon_threads = True`），调用方执行 `serve_forever()`。
+- HTTP 行为见 §6。静态资源从 `guitar-tab/frontend/` 提供；演示音频从 `guitar-tab/assets/` 提供（`GET /assets/<file>`，t10）；两处均**禁止路径穿越**（解析后必须仍在对应目录内）。
+- 临时文件：每次转写使用独立临时目录，请求结束后（含异常）必须删除；不得残留 `guitartab-*` 目录。
+- 不打印访问日志之外的信息；异常不得让服务崩溃（单请求 500 后继续服务）。
+
+### 4.7 `backend/benchmark.py`
+
+```python
+SR: int = 22050
+
+def synthesize_guitar_note(midi: int, duration: float, sr: int = SR,
+                           velocity: float = 0.8, seed: int = 0) -> np.ndarray
+def render_sequence(notes: list[dict], sr: int = SR, duration: float | None = None,
+                    noise_snr_db: float | None = None, seed: int = 0) -> np.ndarray
+def make_benchmark(out_dir: str, seconds: float = 30.0, clips: int = 3, seed: int = 7,
+                   noisy_snr: float | None = None, demo: bool = False) -> dict
+def score(truth_notes: list[dict], predicted_notes: list[dict], onset_tol: float = 0.05,
+          duration_ratio: tuple[float, float] = (0.5, 2.0)) -> dict
+def main(argv: list[str] | None = None) -> int
+```
+
+- 合成模型见 §9.1；`render_sequence` 返回 float64 波形（峰值 ≤ 0.95），`duration=None` 时取 `max(start+duration)+0.5s`。
+- `make_benchmark` 生成 `clips` 个音频、对应 truth JSON 与 `manifest.json`，返回 manifest 字典（见 §9.3）；`demo=True` 时额外生成 8 秒 `assets/demo_riff.wav`。
+- `score` 返回键：`{"precision", "recall", "f1", "pitch_accuracy", "matched", "count_truth", "count_pred", "onset_tolerance", "duration_ratio"}`，匹配算法见 §9.2。
+- `main(argv)` CLI 参数：`--out DIR`（默认 `guitar-tab/artifacts/bench`）、`--seed INT`（默认 7）、`--seconds FLOAT`（默认 30）、`--clips INT`（默认 3）、`--noisy-snr FLOAT`（默认 None；给定值如 10 时生成加噪集）、`--demo`（生成 8s 演示 riff）、`--json`（**布尔开关**：stdout 输出机器可读 JSON 报告；不接收路径，`report.json` 始终写入 `<out>/report.json`，需要保存 stdout 时用 shell 重定向，t10 F14）。`main` 正常完成返回 0；生成或转写异常返回 1。
+
+### 4.8 `run.py`（启动器，t6 交付）
+
+```text
+python run.py [--host 127.0.0.1] [--port 8765] [--no-browser] [--no-fallback]
+```
+
+- 默认 `127.0.0.1:8765`；端口被占用时依次尝试 `8770`、`8772`，再 `+1` 递增最多 10 次；`--no-fallback` 关闭回退；显式 `--port` 仍允许回退（除非 `--no-fallback`）。
+- 启动后打印中文横幅（含实际 URL）；默认调用 `webbrowser.open(url)`（`--no-browser` 关闭）。
+- `KeyboardInterrupt` 时打印“服务已停止”并返回 0；无法绑定任何端口时打印中文错误并返回 1。
+
+### 4.9 前端（native，无构建）
+
+- 文件：`frontend/index.html`、`frontend/styles.css`、`frontend/app.js`；**不得**引用任何外部 URL（CDN/字体/图标）。
+- 必须存在的 DOM id（验收脚本据此检查）：`#app`、`#file-input`、`#drop-zone`、`#btn-sample`、`#btn-transcribe`、`#status`、`#progress`、`#waveform`、`#note-list`、`#tab-ascii`、`#fretboard`、`#tuning`、`#capo`、`#quantize`、`#bpm`、`#btn-play`、`#btn-export-txt`、`#btn-export-json`。
+- 交互契约：选择/拖放文件 → 校验扩展名（中文错误提示）→ `POST /api/transcribe` → 渲染波形/音符/TAB/指板；修改调弦/变调夹/量化/BPM 后重新请求并刷新；**播放使用 `HTMLAudioElement`（`<audio>` 元素）**，由 `currentTime` 驱动当前音符、TAB 列与指板位置高亮；`AudioContext` 仅用于解码上传音频以绘制波形（不负责播放，t10 F11）；导出 TXT/JSON 用 Blob 下载。
+- 演示音频：优先 `GET /assets/demo_riff.wav`（SPEC §8.2 生成），失败回退 `GET /static/demo.wav`；两者都缺失时中文错误条给出 `guitar-tab\py.cmd -m backend.benchmark --demo` 修复命令（t10 F4/F10）。
+- 空状态、加载中、错误态均需中文文案；错误展示服务端 `error.message`。
+- 导出模板与 JSON 结构见 §6.7。
+
+---
+
+## 5. DSP 参数与算法（冻结）
+
+### 5.1 起音检测（onset.py）
+
+常量为 §4.2 所列值。算法：Hann 窗帧（2048）→ FFT → 幅度谱 → 相邻帧正向差求和（谱通量）→ 3 点滑动平均 → 除以最大值归一化；自适应阈值 `thr = median(strength) + delta * std(strength)`；局部极大且 `strength > thr` 的帧为候选；按强度从高到低做 `MIN_GAP`（0.03 s）非极大抑制，保留强者；输出按时间升序，`strengths` 再按最大值归一化到 1.0。`delta` 越小越敏感（验收用默认 0.8，允许测试传参）。
+
+### 5.2 音高追踪与音符切分（pitch.py）
+
+- YIN：帧长 2048、hop 256；差分函数 `d(τ)=Σ(x[j]-x[j+τ])²`，累积均值归一化差分 `d'(τ)=d(τ)/((1/τ)Σ_{k=1..τ}d(k))`；在 `τ ∈ [sr/FMAX, sr/FMIN]` 内取首个 `d'(τ) < threshold` 的 τ（否则取 `d'` 最小处）；`freq = sr/τ`；`confidence = clamp(1 - d'(τ), 0, 1)`；`rms = sqrt(mean(frame²))`（已按 32768 归一）；无声帧 `freq=0, confidence=0`。
+- 切分（`extract_notes`）：
+  1. 有效帧 = `freqs>0` 且 `confidence ≥ 0.5` 且 `midi ≤ max_midi`，`midi = round(69 + 12*log2(freq/440))`。
+  2. 连续有效帧为一段；段内 `midi` 取众数（并列取靠近段中点者）；段 `start=times[首帧]`，`duration=帧数*hop/sr`。
+  3. 相邻两段若 `midi` 相同且间隙 `< 0.04 s`，合并为一段（跨度覆盖间隙）。
+  4. 丢弃 `duration < min_note_duration (0.06)` 的段。
+  5. `velocity = clamp(round(1 + 126 * min(1.0, rms_seg / 0.25)), 1, 127)`；`confidence = mean(段内置信度)`。
+  6. 输出前再次保证升序、不重叠（浮点误差用 1e-9 容差）。
+
+### 5.3 其余常量
+
+| 常量 | 值 | 所在模块 | 说明 |
+|---|---|---|---|
+| `SR` | 22050 | audio_io / benchmark | 全流程采样率 |
+| `FRAME` | 2048 | onset / pitch | 分析帧长 |
+| `HOP` | 256 | onset / pitch | 帧移（≈11.6 ms） |
+| `FMIN` / `FMAX` | 65 / 1400 Hz | pitch | 允许音高范围（C2–F6） |
+| `YIN_THRESHOLD` | 0.15 | pitch | 越低越严格 |
+| `MIN_NOTE_DURATION` | 0.06 s | pitch | 最短音符 |
+| `DELTA` / `MIN_GAP` | 0.8 / 0.03 s | onset | 峰选择与最小间隔 |
+| `MAX_FRET` / `CAPO_MAX` | 24 / 12 | tab | 品位与变调夹上限 |
+| `MAX_BODY_BYTES` | 64 MB | app | 上传体积上限 |
+| `DEFAULT_QUANTIZE` | 16 | tab | 十六分音符 |
+| `BPM_MIN` / `BPM_MAX` / `DEFAULT_BPM` | 30 / 300 / 120 | tab | 速度范围与默认值 |
+
+---
+
+## 6. HTTP 与 JSON 契约
+
+### 6.1 通用
+
+- 只监听 `127.0.0.1`；HTTP/1.1；响应 `Content-Type` 带 `charset=utf-8`；JSON 用 `ensure_ascii=False`。
+- API 响应统一 `Cache-Control: no-store`；静态资源可 `Cache-Control: max-age=3600`。
+- 请求体为**原始二进制音频**（非 multipart）。前端用 `fetch(url, {method:"POST", body: file})`。
+- 所有 JSON 顶层成功为 `{"ok": true, ...}`，失败为 `{"ok": false, "error": {...}}`。
+
+### 6.2 路由表
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/` | 返回 `frontend/index.html`（text/html; charset=utf-8） |
+| GET | `/static/<file>` | 返回 `frontend/<file>`；仅允许一层文件名（`[A-Za-z0-9._-]+`），不存在 404 |
+| GET | `/assets/<file>` | 返回 `assets/<file>`（演示音频 `demo_riff.wav`；同样仅一层文件名、解析后须在 `assets/` 内，否则 404） |
+| GET | `/api/health` | 健康检查 JSON |
+| POST | `/api/transcribe` | 音频转写（核心接口） |
+| 其他 | `/api/*` | 404/405 JSON（见 §6.5） |
+
+### 6.3 `GET /api/health`（200）
+
+```json
+{
+  "ok": true, "status": "ok", "version": "1.0.0",
+  "python": "3.12.14", "numpy": "2.3.5", "ffmpeg": "9.0.2", "ffmpeg_ok": true,
+  "sample_rate": 22050,
+  "tunings": [{"key": "standard", "label": "标准调弦"}, {"key": "drop_d", "label": "Drop D"},
+              {"key": "eb_standard", "label": "降半音（Eb）"}, {"key": "d_standard", "label": "D 标准调弦"},
+              {"key": "dadgad", "label": "DADGAD"}, {"key": "open_d", "label": "Open D"},
+              {"key": "open_g", "label": "Open G"}],
+  "engine": {"name": "numpy", "available": ["numpy"]},
+  "uptime_s": 12.3
+}
+```
+
+`ffmpeg` 为版本字符串或 `null`；`ffmpeg_ok=false` 时仍返回 200（仅 WAV 可用）。
+
+### 6.4 `POST /api/transcribe`
+
+**Query 参数**
+
+| 参数 | 必填 | 类型 | 默认 | 约束 |
+|---|---|---|---|---|
+| `filename` | 是 | string | — | 非空；用于结果展示与扩展名校验；取 basename |
+| `instrument` | 否 | enum | `electric` | `electric/acoustic`；空字符串视为非法 |
+| `tuning` | 否 | enum | `standard` | `standard/drop_d/eb_standard/d_standard/dadgad/open_d/open_g` |
+| `capo` | 否 | int | `0` | `0..12` |
+| `quantize` | 否 | int | `16` | `0/4/8/16/32` |
+| `bpm` | 否 | float | 自动 | `30..300`；缺省由起音估计 |
+| `engine` | 否 | enum | `auto` | `auto/numpy/basic_pitch`（§12） |
+
+**请求体**：原始音频字节，长度 `1..67108864`；`Content-Type` 若为 `text/*` 或 `application/json` 或 `multipart/form-data` → 415（用 raw body 上传）。
+
+**响应 200**：`{"ok": true, "meta": {...}, "notes": [...], "tab": {...}}`，结构逐字段如 §2 / §4.5 / §4.4；完整示例见 §7.6。
+
+**限制与清理**：体积 > 64 MB → 413；解码失败/音频过短 → 400 `INVALID_AUDIO`；服务器端临时目录必须在响应前删除（错误路径也要删除）。
+
+### 6.5 错误响应（JSON）
+
+```json
+{"ok": false, "error": {"code": "INVALID_PARAM", "message": "变调夹必须在 0–12 品之间", "field": "capo"}}
+```
+
+| HTTP | code | 触发条件 | message 示例（中文） |
+|---|---|---|---|
+| 400 | `MISSING_FILENAME` | 缺少/空 `filename` | 缺少文件名参数 filename |
+| 400 | `INVALID_PARAM` | instrument/tuning/capo/quantize/bpm/engine 非法 | 量化取值必须为 0/4/8/16/32 |
+| 400 | `EMPTY_BODY` | 请求体为空 | 上传内容为空 |
+| 400 | `INVALID_AUDIO` | 解码失败、格式不支持、音频过短 | 无法解码音频文件，请确认格式为 wav/mp3/flac/m4a/ogg |
+| 404 | `NOT_FOUND` | 未知 `/api/*` | 接口不存在 |
+| 405 | `METHOD_NOT_ALLOWED` | 方法不允许（如 POST /api/health） | 请求方法不允许 |
+| 413 | `PAYLOAD_TOO_LARGE` | 体积 > 64 MB | 文件过大：上限 64 MB |
+| 415 | `UNSUPPORTED_MEDIA_TYPE` | Content-Type 不支持（§6.4） | 请以原始二进制方式上传音频文件 |
+| 500 | `FFMPEG_MISSING` | 非 WAV 且找不到 ffmpeg | 未找到 ffmpeg，无法解码该音频格式 |
+| 500 | `INTERNAL` | 未捕获异常 | 服务器内部错误 |
+
+- `error.field` 可选，仅在参数类错误时出现。
+- 未捕获异常必须记录到 stderr（含 traceback），响应体不得泄露路径细节。
+
+### 6.6 响应示例（2 小节、8 音符，标准调弦，capo=0，quantize=16，BPM=120）
+
+```json
+{
+  "ok": true,
+  "meta": {
+    "filename": "demo_riff.wav",
+    "duration": 4.0,
+    "sr": 22050,
+    "samples": 88200,
+    "tempo_bpm": 120.0,
+    "tempo_source": "auto",
+    "instrument": "electric",
+    "instrument_label": "电吉他",
+    "tuning": "standard",
+    "tuning_label": "标准调弦",
+    "capo": 0,
+    "quantize": 16,
+    "note_count": 8,
+    "onset_count": 8,
+    "warnings": [],
+    "elapsed_ms": 312,
+    "engine": {"name": "numpy", "version": "1.0.0", "fallback_reason": "未安装 basic-pitch，已回退 numpy 主路径"}
+  },
+  "notes": [
+    {"start": 0.0, "duration": 0.45, "midi": 64, "velocity": 96, "confidence": 0.96},
+    {"start": 0.5, "duration": 0.4, "midi": 59, "velocity": 88, "confidence": 0.93},
+    {"start": 1.0, "duration": 0.45, "midi": 55, "velocity": 92, "confidence": 0.91},
+    {"start": 1.5, "duration": 0.4, "midi": 60, "velocity": 90, "confidence": 0.89},
+    {"start": 2.0, "duration": 0.45, "midi": 62, "velocity": 94, "confidence": 0.92},
+    {"start": 2.5, "duration": 0.4, "midi": 67, "velocity": 97, "confidence": 0.95},
+    {"start": 3.0, "duration": 0.45, "midi": 64, "velocity": 95, "confidence": 0.97},
+    {"start": 3.5, "duration": 0.4, "midi": 57, "velocity": 87, "confidence": 0.88}
+  ],
+  "tab": {
+    "positions": [
+      {"string": 1, "fret": 0, "midi": 64, "start": 0.0, "duration": 0.45, "confidence": 0.96},
+      {"string": 2, "fret": 0, "midi": 59, "start": 0.5, "duration": 0.4, "confidence": 0.93},
+      {"string": 3, "fret": 0, "midi": 55, "start": 1.0, "duration": 0.45, "confidence": 0.91},
+      {"string": 2, "fret": 1, "midi": 60, "start": 1.5, "duration": 0.4, "confidence": 0.89},
+      {"string": 2, "fret": 3, "midi": 62, "start": 2.0, "duration": 0.45, "confidence": 0.92},
+      {"string": 1, "fret": 3, "midi": 67, "start": 2.5, "duration": 0.4, "confidence": 0.95},
+      {"string": 1, "fret": 0, "midi": 64, "start": 3.0, "duration": 0.45, "confidence": 0.97},
+      {"string": 3, "fret": 2, "midi": 57, "start": 3.5, "duration": 0.4, "confidence": 0.88}
+    ],
+    "measures": [
+      {"index": 1, "start": 0.0, "end": 2.0, "bpm": 120.0,
+       "notes": [
+         {"string": 1, "fret": 0, "midi": 64, "start": 0.0, "duration": 0.45, "confidence": 0.96},
+         {"string": 2, "fret": 0, "midi": 59, "start": 0.5, "duration": 0.4, "confidence": 0.93},
+         {"string": 3, "fret": 0, "midi": 55, "start": 1.0, "duration": 0.45, "confidence": 0.91},
+         {"string": 2, "fret": 1, "midi": 60, "start": 1.5, "duration": 0.4, "confidence": 0.89}
+       ],
+       "ascii": ["e|0-----------------------------------------------|",
+                 "B|------------0-----------------------1-----------|",
+                 "G|------------------------0-----------------------|",
+                 "D|------------------------------------------------|",
+                 "A|------------------------------------------------|",
+                 "E|------------------------------------------------|"]},
+      {"index": 2, "start": 2.0, "end": 4.0, "bpm": 120.0,
+       "notes": [
+         {"string": 2, "fret": 3, "midi": 62, "start": 2.0, "duration": 0.45, "confidence": 0.92},
+         {"string": 1, "fret": 3, "midi": 67, "start": 2.5, "duration": 0.4, "confidence": 0.95},
+         {"string": 1, "fret": 0, "midi": 64, "start": 3.0, "duration": 0.45, "confidence": 0.97},
+         {"string": 3, "fret": 2, "midi": 57, "start": 3.5, "duration": 0.4, "confidence": 0.88}
+       ],
+       "ascii": ["e|------------3-----------0-----------------------|",
+                 "B|3-----------------------------------------------|",
+                 "G|------------------------------------2-----------|",
+                 "D|------------------------------------------------|",
+                 "A|------------------------------------------------|",
+                 "E|------------------------------------------------|"]}
+    ],
+    "ascii": [
+      "e|0-----------------------------------------------|------------3-----------0-----------------------|",
+      "B|------------0-----------------------1-----------|3-----------------------------------------------|",
+      "G|------------------------0-----------------------|------------------------------------2-----------|",
+      "D|------------------------------------------------|------------------------------------------------|",
+      "A|------------------------------------------------|------------------------------------------------|",
+      "E|------------------------------------------------|------------------------------------------------|"
+    ],
+    "bpm": 120.0, "quantize": 16, "tuning": "standard", "tuning_label": "标准调弦", "capo": 0
+  }
+}
+```
+
+> 说明：本示例即 `tests/test_tab.py` 与 `tests/test_api.py` 的黄金样例；整曲 6 行 ASCII 长度均为 100 字符（每小节 51 字符：1 个弦名 + 1 个 `|` + 48 个格 + 1 个 `|`）。
+>
+> `engine.fallback_reason` 语义（t10 F13）：`engine=auto` 且 basic-pitch 不可用时为中文原因字符串（本示例即此情况，如“未安装 basic-pitch，已回退 numpy 主路径”）；`engine=numpy`（显式主路径）或 basic-pitch 成功时为 `null`。详见 §10.2。
+
+### 6.7 导出契约
+
+- **TXT**（文件名为 `<原文件名去扩展名>_<yyyymmdd-HHMMSS>.txt`，UTF-8 无 BOM，`\r\n` 换行）：
+
+```text
+# GuitarTab Studio 导出
+文件名: demo_riff.wav
+时长: 4.00 s
+采样率: 22050 Hz
+速度: 120.0 BPM（自动）
+调弦: 标准调弦
+变调夹: 0 品
+量化: 1/16
+音符数: 8
+导出时间: 2026-12-11T14:00:00
+
+e|0-----------------------------------------------|------------3-----------0-----------------------|
+B|------------0-----------------------1-----------|3-----------------------------------------------|
+G|------------------------0-----------------------|------------------------------------2-----------|
+D|------------------------------------------------|------------------------------------------------|
+A|------------------------------------------------|------------------------------------------------|
+E|------------------------------------------------|------------------------------------------------|
+```
+
+- **JSON**：导出内容 = `POST /api/transcribe` 的完整成功响应（含 `ok: true`、`meta`、`notes`、`tab`），文件名 `<原文件名去扩展名>_<yyyymmdd-HHMMSS>.json`（与 TXT 使用同一 stem，多扩展名只去掉最后一段），`application/json;charset=utf-8`（t14 F9 / t10）。
+
+---
+
+## 7. 吉他指法与 TAB 渲染规则（冻结）
+
+### 7.1 调弦与变调夹
+
+- 调弦表见 §2.4；变调夹把**所有**空弦音整体升高 `capo` 个半音，`fret = midi - open - capo`。
+- 可弹判定：`0 <= fret <= MAX_FRET`。
+- `capo` 范围 `0..12`；数值上界由 `CAPO_MAX` 常量决定。
+
+### 7.2 指法动态规划（`assign_positions`）
+
+> **实现一致性（v1.2）**：本节与 `backend/tab.py` 的实际实现逐项对齐。成本 = v1.1 的三项基础项 + 开弦偏好 + 同音同位偏好；实现**只**包含本节列出的项，新增任何项必须先修订本节并升级版本。
+
+**输入与候选**
+
+- 音符先按 `(start, 输入顺序)` 稳定升序；逐音校验并复制 `midi/start/duration/confidence`（`start/duration/confidence` 缺省 0 / 0 / 1.0）。
+- 每个音符的候选集 `C_i = [(s, f) | s = 1..6, f = midi_i - open_midi[s] - capo, 0 <= f <= max_fret]`（`max_fret` 默认 24），按 `(f, s)` 升序（确定性）。
+- 候选为空（超出所选调弦 + 变调夹音域）的音跳过，其余音符保持相对顺序；若无可弹音符，返回 `[]`。
+
+**单音成本（每个候选，含首音）**
+
+```text
+add_i(s, f) = 0.01 * f
+              - 0.6 * [f == 0]                    # 开弦偏好 OPEN_STRING_BONUS = 0.6
+              - 1.0 * [preferred(i) == (s, f)]    # 同音同位偏好 REPEAT_POSITION_BONUS = 1.0
+```
+
+- `0.01 * f`：品位惩罚（`HIGH_FRET_COST = 0.01`），偏向低把位。
+- `f == 0` 减 0.6：开弦偏好（`OPEN_STRING_BONUS = 0.6`）。黄金样例（§7.4）第 7 音 E4 选择 `(1,0)` 依赖本项：若同时去掉开弦偏好与同音同位偏好（即仅保留 v1.1 的三项基础成本），该音会落到 `(2,5)`；只保留开弦偏好时 `(1,0)` 仍胜出。
+- `preferred(i) == (s, f)` 减 1.0：同音同位偏好（`REPEAT_POSITION_BONUS = 1.0`），仅对同一音高**第 2 次及以后**出现、且候选等于该音高首次出现的位置生效（见下方迭代）。
+
+**转移成本**（第 `i-1` 音的 `(s', f')` → 第 `i` 音的 `(s, f)`）
+
+```text
+1.0 * |f - f'| + 0.5 * [s != s']      # FRET_CHANGE_COST = 1.0, STRING_CHANGE_COST = 0.5
+```
+
+**动态规划与平局裁决**
+
+```text
+dp[0][j] = add_0(C_0[j])
+dp[i][j] = add_i(C_i[j]) + min_k { dp[i-1][k] + 1.0*|f_j - f_k| + 0.5*[s_j != s_k] }
+```
+
+- 前驱 `k` 的平局键：`(dp[i-1][k] + 转移成本, f_k, s_k, k)` 逐项取最小，即**总成本 → 前驱品位（小）→ 前驱弦号（小）→ 前驱候选下标（早）**。
+- 末音路径选择：在 `C_{n-1}` 上取 `(dp[n-1][j], f_j, s_j, j)` 逐项最小者，再沿 `prev` 回溯。
+- 输出路径即每个音符选中的 `(s, f)`；位置对象键集合固定 6 键（见 §2.2，不含 `end`）。
+
+**同音同位偏好迭代（`DP_REFINE_PASSES = 4`）**
+
+1. 第 1 轮 `preferred` 为空（无同音同位优惠），得到参考路径 `P`。
+2. 从第 2 轮起：对 `P` 中每个音高记录其**首次出现**的位置；同音高第 2 次及以后出现时，若候选等于该首次位置，则 `add` 减 1.0。
+3. 重算路径 `P'`：若 `P' == P` 立即返回；否则令 `P = P'`，最多执行 4 轮，返回最后一轮路径。该机制使重复音高倾向沿用首次把位，避免「同音异位」来回跳（对应 `tests/test_tab.py::test_repeat_pitch_no_alternate_position`）。
+
+**性质与边界**
+
+- 黄金样例（§7.4）指法 `(1,0)(2,0)(3,0)(2,1)(2,3)(1,3)(1,0)(3,2)` 由上述成本函数复现（`tests/test_tab.py::test_golden_positions` 逐字段断言）。
+- 除上述项外，实现**没有**节奏/时长权重，也没有 `0.04*max(0, f-12)`、`0.06*f`、`0.02*把位` 等其它惩罚项；若将来加入，必须同步更新本节与常量并升级 SPEC 版本。
+- 时间复杂度 `O(n * C^2)`，`C <= 6`，n ≤ 数千；结果除浮点求和顺序外无随机性。
+
+### 7.3 ASCII 渲染（`to_tab`）
+
+1. `grid_q = quantize if quantize in (4,8,16,32) else 16`；`slot = (60/bpm)*4/grid_q`；`slots_per_measure = int(round(grid_q * beats_per_measure / 4))`，若小于 1 则取 1（防御；`beats_per_measure` 允许 1–16，默认 4，前端 v1 固定 4/4）。
+2. 吸附列：`col = floor(start/slot + 0.5)`，`col < 0` 时钳制为 0；同 `col` 同弦多音取 `confidence` 高者（并列取更早位置）；同 `col` 不同弦允许同时显示（v1 单声部时不会发生）。
+3. 小节数：先按真实结束时间计算 `n_measures = max(1, ceil((max(start+duration) - 1e-9) / measure_duration))`；再保证量化列不越界：`n_measures = max(n_measures, floor(max(col) / slots_per_measure) + 1)`。`n_measures > 10000` 抛 `ValueError`（「时间范围过大，无法渲染 TAB」）；`start` 过大导致吸附列非有限时同样抛 `ValueError`。
+4. 每格固定 **3 字符**：品位左对齐、右侧补 `-`；如 `0--`、`5--`、`12-`；空格位为 `---`。品位 0 用 `0`（不用 `O`）。
+5. 行格式：`<弦名>|` + 各小节格串（小节间以 `|` 分隔）+ 末尾 `|`；弦顺序固定 1..6（高音 e 在前）；整曲行与 `measures[].ascii` 行必须逐字符一致（整曲行 = 各小节格串用 `|` 连接）。
+6. `quantize=0`：不吸附位置（仍按真实 start 计算 `start/duration` 与 measure 归属），但 ASCII 网格固定 `grid_q=16`，吸附仍用于**渲染列**（即视觉上按 1/16 对齐）；`tab.quantize` 保持 `0`。
+7. 调弦名长度不同不补齐：`line = label + "|" + cells + "|"`；客户端用等宽字体呈现。
+8. **显式传入 `positions` 时**（跳过 `assign_positions`）：逐项校验 `string`/`fret`/`midi`，且必须满足 `midi == open_midi[string] + capo + fret`，否则抛 `ValueError`（HTTP 400）；实现按键重建位置对象（未知键丢弃），按 `(start, 原顺序)` 稳定排序后参与渲染；返回的 `tab.positions` 即规范化后的列表。
+
+### 7.4 示例（与 §6.6 一致）
+
+标准调弦、capo 0、BPM 120、quantize 16、4/4，音符：`E4(64)@0.0`、`B3(59)@0.5`、`G3(55)@1.0`、`C4(60)@1.5`、`D4(62)@2.0`、`G4(67)@2.5`、`E4(64)@3.0`、`A3(57)@3.5`，对应指法 `(1,0)(2,0)(3,0)(2,1)(2,3)(1,3)(1,0)(3,2)`，整曲 ASCII 见 §6.6。该示例同时是 `tests/test_tab.py` 的黄金用例（逐字符断言）。
+
+### 7.5 边界规则
+
+- 无音符：`ascii` 6 行均为 `弦名|` + 空小节（全 `---`）+ `|`；`measures` 至少 1 个；HTTP 仍 200。
+- 全部音符不可弹：`positions=[]`，`warnings` 含“所有音符超出可弹音域…”。
+- 负 `capo`、`capo>12`、非法 `tuning`、非法 `quantize`、`bpm` 越界 → `ValueError`（HTTP 400）。
+- `beats_per_measure` 不在 1–16（含非整数）→ `ValueError`（HTTP 400）。
+- 时间范围过大（`n_measures > 10000`，或吸附列非有限）→ `ValueError`（HTTP 400）。
+
+---
+
+## 8. benchmark 协议与验收阈值
+
+### 8.1 合成吉他音（`synthesize_guitar_note`）
+
+- 基频 `f = 440 * 2^((midi-69)/12)`；6 个谐波，幅度比 `[1.0, 0.5, 0.33, 0.25, 0.2, 0.16]`，加 ±5 音分内随机微失谐（由 `seed` 决定）。
+- 包络：5 ms 线性起振 + 指数衰减 `exp(-3*t/duration)` + 末尾 20 ms 余弦淡出；力度缩放 `0.3 + 0.7*velocity`；叠加 3 ms 噪声拨弦瞬态（幅度 0.04，`np.random.default_rng(seed)`）。
+- 输出 float64 一维、峰值归一到 ≤0.95；`midi` 范围 40–84。
+
+### 8.2 数据生成（`make_benchmark`）
+
+- 每个 clip 时长 `seconds`（默认 30 s），采样率 22050，16-bit WAV。
+- 旋律生成（确定性，seed 派生）：C 大调五声音阶（C D E G A）在 MIDI 52–76 内游走，音符时值 0.18–0.35 s，起始间隔 0.2–0.45 s，含 10% 休止；力度 70–110。
+- 输出：`clip_01.wav`、`clip_01.json`（truth note 列表）、`manifest.json`（见 §8.4）；`noisy_snr=10` 时额外生成 `clip_01_snr10.wav`（真值相同）。
+- `--demo`：生成 8 s 演示 riff 到 `assets/demo_riff.wav`（供 UI 示例与 E2E）。
+
+### 8.3 评分（`score`）
+
+匹配规则（冻结，保证可复现）：按预测音符 `start` 升序，依次在未匹配的 truth 音符中找 `|Δstart| ≤ onset_tol (0.05 s)` 且 `duration 比值 ∈ [0.5, 2.0]` 的最近候选（`|Δstart|` 最小，并列取 `|Δmidi|` 最小）；匹配成功则 `matched += 1`，若 `midi` 相等则 `pitch_correct += 1`。指标：
+
+```text
+precision      = matched / max(1, count_pred)
+recall         = matched / max(1, count_truth)
+f1             = 2PR / (P + R)，P=R=0 时为 0
+pitch_accuracy = pitch_correct / max(1, matched)
+```
+
+聚合使用**微平均**（跨 clip 累加分子分母），避免短 clip 权重过大。
+
+### 8.4 CLI 与报告
+
+```text
+guitar-tab\py.cmd -m backend.benchmark --out guitar-tab/artifacts/bench --seed 7 --json
+guitar-tab\py.cmd -m backend.benchmark --demo
+guitar-tab\py.cmd -m backend.benchmark --noisy-snr 10 --seconds 30 --clips 3
+```
+
+`--json` 输出结构（stdout 同时写入 `<out>/report.json`）：
+
+```json
+{
+  "ok": true,
+  "thresholds": {"clean_f1": 0.9, "clean_pitch": 0.95, "noisy_f1": 0.75, "speed_30s": 15.0},
+  "aggregate": {"precision": 0.0, "recall": 0.0, "f1": 0.0, "pitch_accuracy": 0.0,
+                 "matched": 0, "count_truth": 0, "count_pred": 0},
+  "clips": [{"name": "clip_01", "audio": "…", "truth": "…", "metrics": {}}],
+  "elapsed_ms": 0
+}
+```
+
+### 8.5 验收阈值（门禁）
+
+| 指标 | 数据集 | 阈值 | 测量方式 |
+|---|---|---|---|
+| 音符 F1 | clean 合成集（3 clip × 30 s） | **≥ 0.90** | `benchmark.score` 微平均 |
+| 音高准确率 | clean 合成集 | **≥ 0.95** | 同上 |
+| 音符 F1 | SNR 10 dB 噪声集 | **≥ 0.75** | 同上 |
+| 端到端速度 | 30 s clean clip | **< 15 s** | `meta.elapsed_ms`（不含浏览器） |
+| 解码正确性 | wav/mp3/flac/m4a/ogg 各 1 个 | 采样率 22050、时长误差 ≤ 0.05 s | `test_audio_io.py` |
+
+> 阈值针对 **numpy 主路径**。启用可选增强引擎（basic-pitch）时阈值不变（不得回退）。
+
+---
+
+## 9. 测试与验收契约
+
+### 9.1 测试文件（必须存在，unittest）
+
+| 文件 | 覆盖 |
+|---|---|
+| `tests/test_audio_io.py` | 5 种格式解码（ffmpeg 生成）、归一化范围、空文件报错、`probe_duration` 误差 |
+| `tests/test_onset.py` | 440 Hz 单音序列起音时间误差 ≤ 30 ms；静音返回空；短促音符检出 |
+| `tests/test_pitch.py` | 单音 C4/E4/G4 检出 MIDI 正确、时长误差 ≤ 60 ms；无音符音频返回 `[]`；不重叠 |
+| `tests/test_tab.py` | §7.4 黄金 ASCII 逐字符断言、调弦/变调夹/量化/BPM、非法参数报错、DP 确定性 |
+| `tests/test_transcribe.py` | `transcribe_file` 端到端（合成 wav）、meta 键完整、30 s 速度 < 15 s |
+| `tests/test_benchmark.py` | 合成确定性、score 已知用例（P/R/F1 手算）、`--json` 报告键 |
+| `tests/test_api.py` | health、404/405、415、413（用 `Content-Length` 伪造超大请求）、400（参数/空体）、成功响应 schema、临时目录清理 |
+| `tests/test_ui_static.py` | 前端静态契约（15 条，t7）：必需 DOM id、无 `http(s)://` 外链、无 `cdn`、导出模板关键字段 |
+| `tests/test_frontend_contract.py` | 前端行为契约 + 交付完整性（t10）：README/演示资产/`/assets` 路由、F1 空格防误触、F2 失败清空、F3 文件名边界、F12 `?debug=1` 门控、导出命名与 SPEC 示例一致 |
+
+- 测试不得访问网络；音频 fixture 用 `backend.benchmark.synthesize_guitar_note` 在 `tempfile.TemporaryDirectory()` 内现场生成。
+- 测试必须可并行运行（不写固定路径；`artifacts/` 可用但需唯一子目录）。
+
+### 9.2 测试命令（cwd = 仓库根目录）
+
+```text
+guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab
+guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab -p "test_tab.py"
+guitar-tab\py.cmd -m unittest tests.test_tab.TabTest.test_golden_ascii
+```
+
+- `py.cmd` 已设置 `PYTHONPATH=guitar-tab`，因此 `tests` 与 `backend` 均可导入；**不得**依赖 `cd guitar-tab`。
+- 断言失败信息用中文注释说明（便于验收报告阅读）。
+
+### 9.3 HTTP / 浏览器 E2E 清单（verifier 执行）
+
+1. 启动：`guitar-tab\start.cmd`（或 `py.cmd run.py --no-browser`），文档 `GET /api/health` 返回 200 且 `ok=true`。
+2. 页面：`GET /` 标题含 `GuitarTab Studio`，界面文案为中文，无外部网络请求（离线可开）。
+3. 上传 `guitar-tab/assets/demo_riff.wav`（或生成的 benchmark clip）：显示波形、音符数 > 0、TAB 6 行、指板图。
+4. 参数联动：调弦切 `drop_d`、变调夹 2、量化 8、BPM 100 后重新请求，`meta` 与 TAB 同步更新。
+5. 播放：点击播放后当前音符、TAB 列、指板位置同步高亮（≥ 3 个时间点验证）。
+6. 导出：TXT 内容含 §6.7 头部与 6 行 ASCII；JSON 可解析且 `ok/meta/notes/tab` 键齐全。
+7. 错误态：上传 `.txt` 文件 → 中文错误提示；超大文件（> 64 MB）→ 中文“文件过大”提示。
+8. 清理：`%TEMP%\guitartab-*` 在请求完成后不存在。
+
+---
+
+## 10. 可选依赖与可选增强引擎（basic-pitch）
+
+### 10.1 依赖政策（v1.1 修订）
+
+- **硬依赖**：`numpy`（内置运行时已带 2.3.5）。
+- **可选增强**：`scipy`、`soundfile`、`librosa`（`requirements.txt` 锁定）。缺失时所有公共接口必须自动回退到 numpy + 标准库实现，行为与阈值不变。
+- **外部依赖**：ffmpeg（解码非 WAV；路径见 `docs/ENV.md`），不在 pip 依赖内。
+- 运行期零网络；`setup_deps.cmd` 仅在首次安装时需要网络。
+- 本机实测：`guitar-tab\.venv` 已按 `--system-site-packages` 创建（复用内置 numpy）；PyPI 下载在时间盒内因网络超时未完成（详见 `docs/ENV.md` 附录）。因此**不得**让任何测试或验收依赖 scipy/librosa 已安装。
+
+### 10.2 可选增强引擎接口（仅当引入时生效）
+
+```python
+# backend/engine_basic_pitch.py（可选文件；不存在即表示不可用）
+NAME: str = "basic_pitch"
+def available() -> bool                       # 尝试 import basic_pitch，成功且模型可加载返回 True
+def transcribe(samples: np.ndarray, sr: int, min_note_duration: float = 0.06) -> list[dict]
+```
+
+- `transcribe_file(..., engine=...)` 选择：`numpy` 强制主路径；`basic_pitch` 且不可用 → 抛 `ValueError`（HTTP 400）；`auto` → 可用则用增强引擎，否则用 numpy 并在 `meta.engine.fallback_reason` 写明中文原因（如“未安装 basic-pitch，已回退 numpy 主路径”）。
+- `fallback_reason` 取值（t10 F13）：`engine=numpy`（显式主路径）或 `engine=basic_pitch` 成功时固定 `null`；`engine=auto` 且 basic-pitch 不可用时为中文原因字符串。§6.6 示例展示后者。
+- 增强引擎只替换**音符提取**步骤；起音、节奏、指法与 TAB 仍走 §5/§7。
+- 无论引擎为何，输出必须满足 §2.1 全部约束；验收阈值以 numpy 主路径为准。
+- v1 状态：basic-pitch 未能在本机时间盒内完成安装验证（TensorFlow 体积/网络），因此 **v1 默认不交付该引擎**，仅保留接口与自动回退契约，列为 future work（§15）。是否新增实现任务由 captain 决定。
+
+---
+
+## 11. 后续任务映射（9 个工作流）
+
+| # | 任务（团队任务 id / 负责人） | 本 SPEC 章节 | 交付物 | 验收阈值 / 门禁 |
+|---|---|---|---|---|
+| 1 | t3 音频解码、起音检测与评测基线（audio-engineer） | §4.1 §4.2 §5.1 §5.3 §8.1 §8.2 | `backend/audio_io.py`、`backend/onset.py`、`backend/benchmark.py`（合成/渲染/评分骨架）、`tests/test_audio_io.py`、`tests/test_onset.py`、`tests/test_benchmark.py` | 5 格式解码通过；起音误差 ≤ 30 ms；合成确定性 |
+| 2 | t4 指法 DP 与六线 TAB 引擎（tab-engineer） | §2.2 §2.4 §4.4 §7 | `backend/tab.py`、TXT 渲染约定（§6.7）、`tests/test_tab.py` | §7.4 黄金 ASCII 逐字符一致；非法参数报错 |
+| 3 | t5 YIN 音高追踪与音符切分（pitch-engineer） | §4.3 §5.2 | `backend/pitch.py`、`tests/test_pitch.py` | 音高准确率 ≥ 95%（clean）；最短音时长误差 ≤ 60 ms |
+| 4 | t6 转写编排 + HTTP API + 一键启动（web-engineer） | §4.5 §4.6 §4.8 §6 | `backend/transcribe.py`、`backend/app.py`、`run.py`、`start.cmd`、`tests/test_transcribe.py`、`tests/test_api.py` | 30 s < 15 s；400/413/415/500 全映射；临时目录清理 |
+| 5 | t7 中文单页界面（web-engineer） | §4.9 §6.7 | `frontend/index.html`、`styles.css`、`app.js`、`tests/test_frontend_contract.py` | E2E 清单 §9.3 第 2–7 项 |
+| 6 | t8 独立端到端验收与指标报告（verifier） | §8.4 §8.5 §9.3 | 验收报告（clean F1≥0.90、pitch≥0.95、noisy F1≥0.75、速度<15 s、E2E 截图） | 全部阈值 + E2E 通过 |
+| 7 | t9 代码与体验评审（reviewer） | §1 §7 §9.3 | 评审意见（verdict） | 无阻塞问题或修复后通过 |
+| 8 | t10 集成收尾（architect） | 全篇 | `README.md`、`assets/demo_riff.wav`、最终回归记录 | 全测试 + benchmark + E2E 通过 |
+| 9 | 可选：增强引擎 basic-pitch（待 captain 决定，或 t11） | §10.2 | `backend/engine_basic_pitch.py` + 依赖安装记录 | 不可用则该工作流取消；numpy 主路径阈值不变 |
+
+---
+
+## 12. 非功能约束与不变量
+
+1. **离线**：运行时零外网请求（前端无 CDN、无字体外链；后端只监听回环地址）。
+2. **确定性**：相同输入 + 相同参数下，除 `meta.elapsed_ms` 外响应逐字段一致（含 benchmark 合成与 TAB）。
+3. **安全**：静态资源禁止路径穿越；上传仅写临时目录；错误响应不泄露本机绝对路径；文件名取 basename。
+4. **鲁棒**：单请求失败不得终止服务；空音频、异常格式、超长音频返回结构化中文错误。
+5. **性能**：30 s clean 音频端到端 < 15 s（内置 Python + numpy，开发机基准见 `docs/ENV.md`）。
+6. **可观测**：服务启动横幅与请求日志（方法/路径/状态码/耗时）打印到 stdout；错误记录 stderr。
+7. **编码**：所有文本文件 UTF-8；`py.cmd` 批处理文件使用 CRLF 与 ASCII 提示（避免 cmd 代码页乱码），中文提示由 `setup_deps.cmd`（`chcp 65001`）或 Python 输出。
+
+---
+
+## 13. 已知风险与缓解
+
+| 风险 | 影响 | 缓解 |
+|---|---|---|
+| 混合音乐（鼓/贝斯/人声）导致起音过密、音高误判 | 结果质量下降 | v1 定位单声部 riff；`warnings` 提示；建议用户用独奏/清音吉他段 |
+| 极低音（< 65 Hz）或极高音（> 1400 Hz）漏检 | 音符缺失 | 采样率 22050 下限；提示用户音域；调弦/变调夹可调 |
+| 快速扫弦（< 30 ms 间隔）合并 | 节拍丢失 | `MIN_GAP=0.03`；benchmark 用 ≥ 0.18 s 时值 |
+| ffmpeg 缺失时仅 WAV 可用 | 非 WAV 解码失败 | `FFMPEG_MISSING` 中文提示；ENV 记录 ffmpeg 路径 |
+| 网络受限导致可选依赖装不上 | 无 scipy/librosa | 自动回退 numpy 实现；setup_deps 警告不阻塞 |
+| 浏览器 Web Audio 自动播放限制 | 播放需用户手势 | 播放按钮（用户手势）调用 `HTMLAudioElement.play()`；`AudioContext` 仅用于解码波形，不用于播放（t10 F11） |
+| 演示资产缺失（`assets/demo_riff.wav` 被删） | 示例按钮不可用 | 页面回退 `/static/demo.wav`；错误条给出 `--demo` 重生命令；README §7 记录 |
+| 大文件（64 MB）内存占用 | 峰值内存高 | 流式读取到临时文件 + 长度上限；10 分钟时长上限 |
+
+---
+
+## 14. 验收定义（Definition of Done）
+
+v1 完成需同时满足：
+
+1. `guitar-tab\py.cmd -c "import backend, tests; print('skeleton-ok')"` → `skeleton-ok`。
+2. `guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab` 全绿（≥ 9 个测试文件）。
+3. `guitar-tab\py.cmd -m backend.benchmark --out guitar-tab/artifacts/bench --seed 7 --json` 达到 §8.5 全部阈值。
+4. §9.3 浏览器 E2E 全部通过（含截图证据）。
+5. `README.md` 提供中文安装/启动/使用/限制说明，且 `start.cmd` 双击可用。
+6. 无运行时外网请求；`artifacts/` 与 `.venv/` 已被 `.gitignore` 忽略。
+7. `assets/demo_riff.wav` 存在且 `GET /assets/demo_riff.wav` 返回 200；`tests/test_frontend_contract.py` 在全量 discover 中可见并通过。
+
+---
+
+## 15. 变更记录与决策
+
+| 版本 | 日期 | 变更 | 原因 |
+|---|---|---|---|
+| v1.0 | 2026-12-11 | 初版：零 pip 依赖（numpy + ffmpeg）、模块签名、HTTP 契约、DSP 参数、TAB 规则、benchmark 阈值 | t2 基线 |
+| **v1.1** | 2026-12-11 | ①「零 pip 依赖」修订为「numpy 硬依赖 + scipy/soundfile/librosa 可选增强，缺失自动回退」；② 新增 `setup_deps.cmd` / `requirements.txt` / `guitar-tab\.venv`（`--system-site-packages`，`py.cmd` 优先 `.venv`）；③ 新增 `§10 可选增强引擎（basic-pitch）` 接口与回退策略；④ `.gitignore` 增加 `.venv/`；⑤ 明确 `meta.engine` 字段 | 用户/ captain 新政策：允许按需安装成熟依赖，优先质量；本机网络受限，安装验证并入 t2 前置勘察 |
+| **v1.2** | 2026-12-11 | ① 重写 §7.2 与 `backend/tab.py` 实际 DP 逐项一致：单音成本 `0.01*f - 0.6*[f==0] - 1.0*[preferred]`、转移 `1.0*|Δf| + 0.5*[Δs≠0]`、前驱/末音平局裁决键、同音同位偏好最多 4 轮迭代；② §7.3 补充量化尾部扩小节、吸附列负值钳制、显式 `positions` 校验/排序、超长保护；③ §2.2 明确位置键固定 6 个（无 `end`）；④ §2.5/§7.5 明确 `beats_per_measure` 允许 1–16（前端默认 4/4）；⑤ §6.6/§7.4 黄金 ASCII 与指法逐字符不变 | t4 已交付 `backend/tab.py` + 71 用例全绿；v1.1 §7.2 仅三项基础成本无法复现黄金第 7 音 `(1,0)`（缺开弦偏好与同音同位偏好；二者任一存在即可，全缺时落到 `(2,5)`）。按「文档向已测试实现对齐」修订，不改代码/测试；实现中未包含的节奏权重、`0.04/0.06/0.02` 等项不予虚构记录 |
+| **v1.2.1** | 2026-12-11 | t12：keep-alive 每请求复位 `_body_consumed`/`_headers_sent`；错误响应先写出再有界 drain 请求体，修复“损坏上传后浏览器 fetch 不 resolve” | t7 E2E 遗留缺陷 |
+| **v1.2.2** | 2026-12-11 | t14：F1 空格防误触、F2 失败清空、F3 文件名边界（`_basename`/`_clean_filename`）、F5/F6/F7/F15 可访问性与对比度、F8 未知方法 JSON 405、F9 导出统一 stem | t9 评审 15 条 |
+| **v1.2.3** | 2026-12-11 | t10：F4 交付 README + `tests/test_frontend_contract.py` + `assets/demo_riff.wav`；F10 新增 `GET /assets/<file>` 与 demo 回退；F11 播放 API 文档（HTMLAudioElement 播放 / AudioContext 仅解码波形）；F12 `window.GTS` 仅 `?debug=1`；F13 §6.6 `fallback_reason` 示例 + §10.2 补注；F14 `--json` 布尔开关文档；§3.1/§4.6/§9.1/§14 同步 | t9 评审 + t8 验收文档一致性 |
+| **v1.2.4** | 2026-12-13 | ① 新增可选乐器模式 electric/acoustic（§18），全链路 `instrument` 参数、meta 17 键（新增 `instrument`/`instrument_label`）；② 木吉他 effects 标注为纯音色参考并写 warning，和弦/TAB/DSP 复用；③ 调弦新增 dadgad/open_d/open_g（共 7 套），health/tuning 参数同步；④ 前端/桌面/安卓离线三端接入，新增 acoustic demo 与测试，全量 278 项通过 | 用户要求“也可解析木吉他”，并遵循三端同步与旧版删除规则 |
+| 待定 | — | basic-pitch 是否作为增强引擎实现 | 本机时间盒内 TensorFlow 安装未完成，待 captain 决定是否新增任务 |
+
+**关键决策记录**
+
+1. **TAB 用等宽字符网格（3 字符/格）而非排版谱**：实现简单、可精确断言、TXT 导出可读；与“ASCII TAB”目标一致。
+2. **`tab.positions` 与 `notes` 分离**：同一调弦/变调夹下可复用音符结果，仅需重算指法（性能与参数联动）。
+3. **`assign_positions` 用逐音候选 DP**：单声部、候选 ≤ 6，O(n·C²) 足够且确定性可测；成本权重（换品 1.0 / 换弦 0.5 / 品位 0.01）偏“少移动、低把位”；v1.2 起增加开弦偏好 0.6 与同音同位偏好 1.0（最多 4 轮迭代），黄金样例第 7 音 `(1,0)` 依赖开弦偏好。
+4. **benchmark 用合成吉他音 + 已知真值**：可离线、可复现、无需外部数据集；Karplus-Strong 简化版谐波叠加即可覆盖 YIN/onset 的主要失效模式。
+5. **`--system-site-packages` 虚拟环境**：网络不稳定时仍能立即获得 numpy；可选依赖后装即用，且 `py.cmd` 有 numpy 探测回退。
+6. **演示音频双路径（t10）**：canonical 放 `assets/demo_riff.wav`（SPEC §8.2 生成，`GET /assets/<file>`），保留 `frontend/demo.wav` 作为旧 `/static/demo.wav` 回退；页面按序尝试，避免“示例按钮不可用”成为验收阻塞。
+
+---
+
+## 16. 本地增量：分析扩展与可折叠界面（v1.2.3-analysis，向后兼容）
+
+> 本章为 v1.2.3 之后追加的本地扩展（单人实现，未改动 §4.5 既有字段、§6 HTTP 契约语义、DSP 参数与 §8.5 阈值）。
+> 成功响应新增顶层 `analysis` 键；原有 `ok` / `meta` / `notes` / `tab` 不变。
+
+### 16.1 顶层 `analysis`
+
+`transcribe_file(...)` 成功返回：`{"ok": true, "meta": {...17 键，见 §4.5...}, "notes": [...], "tab": {...}, "analysis": {"chords": {...}, "effects": {...}}}`。
+
+- `analysis` 与其它字段同为确定性结果（同一输入 + 参数下逐字段一致；`meta.elapsed_ms` 除外），计算发生在 `tab` 之后、`elapsed_ms` 计时区间内。
+- JSON 导出（§6.7）包含 `analysis`；TXT 导出不变（仅 TAB 文本与中文头部）。
+- 不可用/静音音频返回 `chords.available=false`、`effects.available=false`，以 `warnings` 说明；HTTP 仍为 200。
+
+### 16.2 `analysis.chords`（启发式，标注“实验性”）
+
+**实现**：`backend/chords.py`；2048 点 FFT、hop 1024、A4=440 Hz，chroma（55–2200 Hz）→ 12 平均模板（major/minor/7/m7/5）→ 8 分音符（可跟 BPM）分段平滑 → Krumhansl 调性（major/minor）→ 进行去重，`palette` 最多 8 个不同和弦。
+
+键集合固定：`available`(bool)、`method`("chroma-template-v1")、`key`({name, tonic, mode, confidence})、`segments`(list[{start,end,name,root,quality,confidence}])、`progression`(list[str])、`palette`(list[{name,root,root_pc,quality,quality_label,frets,base_fret,capo,tuning}])、`confidence`(float 0–1)、`warnings`(list[str])。
+
+- `segments` 覆盖时间轴，最后一段 `end = duration`；过短（< 0.08 s）或低能段记为 `"N.C."`（`root=None`、`quality="none"`），`root` 为音级整数（0=C…11=B），`name` 为和弦名（如 `"Em"`、`"E5"`）。
+- `palette` 为进行中出现过的不同和弦（最多 8 个），`frets` 顺序 6 弦→1 弦（`-1` = 闷音、`0` = 空弦、其余为绝对品位）；变调夹按“相对品位”绘制并写入 `capo`；`tuning` 记录指型所用调弦名。
+- 限制：适合三和弦/七和弦原位与转位；强失真、加音、快速转调可能误判；不做拍号/小节级对齐。
+
+### 16.3 `analysis.effects`（启发式，非设备建模）
+
+**实现**：`backend/effects.py`；单声道包络（hop 256）+ PSD（2048 点）+ 自相关 + 动态范围统计。
+
+键集合固定：`available`、`summary`(str)、`parameters`(list，固定 6 项，顺序 `drive,tone,reverb,delay,compression,noise_gate`)、`features`、`warnings`、`confidence`（中文等级字符串，如 `"低-中（启发式）"`，不是数值）。
+每个参数项：`{key,label,percent(0–100 整数或 null),level(str),value_text(str)}`；`tone` 与 `noise_gate` 的 `percent` 为 `null`（只给文字与特征值）。
+`features` 键固定：`peak`、`rms`、`crest_db`、`clip_ratio`、`eq_percent`、`eq_ratios`、`reverb_ratio`、`reverb_decay_s`、`delay_s`、`delay_corr`、`delay_ambiguous`、`dynamic_range_db`、`compression_score`、`noise_floor_dbfs`。
+
+- `drive`：波峰因数 + 削波样本比例；`tone`：低频(<200 Hz)/中频(200–2000 Hz)/高频(>2000 Hz)能量百分比；`reverb`：尾部能量比（稀疏信号用峰值尾比，密集信号用分位数回退）；`delay`：包络自相关 80–1200 ms（与节拍重合时标注不可区分）；`compression`：p90/p10 动态范围；`noise_gate`：包络 p2 底噪（下限 -96 dBFS，显示“近似静音”）。
+- **不输出调制（合唱/镶边）**：单声道下与 120 BPM 节奏谐波无法可靠区分（实测颤音仅 38.7% 检出、干净拨弦 100% 误报），故 v1 明确不提供。
+- 限制：启发式估计，不是真实效果器参数；`summary` 只给方向性描述，界面标注“启发式估计”。
+
+### 16.4 前端可折叠卡片
+
+- 所有 `section.card` 增加 `data-collapsible="true"` 与稳定 `id`；卡片头右侧注入「折叠/展开」按钮（`aria-expanded`、`aria-controls`），顶部工具栏提供「全部折叠/全部展开」（`aria-pressed`）。
+- 折叠视觉：`.card.is-collapsed > :not(.card-head) { display: none; }`；折叠状态写入 `localStorage` 键 `gts-collapsed-cards`（`{cardId: boolean}`），刷新后恢复；展开波形卡时重绘 canvas。
+- 新增两张卡片：`card-chords`（调性行、进行 chips、按法图 SVG、空态）与 `card-effects`（参数行 + 百分比条 + 说明、空态），位于 TAB 卡与指板卡之间。
+- 折叠操作不改变分析结果、不重新请求、不中断播放。
+
+### 16.5 测试与验收
+
+- 新增 `tests/test_chords.py`（11 项：调性/进行/按法图合法性/静音空态/效果器参数排序与范围/失真单调/音色占比 100/延迟合成回声/确定性）；`tests/test_ui_static.py` 增加折叠/分析面板契约 1 项。
+- `analysis` 结构由 `tests/test_transcribe.py` / `tests/test_api.py` 的 schema 断言覆盖：顶层键集合为 `{"ok","meta","notes","tab","analysis"}`，`analysis` 键集合为 `{"chords","effects"}`。
+- 全量：`guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab` → **253 项通过**。
+
+### 16.6 非目标
+
+- 不做和弦级节奏/拍号识别、不做 MusicXML/Guitar Pro 输出、不做真实效果器建模或音频渲染、不引入 ML 模型（保持离线、确定性与低依赖）。
+
+---
+
+## 17. 本地增量：桌面版 UI（Tkinter，独立于浏览器）
+
+> 本章为 v1.2.3-analysis 之后追加的本地扩展（单人实现）；复用 §4 后端与 §16 `analysis`，不新增 HTTP 接口、不改 DSP/阈值。
+
+### 17.1 定位与启动
+
+- `desktop.py` 是原生 Tkinter 单窗口应用：不启动 HTTP 服务、不依赖浏览器；直接调用 `backend.transcribe.transcribe_file`，与网页版共享同一分析结果。
+- 启动：`guitar-tab\start-desktop.cmd`（`pythonw`，无控制台）或 `guitar-tab\py.cmd desktop.py [音频路径]`。
+- 解释器策略与 `py.cmd` 一致（优先项目 `.venv`，回退随 DSH 的 bundled Python）；运行期依赖 `tkinter`（标准库）、`numpy`、Windows `winsound`；`Pillow` 仅截图验收模式使用。
+- **DPI 感知与缩放**：进程启动即 `SetProcessDpiAwareness(2)`（失败回退 `SetProcessDPIAware()`）；按
+  `max(GetDpiForSystem(), winfo_fpixels('1i')) / 96` 得缩放因子 `S`，窗口几何、控件像素选项、样式 padding/rowheight/
+  thickness、Canvas 坐标常量统一乘 `S`，Tk `scaling` 设为 `96*S/72`（字体随 DPI 放大）。150% 缩放时设计基准
+  1240×740 → 1860×1110 物理像素；可用环境变量 `GUITARTAB_UI_SCALE` 覆盖（1.0–3.0，验收/对比用）。
+
+### 17.2 布局与交互契约
+
+- 顶栏：试听 / 打开音频 / 载入示例 / 开始分析；状态栏显示状态与耗时。
+- 左栏：音频信息、参数（调弦/变调夹/量化/BPM）、摘要（音符/小节/时长/速度/调弦/变调夹/引擎/耗时）、波形。
+- 右栏：六线 TAB（只读 `Text` + 横竖滚动条，含导出 TXT/复制）、音符表、分析标签页（和弦解读 / 效果器参数 / 指板位置）。
+- **音符常态折叠**：默认只渲染前 `PREVIEW_NOTES = 5` 行；标题显示 `音符 · N`；「展开全部」仅增加 `Treeview` 行数，`height=5` 固定，出现内部滚动条。**展开/收起不改变窗口或卡片高度**（`toggle_notes` 只重填行）。
+- 参数修改需点「开始分析」重新分析（不做网页版的自动重算）；分析在后台线程执行，完成后经 `root.after` 回主线程刷新。
+- 试听：WAV 直接 `winsound.PlaySound`；其它格式先经 `audio_io.decode_to_wav` 转临时 WAV，退出时清理；播放时 TAB/指板不联动（与网页版不同，v1 桌面版限制）。
+- 快捷键：`Ctrl+O` 打开、`Ctrl+Enter` 分析、`F5` 载入示例。
+
+### 17.3 截图验收模式
+
+```bat
+guitar-tab\py.cmd desktop.py assets\demo_riff.wav --screenshot artifacts\desktop\desktop-main.png --expand-notes --tab chords
+```
+
+- `--screenshot PATH`：分析完成后截取窗口并退出；`--expand-notes` 先展开音符；`--tab chords|effects|fretboard` 选择标签页。
+- 启动即启用 DPI 感知（所有模式）；截图前将窗口置顶并短暂等待重绘，用 Win32 `PrintWindow(..., PW_RENDERFULLCONTENT)`
+  直接抓窗口客户区，避免桌面歌词等置顶浮层入镜；失败时回退 `ImageGrab`（按物理/逻辑比例换算 bbox）。
+- 150% 缩放下窗口为 1860×1110 物理像素，截图与屏幕像素 1:1（不再出现右侧裁切）。
+- 正式截图保存在 `artifacts/desktop/`（`desktop-main.png`、`desktop-notes-expanded.png`、`desktop-effects.png`、`desktop-fretboard.png`）。
+
+### 17.4 测试
+
+- 新增 `tests/test_desktop_ui.py`（20 项）：纯函数 `midi_to_name` / `format_duration` / `format_file_size` / `parse_bpm` / `parse_capo` / `note_rows` / `chord_view` / `effect_rows` / `fretboard_points`、demo 路径解析、`--screenshot/--expand-notes/--tab` 参数解析、`_detect_ui_scale` 环境变量覆盖、模块导入不创建 Tk root。
+- 全量：`guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab` → 258 + 20 = **278 项通过**。
+- GUI 行为（窗口尺寸、DPI 缩放、按钮布局、音符折叠高度不变）通过截图验收模式人工核对。
+
+### 17.5 非目标
+
+- 不做桌面端音频录制、多轨编辑、播放指针与 TAB/指板联动、JSON 导出、系统级安装器/自动更新；窗口内不做多语言切换。
+
+## 18. 本地增量：乐器模式（木吉他）与调弦扩展（v1.2.4，向后兼容）
+
+> 本章在 v1.2.3 基础上追加（单人实现）。缺省 `instrument=electric` 时，除新增 2 个 meta 键外，输出与 v1.2.3 一致；不新增 HTTP 路由、不改 DSP 参数与 §8.5 阈值。
+
+### 18.1 乐器契约
+
+- `INSTRUMENTS = {"electric": "电吉他", "acoustic": "木吉他（原声）"}`，默认 `electric`。
+- 全链路签名统一新增 `instrument: str = "electric"`：`backend/pipeline.py::transcribe_samples(..., instrument=...)`、`backend/transcribe.py::transcribe_file(..., instrument=...)`、`backend/offline_entry.py::transcribe_f32(..., instrument=...)`、`backend/app.py` 的 HTTP query。
+- `meta` 固定键由 15 个扩为 17 个（§4.5）：新增 `instrument` 与 `instrument_label`；其余字段语义不变。
+- 校验：`instrument` 必须精确等于 `electric`/`acoustic`；缺省（HTTP 未传）→ `electric`；空字符串或未知值 → `ValueError`，HTTP 400 `INVALID_PARAM`（`field=instrument`，message「乐器取值必须为 electric/acoustic」）。
+- 行为差异仅限展示与效果器语义：
+  - 电吉他：保留既有 `analysis.effects` 启发式估计。
+  - 木吉他：`analysis.effects.available=true`，`summary` 固定为「木吉他原声模式：未做箱头/效果器建模，以下参数仅作音色参考。」，并在 `meta.warnings` 追加「原声模式：效果器参数为启发式参考」；和弦检测、指法 DP、TAB 渲染、DSP/阈值完全复用。
+- 调弦新增 `dadgad` / `open_d` / `open_g`（§2.4），`GET /api/health` 的 `tunings` 同步为 7 项；`/api/transcribe?tuning=` 接受 7 个 key。
+
+### 18.2 前端 / 桌面 / 安卓
+
+- Web/移动：参数卡最前新增 `#instrument`（电吉他 / 木吉他（原声）），调弦下拉 7 项；「载入示例」按乐器选择 `/assets/demo_riff.wav` 或 `/assets/demo_acoustic.wav`；请求 query 带 `instrument`；提示文案说明木吉他为原声模式。
+- 桌面：`desktop.py` 参数卡加入「乐器」下拉并写入摘要/导出头；`--instrument {electric,acoustic}`；示例音频按乐器回退；截图见 `artifacts/desktop/desktop-acoustic.png`。
+- 安卓离线：Web 层同一契约（`offline.js` 的 `gts_instrument` → `transcribe_f32(..., instrument=...)`）；APK 内含 `assets/www/assets/demo_acoustic.wav`。
+
+### 18.3 测试与验收
+
+- 全量 **278 项**通过（新增：transcribe acoustic 端到端、非法 instrument 用例、API acoustic/health 调弦、tab 7 调弦、桌面乐器项/`--instrument`、UI 静态 instrument 控件）。
+- `guitar-tab/assets/demo_acoustic.wav` 为 8.0 s / 22050 Hz / mono / 16-bit，C–Am–F–G 扫弦示例（44 个检测音符，4 个和弦段）。
+- 截图：`artifacts/acoustic/web-acoustic-1280.png`、`artifacts/desktop/desktop-acoustic.png`。
+
+### 18.4 非目标
+
+- 不做木吉他拾音器/箱体/打板/泛音建模；不做复音和弦识别；效果器参数仍为启发式参考，不构建设备级参数。
+

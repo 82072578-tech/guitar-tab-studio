@@ -1,0 +1,16 @@
+# GuitarTab Studio 忽略规则（项目级，位于 guitar-tab/.gitignore）
+# .venv 为本地虚拟环境；artifacts/ 中的正式截图随仓库发布。
+__pycache__/
+*.py[cod]
+*.pyo
+
+# 项目虚拟环境（setup_deps.cmd 创建）
+.venv/
+
+# 临时文件
+*.tmp
+*.log
+
+# 系统杂项
+.DS_Store
+Thumbs.db

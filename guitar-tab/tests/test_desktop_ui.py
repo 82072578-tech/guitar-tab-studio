@@ -1,0 +1,250 @@
+# -*- coding: utf-8 -*-
+"""GuitarTab Studio 桌面版（Tkinter）非 GUI 纯函数测试。
+
+真实窗口的视觉验收走 ``desktop.py --screenshot``（见 README §14 / artifacts/desktop/），
+本文件只测试数据格式化、参数解析与界面数据结构，避免在无显示环境创建 Tk 根窗口。
+"""
+
+from __future__ import annotations
+
+import os
+import unittest
+from pathlib import Path
+
+import desktop
+from backend.tab import MAX_FRET, TUNINGS
+
+
+def _fixture() -> dict:
+    """与 ``transcribe_file`` 返回结构一致的最小结果（2 个音符）。"""
+
+    return {
+        "meta": {
+            "filename": "fixture.wav",
+            "duration": 1.0,
+            "sr": 22050,
+            "samples": 22050,
+            "tempo_bpm": 120.0,
+            "tempo_source": "estimated",
+            "tuning": "standard",
+            "tuning_label": "标准调弦",
+            "capo": 0,
+            "quantize": 16,
+            "note_count": 2,
+            "onset_count": 2,
+            "warnings": [],
+            "elapsed_ms": 12,
+            "engine": {"name": "numpy", "version": None, "fallback_reason": None},
+        },
+        "notes": [
+            {"start": 0.0, "duration": 0.2, "midi": 64, "velocity": 90, "confidence": 0.9},
+            {"start": 0.3, "duration": 0.2, "midi": 59, "velocity": 80, "confidence": 0.8},
+        ],
+        "tab": {
+            "tuning": "standard",
+            "capo": 0,
+            "positions": [
+                {"start": 0.0, "duration": 0.2, "midi": 64, "string": 1, "fret": 0},
+                {"start": 0.3, "duration": 0.2, "midi": 59, "string": 2, "fret": 0},
+            ],
+            "measures": [{"index": 0, "ascii": "e|0--"}] * 2,
+            "ascii": ["e|0--B|0--", "G|----D|----", "A|----E|----"],
+        },
+        "analysis": {
+            "chords": {
+                "available": True,
+                "method": "chroma-template-v1",
+                "key": {"name": "E小调", "tonic": "E", "mode": "minor", "confidence": 0.88},
+                "segments": [
+                    {"start": 0.0, "end": 0.5, "name": "E5", "root": 4, "quality": "5", "confidence": 0.42}
+                ],
+                "progression": ["E5", "A5"],
+                "palette": [
+                    {
+                        "name": "E5",
+                        "root": "E",
+                        "root_pc": 4,
+                        "quality": "5",
+                        "quality_label": "强力和弦",
+                        "frets": [0, 2, 2, -1, -1, -1],
+                        "base_fret": 2,
+                        "capo": 0,
+                        "tuning": "standard",
+                    }
+                ],
+                "confidence": 0.35,
+                "warnings": ["实验性"],
+            },
+            "effects": {
+                "available": True,
+                "confidence": "低-中（启发式）",
+                "summary": "失真约 10%（偏干净）；音色均衡。",
+                "parameters": [
+                    {"key": "drive", "label": "失真 / 过载", "percent": 10, "level": "偏干净", "value_text": "约 10/100"},
+                    {"key": "tone", "label": "音色（高中低频）", "percent": None, "level": "均衡", "value_text": "高 40% / 中 40% / 低 20%"},
+                    {"key": "reverb", "label": "混响", "percent": 0, "level": "偏干", "value_text": "约 0/100"},
+                    {"key": "delay", "label": "延迟 / 回声", "percent": 0, "level": "未检测到", "value_text": "未检测到明显回声"},
+                    {"key": "compression", "label": "压缩", "percent": 0, "level": "动态足", "value_text": "动态范围约 30 dB"},
+                    {"key": "noise_gate", "label": "噪声门参考", "percent": None, "level": "干净", "value_text": "底噪低于 -96 dBFS"},
+                ],
+                "features": {},
+                "warnings": [],
+            },
+        },
+    }
+
+
+class FormatHelpersTest(unittest.TestCase):
+    def test_format_duration(self) -> None:
+        self.assertEqual(desktop.format_duration(8.0), "8.0 s")
+        self.assertEqual(desktop.format_duration(75.5), "1:15.5")
+        self.assertEqual(desktop.format_duration(None), "—")
+        self.assertEqual(desktop.format_duration(-1), "—")
+
+    def test_format_file_size(self) -> None:
+        self.assertEqual(desktop.format_file_size(0), "0 B")
+        self.assertEqual(desktop.format_file_size(1536), "1.5 KB")
+        self.assertEqual(desktop.format_file_size(3 * 1024 * 1024), "3.0 MB")
+        self.assertEqual(desktop.format_file_size(None), "—")
+
+    def test_midi_to_name(self) -> None:
+        self.assertEqual(desktop.midi_to_name(64), "E4")
+        self.assertEqual(desktop.midi_to_name(40), "E2")
+        self.assertEqual(desktop.midi_to_name(69), "A4")
+        self.assertEqual(desktop.midi_to_name(None), "—")
+
+    def test_parse_bpm(self) -> None:
+        self.assertIsNone(desktop.parse_bpm(""))
+        self.assertIsNone(desktop.parse_bpm(None))
+        self.assertEqual(desktop.parse_bpm("120"), 120.0)
+        self.assertEqual(desktop.parse_bpm(" 92.5 "), 92.5)
+        for bad in ("abc", "0", "301", "-5"):
+            with self.assertRaises(ValueError):
+                desktop.parse_bpm(bad)
+
+    def test_parse_capo(self) -> None:
+        self.assertEqual(desktop.parse_capo("0 品（无）"), 0)
+        self.assertEqual(desktop.parse_capo("5 品"), 5)
+        with self.assertRaises(ValueError):
+            desktop.parse_capo("13 品")
+        with self.assertRaises(ValueError):
+            desktop.parse_capo("abc")
+
+
+class ResultViewsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.result = _fixture()
+
+    def test_note_rows_with_positions(self) -> None:
+        rows = desktop.note_rows(self.result)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0], ("1", "E4", "0.00", "0.20", "1 弦 0 品", "90"))
+        self.assertEqual(rows[1][1], "B3")
+
+    def test_note_rows_limit_and_missing_positions(self) -> None:
+        limited = desktop.note_rows(self.result, limit=1)
+        self.assertEqual(len(limited), 1)
+        broken = _fixture()
+        broken["tab"]["positions"] = []
+        rows = desktop.note_rows(broken)
+        self.assertEqual(rows[0][4], "—")
+
+    def test_chord_view(self) -> None:
+        view = desktop.chord_view(self.result["analysis"]["chords"])
+        self.assertIn("E小调", view["key_line"])
+        self.assertIn("88%", view["key_line"])
+        self.assertEqual(view["progression"], "E5 → A5")
+        self.assertEqual(view["segment_rows"][0][1], "E5")
+        self.assertIn("E5", view["palette_line"])
+        self.assertIn("x", view["palette_line"])
+
+    def test_chord_view_unavailable(self) -> None:
+        view = desktop.chord_view({"available": False})
+        self.assertEqual(view["segment_rows"], [])
+        self.assertIn("—", view["key_line"])
+
+    def test_effect_rows(self) -> None:
+        rows = desktop.effect_rows(self.result["analysis"]["effects"])
+        self.assertEqual(len(rows), 6)
+        self.assertEqual(rows[0]["label"], "失真 / 过载")
+        self.assertEqual(rows[0]["percent"], 10)
+        self.assertIsNone(rows[1]["percent"])
+        self.assertIn("启发式", self.result["analysis"]["effects"]["confidence"])
+
+    def test_effect_rows_unavailable(self) -> None:
+        self.assertEqual(desktop.effect_rows(None), [])
+        self.assertEqual(desktop.effect_rows({"available": False}), [])
+
+    def test_fretboard_points(self) -> None:
+        points = desktop.fretboard_points(self.result["tab"])
+        self.assertEqual(points, [(1, 0), (2, 0)])
+        broken = {"positions": [{"string": 9, "fret": 0}, {"string": 1, "fret": MAX_FRET + 1}, {"string": "x", "fret": 0}]}
+        self.assertEqual(desktop.fretboard_points(broken), [])
+
+    def test_note_rows_empty(self) -> None:
+        self.assertEqual(desktop.note_rows(None), [])
+        self.assertEqual(desktop.note_rows({}), [])
+
+
+class SkeletonTest(unittest.TestCase):
+    def test_demo_path_exists(self) -> None:
+        path = desktop.resolve_demo_path()
+        self.assertIsNotNone(path)
+        self.assertTrue(path.is_file())
+
+    def test_demo_path_missing_dir(self) -> None:
+        self.assertIsNone(desktop.resolve_demo_path(Path("C:/__no_such_guitartab_dir__")))
+
+    def test_acoustic_demo_path_exists(self) -> None:
+        path = desktop.resolve_demo_path(instrument="acoustic")
+        self.assertIsNotNone(path)
+        self.assertEqual(path.name, "demo_acoustic.wav")
+
+    def test_instrument_items_match_backend(self) -> None:
+        from backend.constants import INSTRUMENTS
+
+        self.assertEqual({key for _label, key in desktop.INSTRUMENT_ITEMS}, set(INSTRUMENTS))
+        for label, key in desktop.INSTRUMENT_ITEMS:
+            self.assertEqual(INSTRUMENTS[key], label)
+        self.assertEqual(desktop.INSTRUMENT_ITEMS[0][1], "electric")
+
+    def test_tuning_items_match_backend(self) -> None:
+        for label, key in desktop.TUNING_ITEMS:
+            self.assertIn(key, TUNINGS)
+            self.assertEqual(TUNINGS[key]["label"], label)
+
+    def test_quantize_items_cover_choices(self) -> None:
+        values = {value for _label, value in desktop.QUANTIZE_ITEMS}
+        self.assertEqual(values, {0, 4, 8, 16, 32})
+
+    def test_import_does_not_create_tk_root(self) -> None:
+        # 导入模块只应注册类/常量，不能在 import 阶段创建窗口（便于无头测试）。
+        import tkinter
+
+        self.assertIsNone(tkinter._default_root)
+
+    def test_parser_flags(self) -> None:
+        parser = desktop.build_parser()
+        args = parser.parse_args(["a.wav", "--screenshot", "x.png", "--expand-notes", "--tab", "effects"])
+        self.assertEqual(args.audio, "a.wav")
+        self.assertEqual(args.screenshot, "x.png")
+        self.assertTrue(args.expand_notes)
+        self.assertEqual(args.tab, "effects")
+        self.assertIsNone(args.instrument)
+        self.assertEqual(parser.parse_args(["--instrument", "acoustic"]).instrument, "acoustic")
+
+    def test_ui_scale_env_override(self) -> None:
+        previous = os.environ.get("GUITARTAB_UI_SCALE")
+        os.environ["GUITARTAB_UI_SCALE"] = "1.5"
+        try:
+            # 覆盖值优先于系统 DPI，且不需要真实 Tk 根窗口。
+            self.assertAlmostEqual(desktop._detect_ui_scale(None), 1.5)
+        finally:
+            if previous is None:
+                os.environ.pop("GUITARTAB_UI_SCALE", None)
+            else:
+                os.environ["GUITARTAB_UI_SCALE"] = previous
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,183 @@
+# -*- coding: utf-8 -*-
+"""和弦解读单元测试：合成块状和弦 + 分段 + 按法图。"""
+
+from __future__ import annotations
+
+import unittest
+
+import numpy as np
+
+from backend.benchmark import render_sequence
+from backend.chords import chord_diagram, detect_chords
+from backend.effects import analyze_effects
+
+
+def _block_chords(notes: list[tuple[float, float, list[int]]]) -> np.ndarray:
+    """``[(start, duration, [midi...]), ...]`` → 波形。"""
+
+    rendered: list[dict] = []
+    for start, duration, midis in notes:
+        for midi in midis:
+            rendered.append(
+                {
+                    "start": float(start),
+                    "duration": float(duration),
+                    "midi": int(midi),
+                    "velocity": 96,
+                }
+            )
+    return render_sequence(rendered)
+
+
+class ChordDetectTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        # G → D → Em → C，每个 1.5 s，共 6 s（120 BPM）。
+        cls.wave = _block_chords(
+            [
+                (0.0, 1.5, [43, 47, 50, 55, 59, 67]),   # G
+                (1.5, 1.5, [50, 57, 62, 66]),            # D
+                (3.0, 1.5, [40, 47, 52, 55, 59]),        # Em
+                (4.5, 1.5, [48, 52, 55, 60, 64]),        # C
+            ]
+        )
+        cls.result = detect_chords(cls.wave, bpm=120)
+
+    def test_available_and_schema(self) -> None:
+        result = self.result
+        self.assertTrue(result["available"])
+        self.assertEqual(result["method"], "chroma-template-v1")
+        self.assertIsInstance(result["segments"], list)
+        self.assertGreater(len(result["segments"]), 0)
+        self.assertIsInstance(result["progression"], list)
+        self.assertIsInstance(result["palette"], list)
+        self.assertIsInstance(result["warnings"], list)
+        self.assertIsNotNone(result["key"])
+        self.assertTrue(result["key"]["name"].endswith(("大调", "小调")))
+
+    def test_expected_chord_roots(self) -> None:
+        expected = [(0.75, 7), (2.25, 2), (3.75, 4), (5.25, 0)]
+        for moment, root_pc in expected:
+            segment = None
+            for entry in self.result["segments"]:
+                if entry["start"] <= moment < entry["end"]:
+                    segment = entry
+                    break
+            self.assertIsNotNone(segment, f"{moment}s 处应有分段")
+            self.assertIsNotNone(segment["root"], f"{moment}s 处不应是 N.C.：{segment}")
+            self.assertEqual(segment["root"] % 12, root_pc, f"{moment}s 处根音不符：{segment}")
+
+    def test_palette_diagrams(self) -> None:
+        self.assertGreater(len(self.result["palette"]), 0)
+        for diagram in self.result["palette"]:
+            self.assertEqual(set(diagram), {
+                "name", "root", "root_pc", "quality", "quality_label", "frets", "base_fret", "capo", "tuning",
+            })
+            self.assertEqual(len(diagram["frets"]), 6)
+            self.assertGreaterEqual(diagram["base_fret"], 1)
+            self.assertLessEqual(diagram["base_fret"], 24)
+            for fret in diagram["frets"]:
+                self.assertGreaterEqual(fret, -1)
+                self.assertLessEqual(fret, 24)
+            self.assertTrue(any(fret >= 0 for fret in diagram["frets"]))
+
+    def test_deterministic(self) -> None:
+        again = detect_chords(self.wave, bpm=120)
+        self.assertEqual(self.result, again)
+
+    def test_silence(self) -> None:
+        result = detect_chords(np.zeros(22050 * 2, dtype=np.float64), bpm=120)
+        self.assertFalse(result["available"])
+        self.assertEqual(result["segments"], [])
+        self.assertTrue(any("静音" in warning or "过短" in warning for warning in result["warnings"]))
+
+    def test_chord_diagram_shapes(self) -> None:
+        major = chord_diagram(7, "major")       # G
+        self.assertEqual(major["name"], "G")
+        self.assertEqual(major["quality_label"], "大三和弦")
+        self.assertEqual(len(major["frets"]), 6)
+        self.assertEqual(major["tuning"], "standard")
+        self.assertEqual(major["capo"], 0)
+
+        capo = chord_diagram(7, "major", capo=2)
+        self.assertEqual(capo["capo"], 2)
+        self.assertNotEqual(capo["frets"], major["frets"])
+        self.assertLessEqual(max(capo["frets"]), 5, "capo 2 的 G 应在低把位")
+
+        for root_pc, quality in ((9, "minor"), (4, "5"), (0, "7"), (5, "m7")):
+            diagram = chord_diagram(root_pc, quality)
+            self.assertEqual(len(diagram["frets"]), 6)
+            self.assertTrue(any(fret >= 0 for fret in diagram["frets"]))
+
+
+class EffectsAnalyzeTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.clean = render_sequence(
+            [{"start": 0.0, "duration": 2.0, "midi": 52, "velocity": 96}], duration=2.2
+        )
+        cls.distorted = np.clip(cls.clean * 4.0, -0.95, 0.95)
+
+    def test_schema_and_ranges(self) -> None:
+        result = analyze_effects(self.clean)
+        self.assertTrue(result["available"])
+        self.assertIsInstance(result["summary"], str)
+        keys = [entry["key"] for entry in result["parameters"]]
+        self.assertEqual(
+            keys,
+            ["drive", "tone", "reverb", "delay", "compression", "noise_gate"],
+        )
+        for entry in result["parameters"]:
+            self.assertEqual(set(entry), {"key", "label", "percent", "level", "value_text"})
+            self.assertTrue(entry["percent"] is None or 0 <= entry["percent"] <= 100)
+        low = result["features"]["eq_percent"]["low"]
+        mid = result["features"]["eq_percent"]["mid"]
+        high = result["features"]["eq_percent"]["high"]
+        self.assertEqual(low + mid + high, 100)
+
+    def test_distortion_raises_drive(self) -> None:
+        clean = analyze_effects(self.clean)
+        distorted = analyze_effects(self.distorted)
+        clean_drive = next(p for p in clean["parameters"] if p["key"] == "drive")["percent"]
+        distorted_drive = next(p for p in distorted["parameters"] if p["key"] == "drive")["percent"]
+        self.assertGreater(
+            distorted_drive, clean_drive, "硬削波信号应比干净信号判为更高失真"
+        )
+
+    def test_delay_detected(self) -> None:
+        echo = render_sequence(
+            [
+                {"start": 0.10, "duration": 0.25, "midi": 64, "velocity": 0.9},
+                {"start": 0.45, "duration": 0.25, "midi": 64, "velocity": 0.45},
+            ],
+            duration=0.95,
+        )
+        result = analyze_effects(echo, bpm=None)
+        delay = next(p for p in result["parameters"] if p["key"] == "delay")
+        feature_seconds = result["features"]["delay_s"]
+        self.assertEqual(delay["level"], "检测到", delay)
+        self.assertIsNotNone(feature_seconds)
+        self.assertAlmostEqual(float(feature_seconds), 0.35, delta=0.05)
+
+    def test_reverb_tail_detected(self) -> None:
+        dry = render_sequence(
+            [{"start": 0.0, "duration": 0.30, "midi": 55, "velocity": 0.9}], duration=2.0
+        )
+        kernel_t = np.arange(int(1.5 * 22050)) / 22050.0
+        kernel = np.exp(-3.0 * kernel_t)
+        wet = np.convolve(dry, kernel)[: dry.size]
+        wet = wet / max(float(np.max(np.abs(wet))), 1e-9) * 0.95
+        dry_result = analyze_effects(dry)
+        wet_result = analyze_effects(wet)
+        dry_pct = next(p for p in dry_result["parameters"] if p["key"] == "reverb")["percent"]
+        wet_pct = next(p for p in wet_result["parameters"] if p["key"] == "reverb")["percent"]
+        self.assertGreater(wet_pct, dry_pct, "带衰减尾音的信号应判为更湿")
+
+    def test_silence(self) -> None:
+        result = analyze_effects(np.zeros(22050, dtype=np.float64))
+        self.assertFalse(result["available"])
+        self.assertEqual(result["parameters"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

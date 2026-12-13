@@ -1,0 +1,2132 @@
+/* GuitarTab Studio 前端逻辑：原生 JavaScript，无构建步骤、无第三方依赖、无外部请求。 */
+'use strict';
+
+(function () {
+  const API_TRANSCRIBE = '/api/transcribe';
+  const API_HEALTH = '/api/health';
+  // 离线模式：Android APK 内由本地 HTTP 服务提供 /static/offline.js + /pyodide/，
+  // 全部计算（Pyodide/numpy）在本机完成；网页/桌面版仍走 HTTP 后端。
+  const OFFLINE_MODE = (() => {
+    try {
+      return new URLSearchParams(window.location.search).get('offline') === '1';
+    } catch (error) {
+      return false;
+    }
+  })();
+  const OFFLINE_SCRIPT = '/static/offline.js';
+  let offlineScriptPromise = null;
+  // 演示音频：优先 SPEC §8.2 规定的 assets/demo_riff.wav；旧版前端仍保留
+  // /static/demo.wav 作为兼容回退（t10 F4/F10）。两个路径都不存在时给出修复命令。
+  const DEMO_URLS = ['/assets/demo_riff.wav', '/static/demo.wav'];
+  const ALLOWED_EXTENSIONS = ['wav', 'mp3', 'flac', 'm4a', 'ogg', 'webm'];
+  const MAX_FILE_BYTES = 64 * 1024 * 1024;
+  const BPM_MIN = 30;
+  const BPM_MAX = 300;
+  const CAPO_MAX = 12;
+  const QUANTIZE_CHOICES = [0, 4, 8, 16, 32];
+  const QUANTIZE_LABELS = { 0: '关闭', 4: '1/4', 8: '1/8', 16: '1/16', 32: '1/32' };
+  const TUNING_LABELS = {
+    standard: '标准调弦',
+    drop_d: 'Drop D',
+    eb_standard: '降半音（Eb）',
+    d_standard: 'D 标准调弦',
+    dadgad: 'DADGAD（木吉他）',
+    open_d: 'Open D（木吉他）',
+    open_g: 'Open G（木吉他）',
+  };
+  const TUNING_NAMES = {
+    standard: ['e', 'B', 'G', 'D', 'A', 'E'],
+    drop_d: ['e', 'B', 'G', 'D', 'A', 'D'],
+    eb_standard: ['Eb', 'Bb', 'Gb', 'Db', 'Ab', 'Eb'],
+    d_standard: ['D', 'A', 'F', 'C', 'G', 'D'],
+    dadgad: ['D', 'A', 'G', 'D', 'A', 'D'],
+    open_d: ['D', 'A', 'F#', 'D', 'A', 'D'],
+    open_g: ['D', 'B', 'G', 'D', 'G', 'D'],
+  };
+  const INSTRUMENT_LABELS = {
+    electric: '电吉他',
+    acoustic: '木吉他（原声）',
+  };
+  const DEMO_URLS_BY_INSTRUMENT = {
+    electric: ['/assets/demo_riff.wav', '/static/demo.wav'],
+    acoustic: ['/assets/demo_acoustic.wav', '/static/demo_acoustic.wav'],
+  };
+  const STEP_NAMES = ['decode', 'onset', 'pitch', 'tab'];
+  const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+  const VERSION = '1.0.0';
+  const EFFECT_PARAM_LABELS = {
+    drive: '失真 / 过载',
+    tone: '音色（高中低频）',
+    reverb: '混响',
+    delay: '延迟 / 回声',
+    compression: '压缩',
+    noise_gate: '噪声门',
+  };
+  const COLLAPSE_STORAGE_KEY = 'gts-collapsed-cards';
+
+  // 调试接口 window.GTS 仅在 `?debug=1` 时挂载（t10 F12；README「调试」章节）。
+  function isDebugMode() {
+    try {
+      return new URLSearchParams(window.location.search).get('debug') === '1';
+    } catch (error) {
+      return false;
+    }
+  }
+
+  const state = {
+    file: null,
+    fileUrl: '',
+    duration: 0,
+    result: null,
+    params: null,
+    busy: false,
+    requestSeq: 0,
+    controller: null,
+    health: null,
+    peaks: null,
+    activeIndex: -1,
+    activeEls: [],
+    tabCells: new Map(),
+    noteRows: [],
+    fretCells: new Map(),
+    downloads: [],
+    paramTimer: 0,
+    stepTimer: 0,
+    toastTimer: 0,
+    lastError: '',
+    rafId: 0,
+    recordSession: null,
+    recordTimer: 0,
+  };
+
+  let els = {};
+
+  const $ = (id) => document.getElementById(id);
+
+  /* ------------------------------------------------------------------ 工具 */
+
+  function midiToName(midi) {
+    const value = Math.round(Number(midi));
+    if (!Number.isFinite(value)) return '—';
+    const name = NOTE_NAMES[((value % 12) + 12) % 12];
+    const octave = Math.floor(value / 12) - 1;
+    return name + octave;
+  }
+
+  function formatTime(seconds) {
+    const total = Math.max(0, Number(seconds) || 0);
+    const minutes = Math.floor(total / 60);
+    const rest = total - minutes * 60;
+    return String(minutes) + ':' + rest.toFixed(1).padStart(4, '0');
+  }
+
+  function formatBytes(bytes) {
+    const value = Number(bytes) || 0;
+    if (value >= 1024 * 1024) return (value / (1024 * 1024)).toFixed(1) + ' MB';
+    if (value >= 1024) return (value / 1024).toFixed(1) + ' KB';
+    return String(value) + ' B';
+  }
+
+  function pad2(value) {
+    return String(value).padStart(2, '0');
+  }
+
+  function formatDateStamp(date) {
+    return String(date.getFullYear()) + pad2(date.getMonth() + 1) + pad2(date.getDate()) +
+      '-' + pad2(date.getHours()) + pad2(date.getMinutes()) + pad2(date.getSeconds());
+  }
+
+  function formatIsoLocal(date) {
+    return String(date.getFullYear()) + '-' + pad2(date.getMonth() + 1) + '-' + pad2(date.getDate()) +
+      'T' + pad2(date.getHours()) + ':' + pad2(date.getMinutes()) + ':' + pad2(date.getSeconds());
+  }
+
+  function baseName(name) {
+    const text = String(name || '').trim();
+    const lastDot = text.lastIndexOf('.');
+    const base = lastDot > 0 ? text.slice(0, lastDot) : text;
+    return base || 'tab';
+  }
+
+  function clamp(value, min, max) {
+    return Math.min(max, Math.max(min, value));
+  }
+
+  function debounce(fn, delay) {
+    let timer = 0;
+    return function debounced() {
+      const args = arguments;
+      clearTimeout(timer);
+      timer = window.setTimeout(function () {
+        fn.apply(null, args);
+      }, delay);
+    };
+  }
+
+  function stepEl(name) {
+    return document.querySelector('.step[data-step="' + name + '"]');
+  }
+
+  /* -------------------------------------------------------------- 界面状态 */
+
+  function showError(message) {
+    state.lastError = String(message || '');
+    if (!els.errorBar) return;
+    els.errorText.textContent = state.lastError;
+    els.errorBar.hidden = false;
+    if (els.status) { /* 状态文本另行设置 */ }
+  }
+
+  function hideError() {
+    state.lastError = '';
+    if (els.errorBar) els.errorBar.hidden = true;
+  }
+
+  function showToast(message) {
+    if (!els.toast) return;
+    els.toast.textContent = String(message || '');
+    els.toast.hidden = false;
+    clearTimeout(state.toastTimer);
+    state.toastTimer = window.setTimeout(function () {
+      els.toast.hidden = true;
+    }, 2600);
+  }
+
+  function setStatus(message) {
+    if (els.status) els.status.textContent = String(message || '');
+  }
+
+  function resetSteps() {
+    clearInterval(state.stepTimer);
+    state.stepTimer = 0;
+    STEP_NAMES.forEach(function (name) {
+      const el = stepEl(name);
+      if (el) el.className = 'step';
+    });
+  }
+
+  function startStepProgress() {
+    let index = 0;
+    STEP_NAMES.forEach(function (name, idx) {
+      const el = stepEl(name);
+      if (!el) return;
+      el.className = 'step' + (idx === 0 ? ' is-active' : '');
+    });
+    clearInterval(state.stepTimer);
+    state.stepTimer = window.setInterval(function () {
+      if (index >= STEP_NAMES.length - 1) return;
+      const current = stepEl(STEP_NAMES[index]);
+      if (current) current.className = 'step is-done';
+      index += 1;
+      const next = stepEl(STEP_NAMES[index]);
+      if (next) next.className = 'step is-active';
+    }, 380);
+  }
+
+  function finishSteps() {
+    clearInterval(state.stepTimer);
+    state.stepTimer = 0;
+    STEP_NAMES.forEach(function (name) {
+      const el = stepEl(name);
+      if (el) el.className = 'step is-done';
+    });
+  }
+
+  function failSteps() {
+    clearInterval(state.stepTimer);
+    state.stepTimer = 0;
+    STEP_NAMES.forEach(function (name) {
+      const el = stepEl(name);
+      if (!el) return;
+      if (el.classList.contains('is-active')) el.className = 'step is-error';
+    });
+  }
+
+  function setBusy(busy, message) {
+    state.busy = !!busy;
+    if (els.app) {
+      els.app.classList.toggle('is-busy', state.busy);
+      els.app.setAttribute('aria-busy', state.busy ? 'true' : 'false');
+    }
+    if (els.loading) els.loading.hidden = !state.busy;
+    if (els.loadingText) els.loadingText.textContent = message || '正在分析…';
+    if (els.btnSample) els.btnSample.disabled = state.busy;
+    if (els.btnTranscribe) els.btnTranscribe.disabled = state.busy || !state.file;
+    if (els.results) els.results.classList.toggle('is-stale', state.busy && !!state.result);
+    if (state.busy) {
+      resetSteps();
+      startStepProgress();
+    } else {
+      finishSteps();
+    }
+  }
+
+  /* ------------------------------------------------------------ 音频/波形 */
+
+  function loadAudioMetadata(file) {
+    return new Promise(function (resolve) {
+      const audio = els.audio;
+      const url = URL.createObjectURL(file);
+      if (state.fileUrl) URL.revokeObjectURL(state.fileUrl);
+      state.fileUrl = url;
+      let settled = false;
+      const finish = function (duration) {
+        if (settled) return;
+        settled = true;
+        audio.removeEventListener('loadedmetadata', handleMeta);
+        audio.removeEventListener('error', handleError);
+        clearTimeout(timer);
+        resolve(Number.isFinite(duration) && duration > 0 ? duration : 0);
+      };
+      const handleMeta = function () {
+        finish(audio.duration);
+      };
+      const handleError = function () {
+        finish(0);
+      };
+      const timer = window.setTimeout(function () {
+        finish(Number.isFinite(audio.duration) ? audio.duration : 0);
+      }, 4000);
+      audio.addEventListener('loadedmetadata', handleMeta);
+      audio.addEventListener('error', handleError);
+      audio.src = url;
+      audio.load();
+    });
+  }
+
+  function decodeWaveform(file) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return Promise.resolve(false);
+    return file.arrayBuffer().then(function (buffer) {
+      const ctx = new AudioCtx();
+      return new Promise(function (resolve) {
+        let settled = false;
+        const done = function (audioBuffer) {
+          if (settled) return;
+          settled = true;
+          try {
+            if (audioBuffer) {
+              state.peaks = computePeaks(audioBuffer, 900);
+              if (!state.duration && audioBuffer.duration) {
+                state.duration = audioBuffer.duration;
+                if (els.timeTotal) els.timeTotal.textContent = formatTime(state.duration);
+                if (els.waveBadge) els.waveBadge.textContent = formatTime(audioBuffer.duration);
+                if (els.playhead) els.playhead.hidden = false;
+              }
+              drawWaveform();
+              if (els.waveEmpty) els.waveEmpty.hidden = true;
+              resolve(true);
+            } else {
+              resolve(false);
+            }
+          } finally {
+            if (ctx && typeof ctx.close === 'function') ctx.close().catch(function () {});
+          }
+        };
+        try {
+          const maybe = ctx.decodeAudioData(buffer, done, function () { done(null); });
+          if (maybe && typeof maybe.then === 'function') {
+            maybe.then(done, function () { done(null); });
+          }
+        } catch (error) {
+          done(null);
+        }
+      });
+    }).catch(function () {
+      return false;
+    });
+  }
+
+  function computePeaks(audioBuffer, bucketCount) {
+    const channel = audioBuffer.getChannelData(0);
+    const block = Math.max(1, Math.floor(channel.length / bucketCount));
+    const peaks = new Float32Array(bucketCount);
+    let maxPeak = 0;
+    for (let i = 0; i < bucketCount; i += 1) {
+      let max = 0;
+      const start = i * block;
+      const end = Math.min(channel.length, start + block);
+      for (let j = start; j < end; j += 2) {
+        const value = Math.abs(channel[j]);
+        if (value > max) max = value;
+      }
+      peaks[i] = max;
+      if (max > maxPeak) maxPeak = max;
+    }
+    if (maxPeak > 0) {
+      for (let i = 0; i < peaks.length; i += 1) peaks[i] = peaks[i] / maxPeak;
+    }
+    return { peaks: peaks, duration: audioBuffer.duration };
+  }
+
+  function drawWaveform() {
+    const canvas = els.waveform;
+    const wrap = els.waveWrap;
+    if (!canvas || !wrap) return;
+    const width = Math.max(280, Math.round(wrap.clientWidth - 2));
+    const height = 158;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    canvas.style.height = height + 'px';
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= 4; i += 1) {
+      const y = Math.round((height / 4) * i) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(width, y);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(76, 194, 255, 0.18)';
+    ctx.beginPath();
+    ctx.moveTo(0, height / 2 + 0.5);
+    ctx.lineTo(width, height / 2 + 0.5);
+    ctx.stroke();
+    if (!state.peaks) {
+      if (els.waveEmpty) els.waveEmpty.hidden = false;
+      return;
+    }
+    if (els.waveEmpty) els.waveEmpty.hidden = true;
+    const peaks = state.peaks.peaks;
+    const mid = height / 2;
+    const step = width / peaks.length;
+    const barWidth = Math.max(1, step * 0.72);
+    ctx.fillStyle = 'rgba(76, 194, 255, 0.82)';
+    for (let i = 0; i < peaks.length; i += 1) {
+      const amplitude = Math.max(0.6, peaks[i] * (height / 2 - 4));
+      ctx.fillRect(i * step, mid - amplitude, barWidth, amplitude * 2);
+    }
+  }
+
+  /* --------------------------------------------------------------- 分析请求 */
+
+  // 空格快捷键只在焦点不在交互元素时生效（t14 F1）。
+  const SPACE_GUARD_SELECTOR = 'button, a, [role="button"], input, select, textarea, ' +
+    '[contenteditable="true"], #drop-zone';
+
+  function isInteractiveTarget(target) {
+    if (!target || typeof target.closest !== 'function') return false;
+    return Boolean(target.closest(SPACE_GUARD_SELECTOR));
+  }
+
+  function validateFile(file) {
+    const name = String((file && file.name) || '');
+    const dot = name.lastIndexOf('.');
+    const ext = dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
+    if (ALLOWED_EXTENSIONS.indexOf(ext) < 0) {
+      return {
+        ok: false,
+        message: '不支持的文件类型：仅支持 wav / mp3 / flac / m4a / ogg / webm 音频文件（收到「' + (name || '未命名') + '」）。',
+      };
+    }
+    if (!file.size) {
+      return { ok: false, message: '文件为空：请选择有效的音频文件。' };
+    }
+    if (file.size > MAX_FILE_BYTES) {
+      return {
+        ok: false,
+        message: '文件过大：上限 64 MB（当前 ' + formatBytes(file.size) + '），请先裁剪或压缩音频。',
+      };
+    }
+    return { ok: true };
+  }
+
+  function readParams() {
+    const instrument = els.instrument ? els.instrument.value : 'electric';
+    const tuning = els.tuning.value;
+    const capo = Number.parseInt(els.capo.value, 10);
+    const quantize = Number.parseInt(els.quantize.value, 10);
+    if (INSTRUMENT_LABELS[instrument] === undefined) {
+      return { ok: false, message: '乐器参数非法，请重新选择。' };
+    }
+    if (TUNING_LABELS[tuning] === undefined) {
+      return { ok: false, message: '调弦参数非法，请重新选择。' };
+    }
+    if (!Number.isFinite(capo) || capo < 0 || capo > CAPO_MAX) {
+      return { ok: false, message: '变调夹范围：0–12 品，请重新选择。' };
+    }
+    if (QUANTIZE_CHOICES.indexOf(quantize) < 0) {
+      return { ok: false, message: '量化参数非法，请重新选择。' };
+    }
+    let bpm = null;
+    const rawBpm = String(els.bpm.value || '').trim();
+    if (rawBpm !== '') {
+      bpm = Number(rawBpm);
+      if (!Number.isFinite(bpm) || bpm < BPM_MIN || bpm > BPM_MAX) {
+        return {
+          ok: false,
+          message: 'BPM 超出范围：请输入 ' + BPM_MIN + '–' + BPM_MAX + ' 之间的数字（留空则自动检测）。',
+        };
+      }
+      bpm = Math.round(bpm * 10) / 10;
+    }
+    return {
+      ok: true,
+      params: { instrument: instrument, tuning: tuning, capo: capo, quantize: quantize, bpm: bpm },
+    };
+  }
+
+  function errorMessageFor(status, payload) {
+    const serverMessage = payload && payload.error && typeof payload.error.message === 'string'
+      ? payload.error.message
+      : '';
+    if (status === 400) return serverMessage || '请求参数有误：请检查调弦、变调夹、量化与 BPM 设置。';
+    if (status === 404) return serverMessage || '接口不存在（HTTP 404），请确认后端版本与页面一致。';
+    if (status === 413) return serverMessage || '文件过大：音频上限为 64 MB，请先裁剪或压缩。';
+    if (status === 415) return serverMessage || '请求格式不支持：请上传 wav / mp3 / flac / m4a / ogg / webm 音频文件。';
+    if (status >= 500) return '服务异常（HTTP ' + status + '）：' + (serverMessage || '请查看服务端日志后重试。');
+    return serverMessage || '请求失败（HTTP ' + status + '）。';
+  }
+
+  function requestTranscribe(options) {
+    const opts = options || {};
+    if (state.recordSession) {
+      setStatus('正在录音，请先停止录音后再分析…');
+      return Promise.resolve({ ok: false, message: 'recording' });
+    }
+    if (!state.file) {
+      setStatus('请先选择音频文件。');
+      return Promise.resolve({ ok: false, message: 'no-file' });
+    }
+    const parsed = readParams();
+    if (!parsed.ok) {
+      showError(parsed.message);
+      setStatus(parsed.message);
+      return Promise.resolve({ ok: false, message: parsed.message });
+    }
+    state.params = parsed.params;
+    state.requestSeq += 1;
+    const seq = state.requestSeq;
+    if (OFFLINE_MODE) {
+      return transcribeOffline(seq, opts);
+    }
+    if (state.controller) {
+      try { state.controller.abort(); } catch (error) { /* 忽略 */ }
+    }
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    state.controller = controller;
+    setBusy(true, '正在请求转写…');
+    hideError();
+    setStatus('正在分析：解码 → 起音 → 音高 → TAB…（30 秒音频通常在 2 秒内完成）');
+    const startedAt = (window.performance && performance.now) ? performance.now() : Date.now();
+    const query = new URLSearchParams();
+    query.set('filename', state.file.name || 'upload.wav');
+    query.set('instrument', parsed.params.instrument);
+    query.set('tuning', parsed.params.tuning);
+    query.set('capo', String(parsed.params.capo));
+    query.set('quantize', String(parsed.params.quantize));
+    if (parsed.params.bpm !== null) query.set('bpm', String(parsed.params.bpm));
+    return fetch(API_TRANSCRIBE + '?' + query.toString(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: state.file,
+      cache: 'no-store',
+      signal: controller ? controller.signal : undefined,
+    }).then(function (response) {
+      return response.text().then(function (text) {
+        let payload = null;
+        try { payload = text ? JSON.parse(text) : null; } catch (error) { payload = null; }
+        const wallMs = ((window.performance && performance.now) ? performance.now() : Date.now()) - startedAt;
+        if (seq !== state.requestSeq) return { ok: false, stale: true };
+        if (!response.ok) {
+          const message = errorMessageFor(response.status, payload);
+          showError(message);
+          setStatus('分析失败：' + message);
+          setBusy(false);
+          failSteps();
+          return { ok: false, status: response.status, message: message };
+        }
+        if (!payload || payload.ok !== true) {
+          const message = '服务返回了无法识别的响应（缺少 ok/meta/tab 字段）。';
+          showError(message);
+          setStatus('分析失败：' + message);
+          setBusy(false);
+          failSteps();
+          return { ok: false, message: message };
+        }
+        setBusy(false);
+        finishSteps();
+        renderResult(payload, wallMs);
+        return { ok: true, result: payload, wallMs: wallMs, reason: opts.reason || '' };
+      });
+    }).catch(function (error) {
+      if (seq !== state.requestSeq) return { ok: false, stale: true };
+      if (error && error.name === 'AbortError') return { ok: false, stale: true };
+      const detail = (error && error.message) || '网络错误';
+      const message = '无法连接后端服务（' + detail + '）。请确认已运行 guitar-tab\\start.cmd，并从 http://127.0.0.1:8765 打开页面。';
+      showError(message);
+      setStatus('分析失败：网络错误');
+      setBusy(false);
+      failSteps();
+      return { ok: false, message: message };
+    });
+  }
+
+  function loadOfflineEngine() {
+    if (!offlineScriptPromise) {
+      offlineScriptPromise = new Promise(function (resolve, reject) {
+        const script = document.createElement('script');
+        script.src = OFFLINE_SCRIPT;
+        script.async = true;
+        script.onload = function () {
+          if (window.GTSOffline && typeof window.GTSOffline.transcribe === 'function') {
+            resolve(window.GTSOffline);
+          } else {
+            reject(new Error('离线引擎脚本未正确初始化'));
+          }
+        };
+        script.onerror = function () {
+          reject(new Error('无法加载离线引擎 ' + OFFLINE_SCRIPT));
+        };
+        document.head.appendChild(script);
+      });
+      offlineScriptPromise.catch(function () { offlineScriptPromise = null; });
+    }
+    return offlineScriptPromise;
+  }
+
+  function transcribeOffline(seq, opts) {
+    const startedAt = (window.performance && performance.now) ? performance.now() : Date.now();
+    setBusy(true, '正在启动离线引擎…');
+    hideError();
+    setStatus('离线分析：首次加载 Python 运行时需要几秒钟…');
+    return loadOfflineEngine().then(function (engine) {
+      if (seq !== state.requestSeq) return { ok: false, stale: true };
+      return engine.transcribe(state.file, state.params, function (message) {
+        if (seq === state.requestSeq) setStatus(message);
+      }).then(function (payload) {
+        if (seq !== state.requestSeq) return { ok: false, stale: true };
+        const wallMs = ((window.performance && performance.now) ? performance.now() : Date.now()) - startedAt;
+        setBusy(false);
+        finishSteps();
+        setStatus('离线分析完成：' + payload.meta.note_count + ' 个音符 · ' +
+          (payload.meta.elapsed_ms || 0) + ' ms（本机计算）');
+        renderResult(payload, wallMs);
+        return { ok: true, result: payload, wallMs: wallMs, reason: opts.reason || '' };
+      });
+    }).catch(function (error) {
+      if (seq !== state.requestSeq) return { ok: false, stale: true };
+      const detail = (error && error.message) || '未知错误';
+      const message = '离线分析失败：' + detail;
+      showError(message);
+      setStatus(message);
+      setBusy(false);
+      failSteps();
+      return { ok: false, message: message };
+    });
+  }
+
+  function scheduleReanalyze(delay) {
+    if (!state.file) return;
+    clearTimeout(state.paramTimer);
+    state.paramTimer = window.setTimeout(function () {
+      state.paramTimer = 0;
+      if (state.file) requestTranscribe({ reason: 'params' });
+    }, typeof delay === 'number' ? delay : 340);
+  }
+
+  /* --------------------------------------------------------------- 结果渲染 */
+
+  function resetResults() {
+    state.result = null;
+    state.activeIndex = -1;
+    state.activeEls = [];
+    state.tabCells = new Map();
+    state.noteRows = [];
+    state.fretCells = new Map();
+    if (els.btnJumpResults) els.btnJumpResults.hidden = true;
+    if (els.emptyState) els.emptyState.hidden = false;
+    if (els.emptyResult) els.emptyResult.hidden = true;
+    if (els.noteList) els.noteList.textContent = '';
+    if (els.noteEmpty) els.noteEmpty.hidden = false;
+    if (els.noteCountBadge) els.noteCountBadge.textContent = '0 个';
+    if (els.tabAscii) els.tabAscii.textContent = '';
+    if (els.tabScroll) els.tabScroll.scrollLeft = 0;
+    if (els.warningList) { els.warningList.textContent = ''; els.warningList.hidden = true; }
+    if (els.engineNote) { els.engineNote.textContent = ''; els.engineNote.hidden = true; }
+    if (els.engineBadge) els.engineBadge.textContent = '—';
+    const stats = [els.statNotes, els.statMeasures, els.statDuration, els.statBpm, els.statTuning, els.statCapo];
+    stats.forEach(function (node) { if (node) node.textContent = '—'; });
+    if (els.metaLine) els.metaLine.textContent = '';
+    if (els.elapsed) els.elapsed.textContent = '—';
+    if (els.playState) els.playState.textContent = '未就绪';
+    if (els.playIcon) els.playIcon.textContent = '▶';
+    if (els.btnPlay) { els.btnPlay.disabled = true; els.btnPlay.setAttribute('aria-label', '播放'); }
+    if (els.seek) {
+      els.seek.disabled = true;
+      els.seek.value = '0';
+      els.seek.max = '1';
+      els.seek.style.backgroundSize = '0 100%';
+    }
+    if (els.timeNow) els.timeNow.textContent = '00:00.0';
+    if (els.timeTotal) els.timeTotal.textContent = '00:00.0';
+    if (els.playhead) els.playhead.style.left = '0%';
+    if (els.btnCopy) els.btnCopy.disabled = true;
+    if (els.btnExportTxt) els.btnExportTxt.disabled = true;
+    if (els.btnExportJson) els.btnExportJson.disabled = true;
+    if (els.waveBadge) els.waveBadge.textContent = '—';
+    if (els.chordTimeline) els.chordTimeline.textContent = '';
+    if (els.chordGrid) els.chordGrid.textContent = '';
+    if (els.chordBadge) els.chordBadge.textContent = '实验性';
+    if (els.chordKeyLine) els.chordKeyLine.textContent = '分析后显示调性与和弦进行（每 2 个八分音符聚合）。';
+    if (els.chordEmpty) els.chordEmpty.hidden = false;
+    if (els.effectsList) els.effectsList.textContent = '';
+    if (els.effectsBadge) els.effectsBadge.textContent = '启发式估计';
+    if (els.effectsSummary) els.effectsSummary.textContent = '分析后显示音色、失真、混响、延迟等参数的启发式估计；百分比仅供参考。';
+    if (els.effectsEmpty) els.effectsEmpty.hidden = false;
+    renderFretboard(null);
+  }
+
+  function renderResult(payload, wallMs) {
+    state.result = payload;
+    state.activeIndex = -1;
+    state.activeEls = [];
+    state.tabCells = new Map();
+    state.noteRows = [];
+    const meta = payload.meta || {};
+    const notes = Array.isArray(payload.notes) ? payload.notes : [];
+    const tab = payload.tab || {};
+    const positions = Array.isArray(tab.positions) ? tab.positions : [];
+    const measures = Array.isArray(tab.measures) ? tab.measures : [];
+    if (meta.duration && Number.isFinite(Number(meta.duration))) {
+      state.duration = Number(meta.duration);
+    }
+    if (els.emptyState) els.emptyState.hidden = true;
+    if (els.btnJumpResults) els.btnJumpResults.hidden = false;
+    if (els.statNotes) els.statNotes.textContent = String(meta.note_count != null ? meta.note_count : notes.length);
+    if (els.statMeasures) els.statMeasures.textContent = String(measures.length);
+    if (els.statDuration) els.statDuration.textContent = Number(meta.duration || 0).toFixed(2) + ' s';
+    if (els.statBpm) {
+      els.statBpm.textContent = Number(meta.tempo_bpm || 0).toFixed(1) + ' BPM' +
+        (meta.tempo_source === 'user' ? ' · 手动' : '');
+    }
+    if (els.statTuning) els.statTuning.textContent = meta.tuning_label || TUNING_LABELS[meta.tuning] || '—';
+    if (els.statCapo) els.statCapo.textContent = String(Number(meta.capo) || 0) + ' 品';
+    const engineName = (meta.engine && meta.engine.name) || 'numpy';
+    if (els.engineBadge) els.engineBadge.textContent = engineName;
+    if (els.engineNote) {
+      const reason = meta.engine && meta.engine.fallback_reason;
+      if (reason) {
+        els.engineNote.hidden = false;
+        els.engineNote.textContent = String(reason);
+      } else {
+        els.engineNote.hidden = true;
+        els.engineNote.textContent = '';
+      }
+    }
+    if (els.warningList) {
+      const warnings = Array.isArray(meta.warnings) ? meta.warnings : [];
+      els.warningList.textContent = '';
+      els.warningList.hidden = warnings.length === 0;
+      warnings.forEach(function (text) {
+        const item = document.createElement('p');
+        item.className = 'warning-item';
+        item.textContent = '⚠ ' + String(text);
+        els.warningList.appendChild(item);
+      });
+    }
+    if (els.elapsed) {
+      const serverMs = Number(meta.elapsed_ms) || 0;
+      const wall = Number(wallMs) || 0;
+      els.elapsed.textContent = '服务端 ' + (serverMs / 1000).toFixed(2) + ' s / 总 ' + (wall / 1000).toFixed(2) + ' s';
+    }
+    if (els.metaLine) {
+      const parts = [
+        '采样率 ' + (meta.sr != null ? meta.sr : '—') + ' Hz',
+        '样本 ' + (meta.samples != null ? Number(meta.samples).toLocaleString('en-US') : '—'),
+        '起音 ' + (meta.onset_count != null ? meta.onset_count : '—'),
+        '调弦 ' + (meta.tuning || '—'),
+        '变调夹 ' + (Number(meta.capo) || 0) + ' 品',
+        '量化 ' + (QUANTIZE_LABELS[meta.quantize] || String(meta.quantize)),
+      ];
+      els.metaLine.textContent = parts.join(' · ');
+    }
+    if (els.noteCountBadge) els.noteCountBadge.textContent = String(notes.length) + ' 个';
+    renderNotes(notes, positions);
+    renderTab(tab);
+    renderFretboard(tab);
+    renderChords(payload.analysis && payload.analysis.chords);
+    renderEffects(payload.analysis && payload.analysis.effects);
+    if (els.btnCopy) els.btnCopy.disabled = !(tab.ascii && tab.ascii.length);
+    if (els.btnExportTxt) els.btnExportTxt.disabled = false;
+    if (els.btnExportJson) els.btnExportJson.disabled = false;
+    if (els.btnPlay) els.btnPlay.disabled = false;
+    if (els.seek) {
+      els.seek.disabled = false;
+      els.seek.min = '0';
+      els.seek.max = String(Math.max(0.01, state.duration || 1));
+      els.seek.value = '0';
+      els.seek.step = '0.01';
+    }
+    if (els.timeTotal) els.timeTotal.textContent = formatTime(state.duration);
+    if (els.playState) els.playState.textContent = '就绪';
+    if (els.btnTranscribe) els.btnTranscribe.textContent = '重新分析';
+    const empty = notes.length === 0;
+    if (els.emptyResult) els.emptyResult.hidden = !empty;
+    if (els.noteEmpty) els.noteEmpty.hidden = !empty;
+    if (empty) {
+      setStatus('分析完成：未检测到可用音符，请调整参数或更换更清晰的单声部录音。');
+    } else {
+      setStatus('分析完成：' + notes.length + ' 个音符，' + measures.length + ' 个小节。');
+    }
+    drawWaveform();
+    updateSyncOnce();
+  }
+
+  function renderNotes(notes, positions) {
+    const tbody = els.noteList;
+    if (!tbody) return;
+    tbody.textContent = '';
+    state.noteRows = [];
+    const positionMap = new Map();
+    positions.forEach(function (position) {
+      if (!position || typeof position.start !== 'number') return;
+      positionMap.set(Number(position.start).toFixed(6) + ':' + position.midi, position);
+    });
+    notes.forEach(function (note, index) {
+      const row = document.createElement('tr');
+      row.dataset.noteIndex = String(index);
+      const position = positionMap.get(Number(note.start).toFixed(6) + ':' + note.midi) ||
+        nearestPosition(positions, note);
+      const cells = [
+        String(index + 1),
+        midiToName(note.midi),
+        Number(note.start).toFixed(2) + ' s',
+        Number(note.duration).toFixed(2) + ' s',
+        position ? (position.string + ' 弦 ' + position.fret + ' 品') : '—',
+        String(note.velocity),
+      ];
+      cells.forEach(function (text) {
+        const td = document.createElement('td');
+        td.textContent = text;
+        row.appendChild(td);
+      });
+      tbody.appendChild(row);
+      state.noteRows.push({ el: row, note: note, position: position });
+    });
+  }
+
+  function nearestPosition(positions, note) {
+    let best = null;
+    let bestDistance = Infinity;
+    positions.forEach(function (position) {
+      const distance = Math.abs(Number(position.start) - Number(note.start));
+      if (position.midi === note.midi && distance < bestDistance) {
+        best = position;
+        bestDistance = distance;
+      }
+    });
+    return bestDistance <= 0.02 ? best : null;
+  }
+
+  function renderTab(tab) {
+    const host = els.tabAscii;
+    if (!host) return;
+    host.textContent = '';
+    state.tabCells = new Map();
+    const lines = tab && Array.isArray(tab.ascii) ? tab.ascii : [];
+    const rawQuantize = tab ? Number(tab.quantize) : 16;
+    const gridQ = QUANTIZE_CHOICES.indexOf(rawQuantize) >= 0 && rawQuantize !== 0 ? rawQuantize : 16;
+    const bpm = (tab && Number(tab.bpm)) || 120;
+    const slotSeconds = (60 / bpm) * 4 / gridQ;
+    const slotsPerMeasure = Math.max(1, Math.round(gridQ * 4 / 4));
+    const measureCount = tab && Array.isArray(tab.measures) ? tab.measures.length : 0;
+    lines.forEach(function (line, lineIndex) {
+      const lineEl = document.createElement('span');
+      lineEl.className = 'tab-line';
+      const barPos = line.indexOf('|');
+      if (barPos < 0) {
+        lineEl.textContent = line;
+        host.appendChild(lineEl);
+        return;
+      }
+      const keyEl = document.createElement('span');
+      keyEl.className = 'tab-key';
+      keyEl.textContent = line.slice(0, barPos + 1);
+      lineEl.appendChild(keyEl);
+      const rest = line.slice(barPos + 1);
+      const measureParts = rest.split('|');
+      const parsedMeasures = Math.max(0, measureParts.length - 1);
+      for (let m = 0; m < parsedMeasures; m += 1) {
+        const segment = measureParts[m];
+        for (let c = 0; c < slotsPerMeasure; c += 1) {
+          const text = segment.slice(c * 3, c * 3 + 3);
+          const cellEl = document.createElement('span');
+          const hasNote = /\d/.test(text);
+          cellEl.className = 'tab-cell' + (hasNote ? ' has-note' : '');
+          cellEl.textContent = text;
+          if (hasNote) {
+            cellEl.dataset.string = String(lineIndex + 1);
+            cellEl.dataset.measure = String(m);
+            cellEl.dataset.slot = String(c);
+            state.tabCells.set((lineIndex + 1) + ':' + m + ':' + c, cellEl);
+          }
+          lineEl.appendChild(cellEl);
+        }
+        const barEl = document.createElement('span');
+        barEl.className = 'tab-bar';
+        barEl.textContent = '|';
+        lineEl.appendChild(barEl);
+      }
+      const tail = measureParts[measureParts.length - 1];
+      if (tail) lineEl.appendChild(document.createTextNode(tail));
+      host.appendChild(lineEl);
+    });
+    state.tabGrid = { slotSeconds: slotSeconds, slotsPerMeasure: slotsPerMeasure, measureCount: measureCount };
+  }
+
+  function renderFretboard(tab) {
+    const host = els.fretboard;
+    if (!host) return;
+    host.textContent = '';
+    state.fretCells = new Map();
+    const tuningKey = (tab && tab.tuning) || 'standard';
+    const names = TUNING_NAMES[tuningKey] || TUNING_NAMES.standard;
+    const header = document.createElement('div');
+    header.className = 'fb-row fb-head';
+    const corner = document.createElement('span');
+    corner.className = 'fb-label';
+    corner.textContent = '弦\\品';
+    header.appendChild(corner);
+    for (let fret = 0; fret <= 24; fret += 1) {
+      const num = document.createElement('span');
+      num.className = 'fb-num';
+      num.textContent = String(fret);
+      header.appendChild(num);
+    }
+    host.appendChild(header);
+    const used = new Map();
+    if (tab && Array.isArray(tab.positions)) {
+      tab.positions.forEach(function (position) {
+        if (!position) return;
+        const stringNumber = Number(position.string);
+        const fret = Number(position.fret);
+        if (stringNumber < 1 || stringNumber > 6 || fret < 0 || fret > 24) return;
+        used.set(stringNumber + ':' + fret, fret);
+      });
+    }
+    for (let stringNumber = 1; stringNumber <= 6; stringNumber += 1) {
+      const row = document.createElement('div');
+      row.className = 'fb-row';
+      const label = document.createElement('span');
+      label.className = 'fb-label';
+      label.textContent = names[stringNumber - 1] || '—';
+      row.appendChild(label);
+      for (let fret = 0; fret <= 24; fret += 1) {
+        const cell = document.createElement('span');
+        const markers = [3, 5, 7, 9, 12, 15, 17, 19, 21, 24];
+        cell.className = 'fb-cell' + (fret === 0 ? ' fb-open' : '') +
+          (markers.indexOf(fret) >= 0 ? ' fb-marker' : '');
+        cell.dataset.string = String(stringNumber);
+        cell.dataset.fret = String(fret);
+        const key = stringNumber + ':' + fret;
+        if (used.has(key)) {
+          cell.classList.add('is-used');
+          cell.textContent = String(fret);
+        }
+        row.appendChild(cell);
+        state.fretCells.set(key, cell);
+      }
+      host.appendChild(row);
+    }
+    if (els.fretboardBadge) els.fretboardBadge.textContent = tab ? '0–24 品' : '标准调弦 · 0–24 品';
+    if (els.fretboard) els.fretboard.setAttribute('aria-label', '吉他指板位置图（6 弦 × 0–24 品，' + (TUNING_LABELS[tuningKey] || '标准调弦') + '）');
+  }
+
+  /* --------------------------------------------------------------- 播放同步 */
+
+  function findActivePosition(t) {
+    if (!state.result || !state.result.tab || !Array.isArray(state.result.tab.positions)) return -1;
+    const positions = state.result.tab.positions;
+    if (!positions.length) return -1;
+    let low = 0;
+    let high = positions.length - 1;
+    let best = -1;
+    while (low <= high) {
+      const mid = (low + high) >> 1;
+      if (Number(positions[mid].start) <= t + 1e-9) {
+        best = mid;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    if (best < 0) return -1;
+    const position = positions[best];
+    if (t > Number(position.start) + Number(position.duration) + 1e-9) return -1;
+    return best;
+  }
+
+  function tabCellForPosition(position) {
+    if (!state.tabGrid || !state.result || !state.result.tab) return null;
+    const grid = state.tabGrid;
+    const measureCount = grid.measureCount || (state.result.tab.measures || []).length || 1;
+    let column = Math.floor(Number(position.start) / grid.slotSeconds + 0.5);
+    if (!Number.isFinite(column) || column < 0) column = 0;
+    const measure = Math.min(Math.floor(column / grid.slotsPerMeasure), measureCount - 1);
+    const slot = Math.min(column % grid.slotsPerMeasure, grid.slotsPerMeasure - 1);
+    return state.tabCells.get(position.string + ':' + measure + ':' + slot) || null;
+  }
+
+  function clearActiveClasses() {
+    state.activeEls.forEach(function (element) {
+      if (element) element.classList.remove('is-active');
+    });
+    state.activeEls = [];
+  }
+
+  function setActiveIndex(index) {
+    if (index === state.activeIndex) return;
+    state.activeIndex = index;
+    clearActiveClasses();
+    if (index < 0 || !state.result) return;
+    const positions = state.result.tab && state.result.tab.positions;
+    const position = positions && positions[index];
+    if (!position) return;
+    const rowEntry = state.noteRows.find(function (entry) {
+      return Number(entry.note.start) === Number(position.start) && entry.note.midi === position.midi;
+    }) || state.noteRows.find(function (entry) {
+      return Math.abs(Number(entry.note.start) - Number(position.start)) < 0.001;
+    });
+    if (rowEntry) {
+      rowEntry.el.classList.add('is-active');
+      state.activeEls.push(rowEntry.el);
+    }
+    const fretKey = position.string + ':' + position.fret;
+    const fretCell = state.fretCells.get(fretKey);
+    if (fretCell) {
+      fretCell.classList.add('is-active');
+      state.activeEls.push(fretCell);
+    }
+    const tabCell = tabCellForPosition(position);
+    if (tabCell) {
+      tabCell.classList.add('is-active');
+      state.activeEls.push(tabCell);
+      scrollTabCellIntoView(tabCell);
+    }
+  }
+
+  function scrollTabCellIntoView(cell) {
+    const scroll = els.tabScroll;
+    if (!scroll || !cell) return;
+    const cellRect = cell.getBoundingClientRect();
+    const scrollRect = scroll.getBoundingClientRect();
+    if (cellRect.left < scrollRect.left + 10) {
+      scroll.scrollLeft -= (scrollRect.left + 10 - cellRect.left);
+    } else if (cellRect.right > scrollRect.right - 10) {
+      scroll.scrollLeft += (cellRect.right - scrollRect.right + 10);
+    }
+  }
+
+  /* --------------------------------------------- 和弦 / 效果器 / 卡片折叠 */
+
+  function renderChords(chords) {
+    const data = chords && typeof chords === 'object' ? chords : null;
+    if (els.chordTimeline) els.chordTimeline.textContent = '';
+    if (els.chordGrid) els.chordGrid.textContent = '';
+    if (!data || data.available !== true || !Array.isArray(data.segments) || data.segments.length === 0) {
+      if (els.chordBadge) els.chordBadge.textContent = '未检测';
+      if (els.chordKeyLine) els.chordKeyLine.textContent = '未检测到和弦：当前音频更像单声部旋律，和弦解读不适用。';
+      if (els.chordEmpty) {
+        els.chordEmpty.hidden = false;
+        els.chordEmpty.textContent = '未检测到可解释的和弦（单声部旋律常见）。';
+      }
+      return;
+    }
+    if (els.chordEmpty) els.chordEmpty.hidden = true;
+    const key = data.key || {};
+    const keyName = key.name || '—';
+    if (els.chordBadge) els.chordBadge.textContent = data.segments.length + ' 段';
+    if (els.chordKeyLine) {
+      const confidence = Number(key.confidence);
+      els.chordKeyLine.textContent = '调性：' + keyName + ' · 置信 ' +
+        (Number.isFinite(confidence) ? Math.round(confidence * 100) + '%' : '—') +
+        ' · 进行：' + (Array.isArray(data.progression) ? data.progression.join(' → ') : '—');
+    }
+    data.segments.forEach(function (segment) {
+      const chip = document.createElement('span');
+      chip.className = 'chord-chip';
+      chip.setAttribute('role', 'listitem');
+      const name = document.createElement('strong');
+      name.textContent = segment.name || 'N.C.';
+      const when = document.createElement('span');
+      const start = Number(segment.start);
+      const end = Number(segment.end);
+      when.textContent = (Number.isFinite(start) ? start.toFixed(1) : '—') + '–' +
+        (Number.isFinite(end) ? end.toFixed(1) : '—') + ' s';
+      chip.appendChild(name);
+      chip.appendChild(when);
+      if (els.chordTimeline) els.chordTimeline.appendChild(chip);
+    });
+    (Array.isArray(data.palette) ? data.palette : []).forEach(function (entry) {
+      if (!entry || !Array.isArray(entry.frets)) return;
+      const card = document.createElement('div');
+      card.className = 'chord-card';
+      card.appendChild(buildChordDiagram(entry));
+      const caption = document.createElement('p');
+      caption.className = 'chord-caption';
+      caption.textContent = entry.name || '—';
+      card.appendChild(caption);
+      if (els.chordGrid) els.chordGrid.appendChild(card);
+    });
+    if (els.chordGrid && els.chordGrid.children.length === 0 && els.chordEmpty) {
+      els.chordEmpty.hidden = false;
+      els.chordEmpty.textContent = '未找到可展示的常用和弦按法。';
+    }
+  }
+
+  function buildChordDiagram(chord) {
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('viewBox', '0 0 120 150');
+    svg.setAttribute('class', 'chord-svg');
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', (chord.name || '和弦') + ' 指法图');
+    const stringsX = [16, 34, 52, 70, 88, 106];
+    const top = 34;
+    const gap = 18;
+    const base = Math.max(1, Math.min(20, Number(chord.base_fret) || 1));
+    stringsX.forEach(function (x) {
+      const line = document.createElementNS(svgNS, 'line');
+      line.setAttribute('x1', String(x));
+      line.setAttribute('y1', String(top));
+      line.setAttribute('x2', String(x));
+      line.setAttribute('y2', String(top + gap * 5));
+      line.setAttribute('class', 'chord-string-line');
+      svg.appendChild(line);
+    });
+    for (let fret = 0; fret <= 5; fret += 1) {
+      const line = document.createElementNS(svgNS, 'line');
+      line.setAttribute('x1', '16');
+      line.setAttribute('y1', String(top + gap * fret));
+      line.setAttribute('x2', '106');
+      line.setAttribute('y2', String(top + gap * fret));
+      line.setAttribute('class', fret === 0 && base === 1 ? 'chord-nut' : 'chord-fret-line');
+      svg.appendChild(line);
+    }
+    if (base > 1) {
+      const label = document.createElementNS(svgNS, 'text');
+      label.setAttribute('x', '2');
+      label.setAttribute('y', String(top + 14));
+      label.setAttribute('class', 'chord-base-label');
+      label.textContent = base + ' 品';
+      svg.appendChild(label);
+    }
+    (Array.isArray(chord.frets) ? chord.frets : []).forEach(function (fret, index) {
+      const x = stringsX[index];
+      if (x == null) return;
+      if (fret === -1) {
+        const mark = document.createElementNS(svgNS, 'text');
+        mark.setAttribute('x', String(x));
+        mark.setAttribute('y', String(top - 8));
+        mark.setAttribute('text-anchor', 'middle');
+        mark.setAttribute('class', 'chord-mute');
+        mark.textContent = '×';
+        svg.appendChild(mark);
+        return;
+      }
+      if (fret === 0) {
+        const mark = document.createElementNS(svgNS, 'circle');
+        mark.setAttribute('cx', String(x));
+        mark.setAttribute('cy', String(top - 12));
+        mark.setAttribute('r', '4.5');
+        mark.setAttribute('class', 'chord-open');
+        svg.appendChild(mark);
+        return;
+      }
+      const relative = fret - base + 1;
+      if (relative < 1 || relative > 5) return;
+      const dot = document.createElementNS(svgNS, 'circle');
+      dot.setAttribute('cx', String(x));
+      dot.setAttribute('cy', String(top + gap * (relative - 0.5)));
+      dot.setAttribute('r', '6');
+      dot.setAttribute('class', 'chord-dot');
+      svg.appendChild(dot);
+    });
+    return svg;
+  }
+
+  function renderEffects(effects) {
+    const data = effects && typeof effects === 'object' ? effects : null;
+    if (els.effectsList) els.effectsList.textContent = '';
+    if (!data || data.available !== true) {
+      if (els.effectsBadge) els.effectsBadge.textContent = '不可用';
+      if (els.effectsSummary) els.effectsSummary.textContent = '音频过短或过轻，无法估计效果器参数。';
+      if (els.effectsEmpty) els.effectsEmpty.hidden = false;
+      return;
+    }
+    if (els.effectsEmpty) els.effectsEmpty.hidden = true;
+    const confidence = Number(data.confidence);
+    if (els.effectsBadge) {
+      els.effectsBadge.textContent = Number.isFinite(confidence) ? Math.round(confidence * 100) + '% 置信' : '启发式估计';
+    }
+    if (els.effectsSummary) els.effectsSummary.textContent = data.summary || '启发式估计，仅供参考。';
+    (Array.isArray(data.parameters) ? data.parameters : []).forEach(function (param) {
+      if (!param) return;
+      const row = document.createElement('div');
+      row.className = 'effect-row';
+      row.dataset.key = param.key || '';
+      const head = document.createElement('div');
+      head.className = 'effect-head';
+      const name = document.createElement('span');
+      name.className = 'effect-name';
+      name.textContent = EFFECT_PARAM_LABELS[param.key] || param.key || '—';
+      const value = document.createElement('span');
+      value.className = 'effect-value';
+      value.textContent = param.value_text || '—';
+      head.appendChild(name);
+      head.appendChild(value);
+      row.appendChild(head);
+      const meter = document.createElement('div');
+      meter.className = 'effect-meter';
+      const bar = document.createElement('span');
+      bar.className = 'effect-bar';
+      const percent = param.percent;
+      if (percent == null || !Number.isFinite(Number(percent))) {
+        bar.style.width = '0%';
+        meter.classList.add('is-unknown');
+      } else {
+        bar.style.width = clamp(Number(percent), 0, 100).toFixed(0) + '%';
+      }
+      meter.appendChild(bar);
+      row.appendChild(meter);
+      if (param.level) {
+        const level = document.createElement('span');
+        level.className = 'effect-level';
+        level.textContent = param.level;
+        row.appendChild(level);
+      }
+      if (els.effectsList) els.effectsList.appendChild(row);
+    });
+  }
+
+  function collapsedMap() {
+    try {
+      const parsed = JSON.parse(window.localStorage.getItem(COLLAPSE_STORAGE_KEY) || '{}');
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (error) {
+      return {};
+    }
+  }
+
+  function saveCollapsedMap(map) {
+    try {
+      window.localStorage.setItem(COLLAPSE_STORAGE_KEY, JSON.stringify(map));
+    } catch (error) {
+      // 隐私模式下 localStorage 可能不可用，折叠仍在本页内生效。
+    }
+  }
+
+  function setCardCollapsed(card, collapsed) {
+    if (!card) return;
+    card.classList.toggle('is-collapsed', collapsed);
+    const button = card.querySelector('.card-toggle');
+    if (button) {
+      button.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+      button.textContent = collapsed ? '展开' : '折叠';
+    }
+    if (!collapsed && card.id === 'card-waveform') drawWaveform();
+  }
+
+  function syncGlobalCollapseButton() {
+    const cards = Array.prototype.slice.call(document.querySelectorAll('section.card[data-collapsible="true"]'));
+    if (!cards.length) return;
+    const collapsedCount = cards.filter(function (card) {
+      return card.classList.contains('is-collapsed');
+    }).length;
+    const allCollapsed = collapsedCount === cards.length;
+    if (els.btnCollapseCards) {
+      els.btnCollapseCards.textContent = allCollapsed ? '全部展开' : '全部折叠';
+      els.btnCollapseCards.setAttribute('aria-pressed', allCollapsed ? 'true' : 'false');
+    }
+  }
+
+  function toggleAllCards() {
+    const cards = Array.prototype.slice.call(document.querySelectorAll('section.card[data-collapsible="true"]'));
+    if (!cards.length) return;
+    const collapse = !cards.every(function (card) { return card.classList.contains('is-collapsed'); });
+    const map = collapsedMap();
+    cards.forEach(function (card) {
+      setCardCollapsed(card, collapse);
+      map[card.id] = collapse;
+    });
+    saveCollapsedMap(map);
+    syncGlobalCollapseButton();
+  }
+
+  function initCollapsibleCards() {
+    const map = collapsedMap();
+    const cards = Array.prototype.slice.call(document.querySelectorAll('section.card[data-collapsible="true"]'));
+    cards.forEach(function (card) {
+      const head = card.querySelector('.card-head');
+      if (!head) return;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'card-toggle';
+      const title = card.querySelector('h2');
+      button.setAttribute('aria-label', '折叠或展开「' + (title ? title.textContent.trim() : card.id) + '」');
+      button.setAttribute('aria-expanded', 'true');
+      button.textContent = '折叠';
+      head.appendChild(button);
+      button.addEventListener('click', function () {
+        const collapsed = !card.classList.contains('is-collapsed');
+        setCardCollapsed(card, collapsed);
+        const latest = collapsedMap();
+        latest[card.id] = collapsed;
+        saveCollapsedMap(latest);
+        syncGlobalCollapseButton();
+      });
+      setCardCollapsed(card, map[card.id] === true);
+    });
+    if (els.btnCollapseCards) {
+      els.btnCollapseCards.addEventListener('click', toggleAllCards);
+    }
+    syncGlobalCollapseButton();
+  }
+
+  function updateSyncOnce() {
+    const audio = els.audio;
+    if (!audio) return -1;
+    const duration = state.duration || (Number.isFinite(audio.duration) ? audio.duration : 0);
+    const current = Number(audio.currentTime) || 0;
+    if (duration > 0) {
+      const ratio = clamp(current / duration, 0, 1);
+      if (els.seek) {
+        els.seek.max = String(duration);
+        els.seek.value = String(current);
+        els.seek.style.backgroundSize = (ratio * 100).toFixed(2) + '% 100%';
+      }
+      if (els.playhead) {
+        els.playhead.hidden = false;
+        els.playhead.style.left = (ratio * 100).toFixed(3) + '%';
+      }
+      if (els.timeNow) els.timeNow.textContent = formatTime(current);
+      if (els.timeTotal) els.timeTotal.textContent = formatTime(duration);
+    }
+    const index = findActivePosition(current);
+    setActiveIndex(index);
+    return index;
+  }
+
+  function stopFrame() {
+    if (state.rafId) {
+      window.cancelAnimationFrame(state.rafId);
+      state.rafId = 0;
+    }
+  }
+
+  function startFrame() {
+    stopFrame();
+    const tick = function () {
+      updateSyncOnce();
+      if (!els.audio.paused) state.rafId = window.requestAnimationFrame(tick);
+    };
+    state.rafId = window.requestAnimationFrame(tick);
+  }
+
+  function updatePlayButton() {
+    const playing = !els.audio.paused;
+    if (els.playIcon) els.playIcon.textContent = playing ? '❚❚' : '▶';
+    if (els.btnPlay) els.btnPlay.setAttribute('aria-label', playing ? '暂停' : '播放');
+  }
+
+  function togglePlay() {
+    if (!state.result || !state.fileUrl) {
+      showError('请先选择音频并完成分析，然后再播放。');
+      return;
+    }
+    if (els.audio.paused) {
+      const maybe = els.audio.play();
+      if (maybe && typeof maybe.catch === 'function') {
+        maybe.catch(function (error) {
+          showError('无法播放音频：' + ((error && error.message) || '浏览器拒绝播放') + '（请点击播放按钮重试）。');
+        });
+      }
+    } else {
+      els.audio.pause();
+    }
+  }
+
+  function seekTo(seconds) {
+    const duration = state.duration || els.audio.duration || 0;
+    const target = clamp(Number(seconds) || 0, 0, duration || 0);
+    try {
+      if (els.audio.readyState >= 1) els.audio.currentTime = target;
+    } catch (error) {
+      /* 元数据尚未加载时忽略 */
+    }
+    updateSyncOnce();
+    return target;
+  }
+
+  /* ---------------------------------------------------------------- 导出/复制 */
+
+  function buildExportText(result) {
+    if (!result) return '';
+    const meta = result.meta || {};
+    const tab = result.tab || {};
+    const tempoSource = meta.tempo_source === 'user' ? '手动' : '自动';
+    const lines = [
+      '# GuitarTab Studio 导出',
+      '文件名: ' + (meta.filename || 'unknown'),
+      '时长: ' + Number(meta.duration || 0).toFixed(2) + ' s',
+      '采样率: ' + (meta.sr != null ? meta.sr : 22050) + ' Hz',
+      '速度: ' + Number(meta.tempo_bpm || 0).toFixed(1) + ' BPM（' + tempoSource + '）',
+      '调弦: ' + (meta.tuning_label || TUNING_LABELS[meta.tuning] || meta.tuning || '—'),
+      '变调夹: ' + String(Number(meta.capo) || 0) + ' 品',
+      '量化: ' + (QUANTIZE_LABELS[meta.quantize] || String(meta.quantize)),
+      '音符数: ' + String(meta.note_count != null ? meta.note_count : (result.notes || []).length),
+      '导出时间: ' + formatIsoLocal(new Date()),
+      '',
+    ];
+    (tab.ascii || []).forEach(function (line) { lines.push(String(line)); });
+    return lines.join('\r\n') + '\r\n';
+  }
+
+  function exportBaseName() {
+    const meta = (state.result && state.result.meta) || {};
+    // TXT 与 JSON 统一使用「去扩展名 stem」：与 SPEC §6.7 的 TXT 命名一致，
+    // 多扩展名只去掉最后一个；t10 将在文档中注明该 JSON 语义（t14 F9）。
+    return baseName(meta.filename || (state.file && state.file.name) || 'tab');
+  }
+
+  function downloadFile(filename, text, mime) {
+    if (OFFLINE_MODE && window.GTSAndroid && typeof window.GTSAndroid.saveText === 'function') {
+      try {
+        window.GTSAndroid.saveText(filename, text);
+      } catch (error) {
+        showError('保存到手机失败：' + ((error && error.message) || '未知错误'));
+        return null;
+      }
+      state.downloads.push({ filename: filename, text: text, mime: mime });
+      return { filename: filename, text: text, offlineSaved: true };
+    }
+    const blob = new Blob([text], { type: mime + ';charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = filename;
+    anchor.rel = 'noopener';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
+    state.downloads.push({ filename: filename, text: text, mime: mime });
+    return { filename: filename, text: text };
+  }
+
+  function exportTxt() {
+    if (!state.result) { showError('还没有可导出的结果，请先分析音频。'); return null; }
+    const stamp = formatDateStamp(new Date());
+    const filename = exportBaseName() + '_' + stamp + '.txt';
+    const text = buildExportText(state.result);
+    const saved = downloadFile(filename, text, 'text/plain');
+    if (saved && !saved.offlineSaved) showToast('已导出 ' + filename);
+    return saved;
+  }
+
+  function exportJson() {
+    if (!state.result) { showError('还没有可导出的结果，请先分析音频。'); return null; }
+    const stamp = formatDateStamp(new Date());
+    const filename = exportBaseName() + '_' + stamp + '.json';
+    const text = JSON.stringify(state.result, null, 2);
+    const saved = downloadFile(filename, text, 'application/json');
+    if (saved && !saved.offlineSaved) showToast('已导出 ' + filename);
+    return saved;
+  }
+
+  function copyTabText() {
+    if (!state.result || !state.result.tab || !state.result.tab.ascii) {
+      showError('还没有可复制的 TAB，请先分析音频。');
+      return Promise.resolve(false);
+    }
+    const text = state.result.tab.ascii.join('\r\n');
+    const fallback = function () {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch (error) { ok = false; }
+      area.remove();
+      if (ok) showToast('已复制六线 TAB 到剪贴板。');
+      else showError('复制失败：浏览器不允许访问剪贴板，请手动选择 TAB 文本。');
+      return ok;
+    };
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text).then(function () {
+        showToast('已复制六线 TAB 到剪贴板。');
+        return true;
+      }).catch(fallback);
+    }
+    return Promise.resolve(fallback());
+  }
+
+  /* ------------------------------------------------------------------ 文件流 */
+
+  function handleFile(file) {
+    if (!file) return Promise.resolve({ ok: false, message: 'empty' });
+    if (state.busy) {
+      setStatus('正在分析中，请稍候再选择新文件…');
+      return Promise.resolve({ ok: false, message: 'busy' });
+    }
+    const validation = validateFile(file);
+    if (!validation.ok) {
+      // 失败上传不得让上一次成功结果继续"冒充"当前状态（t14 F2）：清空六张
+      // 统计卡、波形、TAB/指板与播放/导出按钮，并回到空态引导。
+      state.file = null;
+      state.peaks = null;
+      state.duration = 0;
+      resetResults();
+      drawWaveform();
+      if (els.fileRow) els.fileRow.hidden = true;
+      if (els.btnTranscribe) els.btnTranscribe.disabled = true;
+      showError(validation.message);
+      setStatus(validation.message);
+      return Promise.resolve({ ok: false, message: validation.message });
+    }
+    hideError();
+    state.file = file;
+    state.peaks = null;
+    state.duration = 0;
+    resetResults();
+    drawWaveform();
+    if (els.fileRow) els.fileRow.hidden = false;
+    if (els.fileName) {
+      els.fileName.textContent = file.name;
+      els.fileName.title = file.name;
+    }
+    if (els.fileDetail) els.fileDetail.textContent = formatBytes(file.size) + ' · 正在读取…';
+    if (els.btnTranscribe) els.btnTranscribe.disabled = false;
+    setStatus('正在读取音频…');
+    return loadAudioMetadata(file).then(function (duration) {
+      state.duration = duration;
+      if (els.fileDetail) {
+        els.fileDetail.textContent = formatBytes(file.size) + (duration > 0 ? ' · ' + formatTime(duration) : '');
+      }
+      if (els.timeTotal) els.timeTotal.textContent = formatTime(duration);
+      if (els.waveBadge) els.waveBadge.textContent = duration > 0 ? formatTime(duration) : '—';
+      if (els.playhead) els.playhead.hidden = !duration;
+      decodeWaveform(file);
+      return requestTranscribe({ reason: 'load' });
+    });
+  }
+
+  function loadDemo() {
+    if (state.busy) {
+      setStatus('正在分析中，请稍候再载入示例…');
+      return Promise.resolve({ ok: false, message: 'busy' });
+    }
+    if (state.recordSession) {
+      setStatus('正在录音，请先停止录音后再载入示例…');
+      return Promise.resolve({ ok: false, message: 'recording' });
+    }
+    setStatus('正在载入示例音频…');
+    const instrument = els.instrument ? els.instrument.value : 'electric';
+    const demoUrls = DEMO_URLS_BY_INSTRUMENT[instrument] || DEMO_URLS;
+    const demoName = instrument === 'acoustic' ? 'demo_acoustic.wav' : 'demo_riff.wav';
+    let index = 0;
+    function attempt() {
+      const url = demoUrls[index];
+      return fetch(url, { cache: 'no-store' }).then(function (response) {
+        if (!response.ok) {
+          index += 1;
+          if (index < demoUrls.length) return attempt();
+          const tried = demoUrls.join(' 与 ');
+          const message = '示例音频不可用（已尝试 ' + tried + '，最后返回 ' + response.status +
+            '）。可运行 guitar-tab\\py.cmd -m backend.benchmark --demo 生成 assets/demo_riff.wav 后重试，或直接选择本地音频。';
+          showError(message);
+          setStatus('示例音频缺失');
+          return { ok: false, message: message };
+        }
+        return response.blob().then(function (blob) {
+          const file = new File([blob], demoName, { type: blob.type || 'audio/wav' });
+          return handleFile(file);
+        });
+      });
+    }
+    return attempt().catch(function (error) {
+      const message = '无法载入示例音频：' + ((error && error.message) || '网络错误');
+      showError(message);
+      setStatus('示例音频加载失败');
+      return { ok: false, message: message };
+    });
+  }
+
+  /* ------------------------------------------------------------------ 录音 */
+
+  const RECORD_MIME_CANDIDATES = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4;codecs=mp4a.40.2',
+    'audio/mp4',
+    'audio/ogg;codecs=opus',
+  ];
+  const RECORD_MAX_SECONDS = 300;
+
+  function recordSupportError() {
+    if (window.isSecureContext === false) {
+      return '当前页面不是安全上下文（HTTPS 或 localhost），浏览器禁止使用麦克风：请用手机系统录音机录好后上传，或在本机用 localhost 打开页面录音。';
+    }
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      return '当前浏览器不支持麦克风录音：请改用系统录音机录好后上传。';
+    }
+    if (typeof window.MediaRecorder !== 'function') {
+      return '当前浏览器不支持 MediaRecorder 录音：请改用系统录音机录好后上传。';
+    }
+    return '';
+  }
+
+  function pickRecordMime() {
+    if (typeof window.MediaRecorder.isTypeSupported !== 'function') return '';
+    for (let index = 0; index < RECORD_MIME_CANDIDATES.length; index += 1) {
+      if (window.MediaRecorder.isTypeSupported(RECORD_MIME_CANDIDATES[index])) {
+        return RECORD_MIME_CANDIDATES[index];
+      }
+    }
+    return '';
+  }
+
+  function recordExtension(mime) {
+    return /mp4|m4a|aac/i.test(String(mime || '')) ? 'm4a' : 'webm';
+  }
+
+  function setRecordStatus(message) {
+    if (!els.recordStatus) return;
+    if (!message) {
+      els.recordStatus.textContent = '';
+      els.recordStatus.hidden = true;
+      return;
+    }
+    els.recordStatus.textContent = message;
+    els.recordStatus.hidden = false;
+  }
+
+  function setRecordingUi(active) {
+    if (!els.btnRecord) return;
+    els.btnRecord.textContent = active ? '■ 停止录音' : '● 录音';
+    els.btnRecord.setAttribute('aria-pressed', active ? 'true' : 'false');
+    els.btnRecord.classList.toggle('is-recording', active);
+  }
+
+  function stopRecordTracks(session) {
+    if (!session || !session.stream) return;
+    try {
+      session.stream.getTracks().forEach(function (track) { track.stop(); });
+    } catch (error) {
+      /* 忽略：轨道可能已停止 */
+    }
+  }
+
+  function finishRecording() {
+    const session = state.recordSession;
+    state.recordSession = null;
+    setRecordingUi(false);
+    if (state.recordTimer) {
+      clearInterval(state.recordTimer);
+      state.recordTimer = 0;
+    }
+    stopRecordTracks(session);
+    setRecordStatus('');
+    if (!session) return Promise.resolve({ ok: false, message: 'no-recording' });
+    const type = session.mime || (session.chunks.length ? session.chunks[0].type : '') || 'audio/webm';
+    const blob = new Blob(session.chunks, { type: type });
+    if (!blob.size) {
+      const message = '录音为空：没有采集到音频数据，请检查麦克风后重试。';
+      showError(message);
+      setStatus('录音失败');
+      return Promise.resolve({ ok: false, message: message });
+    }
+    const seconds = Math.max(0, (Date.now() - session.startedAt) / 1000);
+    const file = new File([blob], '录音_' + formatDateStamp(new Date()) + '.' + recordExtension(type), { type: blob.type });
+    setRecordStatus('录音完成（' + formatTime(seconds) + '），正在分析…');
+    return handleFile(file).then(function (result) {
+      setRecordStatus('');
+      return result;
+    }).catch(function (error) {
+      setRecordStatus('');
+      throw error;
+    });
+  }
+
+  function stopRecording() {
+    const session = state.recordSession;
+    if (!session) return Promise.resolve({ ok: false, message: 'not-recording' });
+    if (session.recorder && session.recorder.state !== 'inactive') {
+      try {
+        session.recorder.stop();
+      } catch (error) {
+        finishRecording();
+      }
+      return Promise.resolve({ ok: true });
+    }
+    return finishRecording();
+  }
+
+  function handleRecordError(error) {
+    const name = error && error.name;
+    let message = '无法开始录音：' + ((error && error.message) || '未知错误');
+    if (name === 'NotAllowedError' || name === 'SecurityError') {
+      message = '麦克风权限被拒绝：请在浏览器地址栏的权限设置中允许本站使用麦克风后重试。';
+    } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      message = '未找到可用麦克风：请连接麦克风，或改用手机系统录音后上传。';
+    } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+      message = '麦克风被占用或不可读：请关闭其他占用麦克风的程序后重试。';
+    } else if (name === 'OverconstrainedError') {
+      message = '麦克风不支持所需音频参数：请改用系统录音后上传。';
+    }
+    const session = state.recordSession;
+    state.recordSession = null;
+    if (state.recordTimer) {
+      clearInterval(state.recordTimer);
+      state.recordTimer = 0;
+    }
+    stopRecordTracks(session);
+    setRecordingUi(false);
+    setRecordStatus('');
+    showError(message);
+    setStatus('录音失败');
+  }
+
+  function startRecording() {
+    if (state.recordSession) {
+      stopRecording();
+      return;
+    }
+    if (state.busy) {
+      setStatus('正在分析中，请稍候再录音…');
+      return;
+    }
+    const unsupported = recordSupportError();
+    if (unsupported) {
+      setRecordStatus(unsupported);
+      showError(unsupported);
+      setStatus('无法录音');
+      return;
+    }
+    setStatus('正在请求麦克风权限…');
+    setRecordStatus('正在请求麦克风权限…');
+    navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    }).then(function (stream) {
+      const mime = pickRecordMime();
+      let recorder = null;
+      try {
+        recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      } catch (error) {
+        stopRecordTracks({ stream: stream });
+        handleRecordError(error);
+        return;
+      }
+      const session = {
+        recorder: recorder,
+        stream: stream,
+        chunks: [],
+        startedAt: Date.now(),
+        mime: mime || recorder.mimeType || '',
+      };
+      state.recordSession = session;
+      recorder.addEventListener('dataavailable', function (event) {
+        if (event.data && event.data.size) session.chunks.push(event.data);
+      });
+      recorder.addEventListener('stop', function () { finishRecording(); });
+      recorder.addEventListener('error', function (event) { handleRecordError(event.error || event); });
+      recorder.start(250);
+      setRecordingUi(true);
+      setStatus('录音中…再次点击「停止录音」结束并自动分析');
+      state.recordTimer = window.setInterval(function () {
+        const seconds = (Date.now() - session.startedAt) / 1000;
+        if (seconds >= RECORD_MAX_SECONDS) {
+          setRecordStatus('已达到 5 分钟上限，正在停止并分析…');
+          stopRecording();
+          return;
+        }
+        setRecordStatus('录音中 ' + formatTime(seconds) + ' · 再次点击停止（最长 5 分钟）');
+        if (els.btnRecord) els.btnRecord.textContent = '■ 停止 ' + formatTime(seconds);
+      }, 250);
+    }).catch(handleRecordError);
+  }
+
+  /* --------------------------------------------------------------- 健康检查 */
+
+  function refreshHealth() {
+    if (OFFLINE_MODE) {
+      state.health = {
+        ok: true,
+        offline: true,
+        version: VERSION,
+        sample_rate: 22050,
+        engine: { name: 'numpy（离线）' },
+      };
+      if (els.healthDot) els.healthDot.className = 'health-dot is-ok';
+      if (els.healthText) els.healthText.textContent = '离线引擎 · 本机运行 · 无需电脑';
+      if (els.health) {
+        els.health.title = 'Pyodide 0.28.2 · numpy 2.2.5 · 22050 Hz · 全部计算在本机完成';
+      }
+      return Promise.resolve(state.health);
+    }
+    let timer = 0;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const fetchOptions = { cache: 'no-store' };
+    if (controller) {
+      fetchOptions.signal = controller.signal;
+      timer = window.setTimeout(function () { controller.abort(); }, 4000);
+    }
+    return fetch(API_HEALTH, fetchOptions).then(function (response) {
+      clearTimeout(timer);
+      return response.json().then(function (data) {
+        if (!response.ok || !data || data.ok !== true) throw new Error('HTTP ' + response.status);
+        state.health = data;
+        if (els.healthDot) els.healthDot.className = 'health-dot is-ok';
+        if (els.healthText) {
+          const engine = data.engine && data.engine.name ? data.engine.name : 'numpy';
+          els.healthText.textContent = '后端已连接 · ' + (data.ffmpeg_ok ? 'ffmpeg ' + (data.ffmpeg || '') : 'ffmpeg 不可用') +
+            ' · 引擎 ' + engine;
+        }
+        if (els.health) {
+          els.health.title = 'Python ' + (data.python || '—') + ' · numpy ' + (data.numpy || '—') +
+            ' · 采样率 ' + (data.sample_rate || '—') + ' Hz';
+        }
+        return data;
+      });
+    }).catch(function () {
+      clearTimeout(timer);
+      state.health = null;
+      if (els.healthDot) els.healthDot.className = 'health-dot is-bad';
+      if (els.healthText) els.healthText.textContent = '后端未连接（请运行 guitar-tab\\start.cmd）';
+      return null;
+    });
+  }
+
+  /* ------------------------------------------------------------------ 事件 */
+
+  function bindEvents() {
+    if (els.fileInput) {
+      els.fileInput.addEventListener('change', function () {
+        const files = els.fileInput.files;
+        const file = files && files[0];
+        els.fileInput.value = '';
+        if (file) handleFile(file);
+      });
+    }
+    if (els.dropZone) {
+      els.dropZone.addEventListener('click', function (event) {
+        // file-input 自身（或其后代）触发的 click 会冒泡到这里；若再次转发会
+        // 让文件选择框被打开两次（键盘 Space/Enter 场景，t14 F1 回归）。
+        if (els.fileInput && (event.target === els.fileInput || els.fileInput.contains(event.target))) {
+          return;
+        }
+        if (els.fileInput) els.fileInput.click();
+      });
+      els.dropZone.addEventListener('keydown', function (event) {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          if (els.fileInput) els.fileInput.click();
+          // 拖放区的空格只打开文件选择，不再冒泡到全局播放快捷键（t14 F1）。
+          event.stopPropagation();
+        }
+      });
+      els.dropZone.addEventListener('dragenter', function (event) {
+        event.preventDefault();
+        els.dropZone.classList.add('is-over');
+      });
+      els.dropZone.addEventListener('dragover', function (event) {
+        event.preventDefault();
+        els.dropZone.classList.add('is-over');
+      });
+      els.dropZone.addEventListener('dragleave', function () {
+        els.dropZone.classList.remove('is-over');
+      });
+      els.dropZone.addEventListener('drop', function (event) {
+        event.preventDefault();
+        els.dropZone.classList.remove('is-over');
+        const files = event.dataTransfer && event.dataTransfer.files;
+        const file = files && files[0];
+        if (file) handleFile(file);
+      });
+    }
+    document.addEventListener('dragover', function (event) { event.preventDefault(); });
+    document.addEventListener('drop', function (event) { event.preventDefault(); });
+    if (els.btnSample) els.btnSample.addEventListener('click', function () { loadDemo(); });
+    if (els.btnRecord) els.btnRecord.addEventListener('click', function () { startRecording(); });
+    if (els.btnTranscribe) els.btnTranscribe.addEventListener('click', function () {
+      requestTranscribe({ reason: 'button' });
+    });
+    if (els.btnJumpResults) {
+      els.btnJumpResults.addEventListener('click', function () {
+        const target = els.results || els.tabScroll;
+        if (target && typeof target.scrollIntoView === 'function') {
+          target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      });
+    }
+    ['instrument', 'tuning', 'capo', 'quantize'].forEach(function (id) {
+      if (els[id]) els[id].addEventListener('change', function () { scheduleReanalyze(340); });
+    });
+    if (els.bpm) {
+      els.bpm.addEventListener('input', function () { scheduleReanalyze(500); });
+      els.bpm.addEventListener('change', function () { scheduleReanalyze(340); });
+    }
+    if (els.btnPlay) els.btnPlay.addEventListener('click', togglePlay);
+    if (els.seek) {
+      els.seek.addEventListener('input', function () { seekTo(Number(els.seek.value)); });
+    }
+    if (els.waveWrap) {
+      els.waveWrap.addEventListener('click', function (event) {
+        if (!state.duration) return;
+        const rect = els.waveform.getBoundingClientRect();
+        if (!rect.width) return;
+        const ratio = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+        seekTo(ratio * state.duration);
+      });
+    }
+    if (els.audio) {
+      els.audio.addEventListener('play', function () {
+        if (els.playState) els.playState.textContent = '播放中';
+        updatePlayButton();
+        startFrame();
+      });
+      els.audio.addEventListener('pause', function () {
+        if (els.playState) els.playState.textContent = els.audio.ended ? '已结束' : '已暂停';
+        updatePlayButton();
+        stopFrame();
+        updateSyncOnce();
+      });
+      els.audio.addEventListener('ended', function () {
+        if (els.playState) els.playState.textContent = '已结束';
+        updatePlayButton();
+        stopFrame();
+        updateSyncOnce();
+      });
+      els.audio.addEventListener('timeupdate', function () {
+        if (els.audio.paused) updateSyncOnce();
+      });
+    }
+    if (els.btnCopy) els.btnCopy.addEventListener('click', function () { copyTabText(); });
+    if (els.btnExportTxt) els.btnExportTxt.addEventListener('click', exportTxt);
+    if (els.btnExportJson) els.btnExportJson.addEventListener('click', exportJson);
+    if (els.btnErrorClose) els.btnErrorClose.addEventListener('click', hideError);
+    window.addEventListener('resize', debounce(drawWaveform, 150));
+    document.addEventListener('keydown', function (event) {
+      if (event.code !== 'Space' && event.key !== ' ' && event.key !== 'Spacebar') return;
+      if (event.defaultPrevented) return;
+      if (!state.result || !state.fileUrl) return;
+      // 焦点在按钮/链接/输入框/拖放区时把空格留给控件本身（t14 F1）。
+      if (isInteractiveTarget(event.target)) return;
+      event.preventDefault();
+      togglePlay();
+    });
+  }
+
+  function fillCapoOptions() {
+    if (!els.capo) return;
+    els.capo.textContent = '';
+    for (let capo = 0; capo <= CAPO_MAX; capo += 1) {
+      const option = document.createElement('option');
+      option.value = String(capo);
+      option.textContent = capo === 0 ? '0 品（无）' : String(capo) + ' 品';
+      els.capo.appendChild(option);
+    }
+    els.capo.value = '0';
+  }
+
+  /* ------------------------------------------------------------ 测试辅助 API */
+
+  function snapshot() {
+    const parsed = readParams();
+    return {
+      version: VERSION,
+      ready: !!state.result,
+      busy: state.busy,
+      file: state.file ? { name: state.file.name, size: state.file.size } : null,
+      duration: state.duration,
+      status: els.status ? els.status.textContent : '',
+      error: state.lastError,
+      params: parsed.ok ? parsed.params : null,
+      health: state.health,
+      result: state.result,
+      activeIndex: state.activeIndex,
+      playing: els.audio ? !els.audio.paused : false,
+      noteRows: state.noteRows.length,
+      tabCells: state.tabCells.size,
+      downloads: state.downloads.map(function (item) {
+        return { filename: item.filename, length: item.text.length };
+      }),
+    };
+  }
+
+  function exposeTestApi() {
+    window.GTS = {
+      version: VERSION,
+      offlineMode: OFFLINE_MODE,
+      state: state,
+      loadFile: function (file) { return handleFile(file); },
+      loadDemo: function () { return loadDemo(); },
+      transcribe: function () { return requestTranscribe({ reason: 'gts' }); },
+      setParams: function (params) {
+        const input = params || {};
+        if (input.tuning != null && els.tuning) els.tuning.value = String(input.tuning);
+        if (input.capo != null && els.capo) els.capo.value = String(input.capo);
+        if (input.quantize != null && els.quantize) els.quantize.value = String(input.quantize);
+        if (els.bpm) {
+          if (input.bpm === null || input.bpm === '') els.bpm.value = '';
+          else if (input.bpm != null) els.bpm.value = String(input.bpm);
+        }
+        return readParams();
+      },
+      seekTo: seekTo,
+      play: function () {
+        if (!state.result || !state.fileUrl) return Promise.resolve(false);
+        return els.audio.play().then(function () { return true; }).catch(function () { return false; });
+      },
+      pause: function () { if (els.audio) els.audio.pause(); },
+      isPlaying: function () { return els.audio ? !els.audio.paused : false; },
+      activeIndex: function () { return state.activeIndex; },
+      updateSync: function () { return updateSyncOnce(); },
+      snapshot: snapshot,
+      exportTexts: function () {
+        return {
+          txt: buildExportText(state.result),
+          json: state.result ? JSON.stringify(state.result, null, 2) : '',
+        };
+      },
+      triggerExport: function (format) {
+        if (format === 'json') return exportJson();
+        return exportTxt();
+      },
+      downloads: function () { return state.downloads.slice(); },
+      clearDownloads: function () { state.downloads = []; },
+      copy: copyTabText,
+      hideError: hideError,
+      refreshHealth: refreshHealth,
+    };
+  }
+
+  /* ------------------------------------------------------------------ 启动 */
+
+  function init() {
+    els = {
+      app: $('app'),
+      health: $('health'),
+      healthDot: $('health-dot'),
+      healthText: $('health-text'),
+      errorBar: $('error-bar'),
+      errorText: $('error-text'),
+      btnErrorClose: $('btn-error-close'),
+      dropZone: $('drop-zone'),
+      fileInput: $('file-input'),
+      fileRow: $('file-row'),
+      fileName: $('file-name'),
+      fileDetail: $('file-detail'),
+      btnSample: $('btn-sample'),
+      btnRecord: $('btn-record'),
+      recordStatus: $('record-status'),
+      btnTranscribe: $('btn-transcribe'),
+      uploadHint: $('upload-hint'),
+      instrument: $('instrument'),
+      tuning: $('tuning'),
+      capo: $('capo'),
+      quantize: $('quantize'),
+      bpm: $('bpm'),
+      progress: $('progress'),
+      status: $('status'),
+      elapsed: $('elapsed'),
+      loading: $('loading'),
+      loadingText: $('loading-text'),
+      metaLine: $('meta-line'),
+      btnPlay: $('btn-play'),
+      playIcon: $('play-icon'),
+      playState: $('play-state'),
+      seek: $('seek'),
+      timeNow: $('time-now'),
+      timeTotal: $('time-total'),
+      audio: $('audio'),
+      noteList: $('note-list'),
+      noteEmpty: $('note-empty'),
+      noteCountBadge: $('note-count-badge'),
+      statNotes: $('stat-notes'),
+      statMeasures: $('stat-measures'),
+      statDuration: $('stat-duration'),
+      statBpm: $('stat-bpm'),
+      statTuning: $('stat-tuning'),
+      statCapo: $('stat-capo'),
+      engineBadge: $('engine-badge'),
+      engineNote: $('engine-note'),
+      warningList: $('warning-list'),
+      waveWrap: $('wave-wrap'),
+      waveform: $('waveform'),
+      playhead: $('playhead'),
+      waveEmpty: $('wave-empty'),
+      waveBadge: $('wave-badge'),
+      results: $('results'),
+      btnCopy: $('btn-copy'),
+      btnExportTxt: $('btn-export-txt'),
+      btnExportJson: $('btn-export-json'),
+      tabAscii: $('tab-ascii'),
+      tabScroll: $('tab-scroll'),
+      emptyResult: $('empty-result'),
+      emptyState: $('empty-state'),
+      sampleTab: $('sample-tab'),
+      fretboard: $('fretboard'),
+      fretboardBadge: $('fretboard-badge'),
+      paramBadge: $('param-badge'),
+      formatBadge: $('format-badge'),
+      btnJumpResults: $('btn-jump-results'),
+      btnCollapseCards: $('btn-collapse-cards'),
+      chordBadge: $('chord-badge'),
+      chordKeyLine: $('chord-key-line'),
+      chordTimeline: $('chord-timeline'),
+      chordGrid: $('chord-grid'),
+      chordEmpty: $('chord-empty'),
+      effectsBadge: $('effects-badge'),
+      effectsSummary: $('effects-summary'),
+      effectsList: $('effects-list'),
+      effectsEmpty: $('effects-empty'),
+      toast: $('toast'),
+    };
+    fillCapoOptions();
+    bindEvents();
+    initCollapsibleCards();
+    if (window.isSecureContext === false) {
+      const hostName = window.location.hostname;
+      if (hostName && hostName !== 'localhost' && hostName !== '127.0.0.1' && els.uploadHint) {
+        els.uploadHint.textContent = '手机访问提示：当前通过局域网 http 打开，浏览器会禁用麦克风；请用手机系统录音机录好后上传，或在本机用 localhost 打开页面录音。';
+      }
+    }
+    if (OFFLINE_MODE && els.uploadHint) {
+      els.uploadHint.textContent = '离线版：全部分析在本机完成，无需电脑；支持 wav / mp3 / flac / m4a / ogg / webm。';
+    }
+    renderFretboard(null);
+    drawWaveform();
+    refreshHealth();
+    if (OFFLINE_MODE) {
+      loadOfflineEngine().then(function (engine) {
+        refreshHealth();
+        if (engine && typeof engine.preload === 'function') engine.preload();
+      }).catch(function (error) {
+        const message = '离线引擎加载失败：' + ((error && error.message) || '未知错误');
+        if (els.healthDot) els.healthDot.className = 'health-dot is-bad';
+        if (els.healthText) els.healthText.textContent = '离线引擎未就绪';
+        if (els.health) els.health.title = message;
+        if (els.uploadHint) els.uploadHint.textContent = '离线引擎未加载：' + message;
+      });
+    } else {
+      window.setInterval(refreshHealth, 15000);
+    }
+    if (isDebugMode()) exposeTestApi();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
