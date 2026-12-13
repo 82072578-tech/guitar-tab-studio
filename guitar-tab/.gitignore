@@ -1,5 +1,7 @@
 # GuitarTab Studio 忽略规则（项目级，位于 guitar-tab/.gitignore）
-# .venv 为本地虚拟环境；artifacts/ 中的正式截图随仓库发布。
+# 说明：本文件只作用于 guitar-tab/ 子树；.venv 与 artifacts 属于本地产物，不入库。
+
+# Python 字节码缓存
 __pycache__/
 *.py[cod]
 *.pyo
@@ -7,9 +9,14 @@ __pycache__/
 # 项目虚拟环境（setup_deps.cmd 创建）
 .venv/
 
-# 临时文件
+# 运行与评测产物（benchmark 音频、临时 WAV、截图、报告）
+artifacts/
 *.tmp
 *.log
+
+# Android 构建临时 staging（stage_www.ps1 生成，构建结束自动清理）
+android/assets/www/
+*.idsig
 
 # 系统杂项
 .DS_Store

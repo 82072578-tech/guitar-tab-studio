@@ -1,7 +1,7 @@
 # GuitarTab Studio —— 音频转电吉他 / 木吉他 TAB（本地离线版）
 
 把一首音乐音频（`.wav` / `.mp3` / `.flac` / `.m4a` / `.ogg` / `.webm`）变成**电吉他或木吉他的六线 ASCII TAB + 指板位置**：
-服务端用 Python 3.12 + numpy（可选 scipy / soundfile / librosa）完成解码、起音检测、单音旋律提取、
+服务端用 Python 3.10+（推荐 3.12）+ numpy（可选 scipy / soundfile / librosa）完成解码、起音检测、单音旋律提取、
 吉他指法动态规划与 TAB 渲染；浏览器端提供中文单页界面（波形、音符表、TAB、指板、播放高亮、TXT/JSON 导出），
 并新增可折叠结果卡片、和弦解读与效果器参数估计（实验性/启发式，仅供参考）。
 
@@ -9,7 +9,7 @@
 - **离线运行**：启动后不访问任何 CDN / 外部网络；前端零构建（原生 HTML/CSS/JS）。
 - **手机可用**：响应式单列布局、PWA 图标/主屏幕、麦克风录音或手机录音后上传。
 - **电吉他 / 木吉他**：可选乐器模式；木吉他按原声模式给出和弦、指板与音色参考（效果器参数标注为“仅作音色参考”）。
-- **安卓离线版**：`android/` 提供 WebView + Pyodide 离线 APK（`dist/GuitarTabStudio-android-2.2-offline.apk`，音频分析全部在手机上完成，见 `android/README.md`）。
+- **安卓离线版**：`android/` 提供 WebView + Pyodide 离线 APK（`dist/GuitarTabStudio-android-2.3-offline.apk`，音频分析全部在手机上完成，见 `android/README.md`）。
 - **单声部**：v1 面向“主导旋律/单音 solo”；复音混音只做最佳努力，并在 `meta.warnings` 中说明。
 
 ---
@@ -24,15 +24,18 @@ guitar-tab\setup_deps.cmd
 
 该脚本会：
 
-1. 用 Python 3.12 创建项目虚拟环境 `guitar-tab\.venv`（`--system-site-packages`，可直接复用内置 numpy）；
-2. 尝试安装 `guitar-tab\requirements.txt` 中锁定的依赖（numpy 必选；scipy / soundfile / librosa 为可选增强）；
-3. 打印 Python / numpy / 可选包版本。
+1. **自动发现可用的 Python 3**（顺序：`GUITARTAB_PYTHON`/`GT_PYTHON` → 项目 `.venv` → `py.exe -3` → `python.exe` → DSH 运行时），
+   并校验能 `import numpy`；找不到时给出安装提示。
+2. 若没有 `.venv`，用找到的解释器创建 `guitar-tab\.venv`（`--system-site-packages`，可直接复用已有 numpy）；
+3. 缺少 numpy 时按 `guitar-tab\requirements.txt` 安装（numpy 必选；scipy / soundfile / librosa 为可选增强）；
+4. 通过后端统一探测 ffmpeg（`GUITARTAB_FFMPEG`/`FFMPEG`、PATH、WinGet/choco/scoop 与常见安装目录），并打印结果。
 
 网络受限时，可选依赖安装失败**只警告、不阻塞**：主流程会自动回退到“仅 numpy + 标准库”的实现，
 验收指标不变（见 §10）。首次安装可能联网；安装完成后整个软件可离线运行。
 
-> 如果不想装虚拟环境也可以直接启动：`py.cmd` 会优先使用 `.venv`，没有或缺少 numpy 时自动回退到
-> 随 DSH 运行时自带 numpy 的解释器（见 `docs/ENV.md`）。
+> **换机器/换盘符**：脚本与后端不含写死的用户目录；可用 `GUITARTAB_PYTHON`、`GUITARTAB_PYTHONW`、
+> `GUITARTAB_FFMPEG`、`GT_ANDROID_BUILD`、`ANDROID_SDK_ROOT`/`ANDROID_HOME`、`JAVA_HOME` 覆盖自动发现。
+> 不装虚拟环境也可直接启动：`py.cmd` 会优先 `.venv`，否则依次尝试上述解释器（见 `docs/ENV.md`）。
 
 ### 1.2 启动
 
@@ -101,13 +104,13 @@ guitar-tab\py.cmd run.py --lan
 
 **方式 C：安装安卓离线版 APK（推荐：手机上完全离线分析）**
 
-APK 位于 `guitar-tab/dist/GuitarTabStudio-android-2.2-offline.apk`（约 9.1 MiB）。安装后**不再需要电脑**：
+APK 位于 `guitar-tab/dist/GuitarTabStudio-android-2.3-offline.apk`（约 9.1 MiB）。安装后**不再需要电脑**：
 APP 内置 Python 3.13（Pyodide/WebAssembly）与 numpy，音频解码、TAB、和弦解读、效果器估计全部在手机本地完成；
 支持 wav / mp3 / flac / m4a / ogg / webm 与手机录音，TXT/JSON 导出保存到系统「下载/GuitarTab」。
 首次打开需几秒加载内置引擎；建议 Android 8+ 且「Android System WebView」可更新（需支持 WebAssembly）。
 详细安装、导出路径与限制见 `android/README.md`。
 
-> 说明：APK 使用 debug 签名（自用/内测）；旧版 1.0（局域网客户端）已删除，避免误装。
+> 说明：APK 使用 debug 签名（自用/内测）；旧版 APK（1.0 局域网客户端、2.0/2.1/2.2 离线版）已按清理规则删除，避免误装。
 
 **添加到主屏幕（PWA）**：页面提供 `manifest.webmanifest` 与 192/512/maskable/Apple Touch 图标，
 Android Chrome 菜单、iPhone Safari「分享 → 添加到主屏幕」可生成独立图标；v1 不注册 service worker，
@@ -180,7 +183,7 @@ guitar-tab/
 ├── start-mobile.cmd         # 手机访问：py.cmd run.py --lan（监听 0.0.0.0 并打印局域网地址）
 ├── start-desktop.cmd        # 桌面版启动（pythonw + desktop.py，无控制台窗口）
 ├── android/                 # 安卓离线版源码：WebView 壳、本地资源服务器、Pyodide 打包与 APK 构建脚本
-├── dist/                    # 交付安装包（GuitarTabStudio-android-2.2-offline.apk）与 SHA256SUMS
+├── dist/                    # 交付安装包（GuitarTabStudio-android-2.3-offline.apk）与 SHA256SUMS
 ├── desktop.py               # 桌面版（Tkinter）：原生窗口、折叠音符、分析标签页、截图验收模式
 ├── setup_deps.cmd           # 可选依赖安装（创建 .venv，网络失败不阻塞）
 ├── requirements.txt         # numpy 必选 + scipy/soundfile/librosa 可选增强（锁定版本）
@@ -205,7 +208,7 @@ guitar-tab/
 │   └── demo.wav             # 旧版 /static 示例回退（与 assets/demo_riff.wav 同一份字节）
 ├── assets/
 │   └── demo_riff.wav        # 演示 riff（8 s / 22050Hz / mono / 16-bit），页面优先加载 /assets/demo_riff.wav
-├── tests/                   # unittest：audio_io/onset/pitch/tab/transcribe/api/ui_static/frontend_contract/desktop_ui
+├── tests/                   # unittest：audio_io/onset/pitch/tab/transcribe/api/ui_static/frontend_contract/desktop_ui/portability
 ├── docs/ENV.md              # 本机环境勘察记录（Python/ffmpeg/浏览器/端口等）
 ├── docs/MOBILE.md           # 手机访问/录音/PWA/排障说明
 ├── artifacts/               # 运行产物（bench、demo、验收截图等；已 gitignore）
@@ -225,7 +228,7 @@ guitar-tab/
 guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab -p "test_*.py" -v
 ```
 
-当前全量 **278 项**（= 258 项 Web/分析基线 + 桌面版 20 项 `test_desktop_ui.py`）。
+当前全量 **288 项**（= 258 项 Web/分析基线 + 桌面版 20 项 `test_desktop_ui.py` + 移植性 10 项 `test_portability.py`）。
 
 安卓离线版没有 JVM/真机单测：`build_apk.ps1` 构建后检查 APK 内资源（`assets/www`，含 `pyodide/` 与 `backend/`）、
 签名（v2/v3）、`aapt2 dump badging` 与 `dexdump`；离线前端另用 Chromium 以 `?offline=1` 跑通 demo 并与桌面 golden 对比。
@@ -304,7 +307,7 @@ http://127.0.0.1:8765/?debug=1
 
 ## 9. 离线与依赖说明
 
-- **硬依赖**：Python 3.12 + numpy；mp3/flac/m4a/ogg 解码需要 **ffmpeg**（WAV 不需要）。
+- **硬依赖**：Python 3.10+（推荐 3.12）+ numpy；mp3/flac/m4a/ogg 解码需要 **ffmpeg**（WAV 不需要）。
   `py.cmd` 设置的 `PYTHONPATH`/`PYTHONUTF8=1` 是运行前提（见 `docs/ENV.md`）。
 - **可选增强**：scipy（重采样/滤波）、soundfile（快速读写）、librosa（谱通量/评测）——缺失自动回退，不影响功能与阈值。
 - **basic-pitch**：SPEC §10 预留的可选引擎；本机 TensorFlow 依赖未安装成功，因此默认 `engine=auto`
@@ -312,7 +315,7 @@ http://127.0.0.1:8765/?debug=1
 - **运行期离线**：页面不引用任何 CDN/外部字体/远程脚本；只有首次 `setup_deps.cmd` 需要联网。
 - **本地安全**：默认仅绑定 `127.0.0.1`；上传限制 64 MB；临时目录响应前删除；文件名只取 basename 且仅用于展示。
 - **手机访问**：默认仍只监听本机；只有 `start-mobile.cmd` / `--lan` 才监听 `0.0.0.0`，且服务没有登录鉴权，请只在可信局域网临时使用。局域网普通 http 下浏览器会禁用麦克风（见 §1.4），文件上传不受影响。
-- **安卓离线版（2.2）**：WebView + Pyodide/CPython 3.13 + numpy，全部计算在手机本地完成；单文件 APK，无需联网/电脑；
+- **安卓离线版（2.3）**：WebView + Pyodide/CPython 3.13 + numpy，全部计算在手机本地完成；单文件 APK，无需联网/电脑；
   支持电吉他/木吉他与 7 套调弦。
   限制：WebView 必须支持 WebAssembly（旧机型需更新 Android System WebView）；首次加载约数秒；内存占用约 300 MB；
   导出 TXT/JSON 到「下载/GuitarTab」；APK 为 debug 签名（自用/内测）；本机无真机可做安装验证（详见 `android/README.md`）。
@@ -338,7 +341,9 @@ http://127.0.0.1:8765/?debug=1
 WAV 必须为 PCM；其它格式需安装 ffmpeg。
 
 **Q：提示未找到 ffmpeg（500 `FFMPEG_MISSING`）？**
-把 ffmpeg 放到 PATH，或使用本机内置路径（`docs/ENV.md` 有记录）；仅 WAV 时可不装 ffmpeg。
+按以下顺序自动探测：`GUITARTAB_FFMPEG`（可执行文件或目录）→ `FFMPEG` → `PATH` → `%LOCALAPPDATA%\Python\bin` →
+WinGet Links/包目录 → Program Files / chocolatey / scoop / `C:\ffmpeg\bin` → 项目 `tools\ffmpeg`。
+也可手动把 ffmpeg 放进 PATH 后重启页面；仅 WAV 时可不装 ffmpeg。
 
 **Q：为什么 `engine` 显示“已回退 numpy”？**
 `basic-pitch` 未安装（本机 TensorFlow 不可用）。这是预期回退，不影响 numpy 主流程指标；见 SPEC §10。
@@ -446,4 +451,11 @@ t9 评审共 15 条（F1–F15），t14 修复 F1/F2/F3/F5–F9/F15，t10 完成
   全量 **278 项**测试通过；三端同步，安卓重建为 `dist/GuitarTabStudio-android-2.2-offline.apk`
   （versionCode 4 / versionName 2.2，9,567,383 字节，SHA-256 `45B22E53…`），旧 `2.1` APK 已删除。
   截图：`artifacts/acoustic/web-acoustic-1280.png`、`artifacts/desktop/desktop-acoustic.png`。
+- 移植性增量（本次）：三端脚本与后端移除写死的用户路径——`py.cmd`/`setup_deps.cmd` 自动发现 Python 3
+  （环境变量 → `.venv` → `py.exe -3`/`python.exe` → DSH 运行时）并校验 numpy；`start-desktop.cmd` 发现 pythonw；
+  `backend/audio_io.py` 统一发现 ffmpeg（环境变量、PATH、WinGet/choco/scoop、项目 tools 等）；桌面字体按系统可用字体回退；
+  `build_apk.ps1` 支持 `GT_ANDROID_BUILD`/`ANDROID_SDK_ROOT`/`ANDROID_HOME`/`JAVA_HOME` 与版本覆盖，自动读取
+  manifest 版本、生成 SHA256SUMS 并清理 staging；`make_icons.py` 默认使用仓库图标。新增 `tests/test_portability.py`
+  10 项，全量 **288 项**测试通过。安卓重建为 `dist/GuitarTabStudio-android-2.3-offline.apk`
+  （versionCode 5 / versionName 2.3，9,567,383 字节，SHA-256 `2c7683c6…`），旧 `2.2` APK 已删除；三端同步。
 - 变更历史见 `SPEC.md` §15；环境勘察见 `docs/ENV.md`。

@@ -140,7 +140,9 @@ guitar-tab/
 │   ├── test_benchmark.py
 │   ├── test_api.py
 │   ├── test_ui_static.py   # 前端静态契约（15 条，t7）
-│   └── test_frontend_contract.py  # 前端行为契约 + 交付完整性回归（t10）
+│   ├── test_frontend_contract.py  # 前端行为契约 + 交付完整性回归（t10）
+│   ├── test_desktop_ui.py  # 桌面版纯函数/截图契约（§17.4）
+│   └── test_portability.py # Windows 移植性：无用户目录硬编码、解释器/ffmpeg/SDK 自动发现（§19）
 ├── assets/
 │   └── demo_riff.wav       # 8 s 演示 riff（benchmark --demo 生成，canonical）
 ├── docs/ENV.md             # 环境勘察记录（t1/t2 产出）
@@ -148,17 +150,21 @@ guitar-tab/
 └── .venv/                  # 可选虚拟环境（setup_deps.cmd 创建；gitignore）
 ```
 
-### 3.2 `guitar-tab\py.cmd`（已存在，行为冻结）
+### 3.2 `guitar-tab\py.cmd`（v1.2.5 起可移植，行为冻结）
 
-- 设置 `PYTHONPATH=<guitar-tab>`（保持已有 PYTHONPATH 追加在后）与 `PYTHONUTF8=1`。
-- 首选 `guitar-tab\.venv\Scripts\python.exe`；若 `.venv` 不存在**或其 `import numpy` 失败**，回退到内置运行时：
-  `C:\Users\82072\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe`。
-- 全部参数原样透传；返回子进程退出码；找不到解释器时打印英文错误并以 `9009` 退出。
-- 约束：不得依赖调用者 cwd（用 `%~dp0` 定位），不得写死 `python`（PATH 上的 `py` 是 3.15，见 `docs/ENV.md`）。
+- 设置 `PYTHONPATH=<guitar-tab>`（保持已有 PYTHONPATH 追加在后）与 `PYTHONUTF8=1`，不依赖调用者 cwd（`%~dp0`）。
+- 解释器发现顺序（逐项校验能 `import numpy`，支持环境变量覆盖）：
+  1. `GUITARTAB_PYTHON` / `GT_PYTHON`（`.exe` 路径）；
+  2. 项目 `.venv\Scripts\python.exe`；
+  3. `py.exe -3` / `python.exe`（PATH；**必须显式写 `.exe`**，否则本目录的 `py.cmd` 会因当前目录优先而递归调用自身）；
+  4. DSH 运行时 `%USERPROFILE%\.dsh\dsh-runtimes\*\dependencies\python`（存在才用）。
+- 全部参数原样透传；返回子进程退出码；找不到解释器或 numpy 缺失时打印中文提示并以 `9009` 退出。
+- `GUITARTAB_VERBOSE=1` 时打印最终解释器路径。
+- 约束：脚本中不得出现写死的用户目录；不得依赖 PATH 上 `py` 的具体 Python 版本（本机为 3.15，见 `docs/ENV.md`）。
 
 ### 3.3 `setup_deps.cmd` 与 `requirements.txt`
 
-- `setup_deps.cmd`：`chcp 65001` + 中文输出；创建 `guitar-tab\.venv`（`--system-site-packages`，直接复用内置 numpy），然后 `pip install -r requirements.txt`。
+- `setup_deps.cmd`：自动发现 Python 3（与 §3.2 同序，但不优先 `.venv`），缺失时提示安装；若 `.venv` 不存在则用该解释器创建 `guitar-tab\.venv`（`--system-site-packages`，可复用已有 numpy）；numpy 缺失时 `pip install -r requirements.txt`；`PIP_NO_INDEX=1` 做一次离线一致性自检；最后通过 `backend.audio_io.ffmpeg_path()` 探测 ffmpeg 并打印路径或安装建议（winget/choco/scoop/`GUITARTAB_FFMPEG`）。
 - 支持环境变量 `GT_PIP_INDEX` 指定镜像（默认 PyPI）。
 - **返回码语义**：`0` = 解释器就绪（可选依赖可能因网络缺失，主流程仍可运行）；非 `0` 仅当虚拟环境创建失败。
 - 可选依赖安装失败必须打印中文警告并继续，**不得阻塞**产品运行。
@@ -168,6 +174,8 @@ guitar-tab/
 
 ```text
 guitar-tab\start.cmd            # 等价于 py.cmd run.py，默认打开浏览器
+guitar-tab\start-mobile.cmd     # py.cmd run.py --lan（打印局域网手机地址）
+guitar-tab\start-desktop.cmd    # pythonw desktop.py（桌面版，无控制台）
 guitar-tab\py.cmd run.py        # 手动启动，Ctrl+C 停止
 guitar-tab\py.cmd run.py --no-browser --port 8770
 ```
@@ -754,6 +762,8 @@ guitar-tab\py.cmd -m backend.benchmark --noisy-snr 10 --seconds 30 --clips 3
 | `tests/test_api.py` | health、404/405、415、413（用 `Content-Length` 伪造超大请求）、400（参数/空体）、成功响应 schema、临时目录清理 |
 | `tests/test_ui_static.py` | 前端静态契约（15 条，t7）：必需 DOM id、无 `http(s)://` 外链、无 `cdn`、导出模板关键字段 |
 | `tests/test_frontend_contract.py` | 前端行为契约 + 交付完整性（t10）：README/演示资产/`/assets` 路由、F1 空格防误触、F2 失败清空、F3 文件名边界、F12 `?debug=1` 门控、导出命名与 SPEC 示例一致 |
+| `tests/test_desktop_ui.py` | 桌面版（§17）：纯函数、DPI 缩放常量、截图/示例路径、`--instrument` 帮助文本；不创建 Tk 根窗口 |
+| `tests/test_portability.py` | Windows 移植性（§19）：脚本无 `C:\Users\...` 硬编码、py.exe/pyw.exe 防自递归、ffmpeg 环境变量/目录/项目 tools 发现、APK 构建脚本参数化与 manifest 版本 |
 
 - 测试不得访问网络；音频 fixture 用 `backend.benchmark.synthesize_guitar_note` 在 `tempfile.TemporaryDirectory()` 内现场生成。
 - 测试必须可并行运行（不写固定路径；`artifacts/` 可用但需唯一子目录）。
@@ -784,11 +794,11 @@ guitar-tab\py.cmd -m unittest tests.test_tab.TabTest.test_golden_ascii
 
 ## 10. 可选依赖与可选增强引擎（basic-pitch）
 
-### 10.1 依赖政策（v1.1 修订）
+### 10.1 依赖政策（v1.1 修订，v1.2.5 补充可移植发现）
 
 - **硬依赖**：`numpy`（内置运行时已带 2.3.5）。
 - **可选增强**：`scipy`、`soundfile`、`librosa`（`requirements.txt` 锁定）。缺失时所有公共接口必须自动回退到 numpy + 标准库实现，行为与阈值不变。
-- **外部依赖**：ffmpeg（解码非 WAV；路径见 `docs/ENV.md`），不在 pip 依赖内。
+- **外部依赖**：ffmpeg（解码非 WAV），不在 pip 依赖内。发现顺序：`GUITARTAB_FFMPEG`（可执行文件/目录）→ `FFMPEG` → 项目 `tools/ffmpeg` → PATH → `%LOCALAPPDATA%\Python\bin` → WinGet Links/包目录 → Program Files / chocolatey / scoop → `C:\ffmpeg\bin`；不得写死用户目录。
 - 运行期零网络；`setup_deps.cmd` 仅在首次安装时需要网络。
 - 本机实测：`guitar-tab\.venv` 已按 `--system-site-packages` 创建（复用内置 numpy）；PyPI 下载在时间盒内因网络超时未完成（详见 `docs/ENV.md` 附录）。因此**不得**让任何测试或验收依赖 scipy/librosa 已安装。
 
@@ -877,6 +887,7 @@ v1 完成需同时满足：
 | **v1.2.2** | 2026-12-11 | t14：F1 空格防误触、F2 失败清空、F3 文件名边界（`_basename`/`_clean_filename`）、F5/F6/F7/F15 可访问性与对比度、F8 未知方法 JSON 405、F9 导出统一 stem | t9 评审 15 条 |
 | **v1.2.3** | 2026-12-11 | t10：F4 交付 README + `tests/test_frontend_contract.py` + `assets/demo_riff.wav`；F10 新增 `GET /assets/<file>` 与 demo 回退；F11 播放 API 文档（HTMLAudioElement 播放 / AudioContext 仅解码波形）；F12 `window.GTS` 仅 `?debug=1`；F13 §6.6 `fallback_reason` 示例 + §10.2 补注；F14 `--json` 布尔开关文档；§3.1/§4.6/§9.1/§14 同步 | t9 评审 + t8 验收文档一致性 |
 | **v1.2.4** | 2026-12-13 | ① 新增可选乐器模式 electric/acoustic（§18），全链路 `instrument` 参数、meta 17 键（新增 `instrument`/`instrument_label`）；② 木吉他 effects 标注为纯音色参考并写 warning，和弦/TAB/DSP 复用；③ 调弦新增 dadgad/open_d/open_g（共 7 套），health/tuning 参数同步；④ 前端/桌面/安卓离线三端接入，新增 acoustic demo 与测试，全量 278 项通过 | 用户要求“也可解析木吉他”，并遵循三端同步与旧版删除规则 |
+| **v1.2.5** | 2026-12-13 | 可移植性增量（§19）：`py.cmd`/`setup_deps.cmd` 自动发现 Python 3 并按 `.exe` 探测（防本目录 `py.cmd` 自递归）；`start-desktop.cmd` 发现 pythonw；`audio_io` 统一 ffmpeg 发现；桌面字体回退；`build_apk.ps1` 支持 `GT_ANDROID_BUILD`/`ANDROID_SDK_ROOT`/`JAVA_HOME` 与版本覆盖、读取 manifest、生成 SHA256SUMS；`make_icons.py` 用仓库图标；新增 `tests/test_portability.py`，全量 288 项通过；APK 2.3/versionCode 5 | 用户要求“检查 Windows 环境移植性，并优化”；去用户目录硬编码、换机可用 |
 | 待定 | — | basic-pitch 是否作为增强引擎实现 | 本机时间盒内 TensorFlow 安装未完成，待 captain 决定是否新增任务 |
 
 **关键决策记录**
@@ -1021,3 +1032,34 @@ guitar-tab\py.cmd desktop.py assets\demo_riff.wav --screenshot artifacts\desktop
 
 - 不做木吉他拾音器/箱体/打板/泛音建模；不做复音和弦识别；效果器参数仍为启发式参考，不构建设备级参数。
 
+## 19. 本地增量：Windows 环境可移植性（v1.2.5，向后兼容）
+
+> 本章在 v1.2.4 基础上追加。接口字段、DSP 参数、TAB 规则与 §8.5 阈值完全不变；仅改变“如何找到运行环境与构建工具”。
+
+### 19.1 契约
+
+- **禁止写死用户目录**：`py.cmd`、`setup_deps.cmd`、`start-desktop.cmd`、`start.cmd`、`start-mobile.cmd`、`backend/audio_io.py`、`desktop.py`、`android/build_apk.ps1`、`android/tools/make_icons.py` 均不得出现 `C:\Users\<name>` 形式路径（环境变量与 `%USERPROFILE%` 通配除外）。
+- **Python 解释器发现**（§3.2）：`GUITARTAB_PYTHON`/`GT_PYTHON` → `.venv` → `py.exe -3` → `python.exe` → DSH 运行时；每项必须 `import numpy`；失败时中文提示 + 退出码 `9009`（`setup_deps.cmd` 为 `1`）。
+- **防自递归**：项目根存在 `py.cmd`，cmd 在当前目录优先于 PATH；因此脚本内部探测必须写 `py.exe`/`python.exe`/`pyw.exe`/`pythonw.exe`，不得写裸 `py`/`python`。`tests/test_portability.py` 对此做静态断言。
+- **pythonw 发现**（桌面版）：`GUITARTAB_PYTHONW`/`GT_PYTHONW` → `.venv\Scripts\pythonw.exe` → `pyw.exe -3` → `pythonw.exe` → DSH pythonw；都缺失时回落 `py.cmd desktop.py`（可见控制台）。
+- **ffmpeg 发现**：`GUITARTAB_FFMPEG`（文件或目录；目录取 `ffmpeg.exe`）→ `FFMPEG`（旧变量）→ 项目 `tools/ffmpeg` → PATH → `%LOCALAPPDATA%\Python\bin` → WinGet Links/`Gyan.FFmpeg*` 包目录 → `%ProgramFiles%` → chocolatey → scoop shims → `C:\ffmpeg\bin`。`audio_io.ffmpeg_path()` 返回首个存在候选，失败返回 `None`。
+- **桌面字体回退**：按系统已安装字体列表选（Microsoft YaHei UI → YaHei → Segoe UI → Noto Sans CJK SC → PingFang SC → Arial），全缺时用 TkDefaultFont；等宽字体类似（Consolas → Cascadia Mono → DejaVu Sans Mono → Courier New → monospace）。
+- **Android 构建参数化**：`build_apk.ps1` 支持 `GT_ANDROID_BUILD`（构建根，默认 `%LOCALAPPDATA%\AndroidBuild`）、`ANDROID_SDK_ROOT`/`ANDROID_HOME`、`JAVA_HOME`；在构建根下自动选最新 `build-tools` 与 `platforms`；默认从 `AndroidManifest.xml` 读取 `versionCode`/`versionName`（可被 `GT_ANDROID_VERSION_NAME`/`GT_ANDROID_VERSION_CODE` 覆盖）；输出文件名由版本推导；构建后写 `dist/SHA256SUMS.txt` 并清理 `android/assets/www`。图标脚本默认使用仓库 `guitar.ico`，可 `GUITARTAB_ICON` 覆盖。
+- **文档**：README/`android/README.md` 必须列出上述环境变量与换机步骤，不得再指导用户修改脚本里的本机路径。
+
+### 19.2 测试与验收
+
+- `tests/test_portability.py` 10 项：脚本 token、无用户目录硬编码、`py -3`/`pyw -3` 不存在、ffmpeg 环境变量（文件/目录/旧 `FFMPEG`/项目 tools）、`build_apk.ps1` 参数化 token、manifest/图标脚本可移植。
+- 全量命令不变（§9.2）：当前 **288 项**通过（新增 10 项移植性测试）。
+- 人工冒烟：
+  - 在项目根运行 `setup_deps.cmd` → 3 秒内输出 `Base Python: py.exe -3`、`Python env ok`、ffmpeg 路径、`Dependency setup finished.`；
+  - `py.cmd -c "import numpy"` 从任意 cwd 可用；
+  - `start-desktop.cmd` 启动桌面版；
+  - `build_apk.ps1` 无参数构建出 `dist/GuitarTabStudio-android-2.3-offline.apk`（versionCode 5 / versionName 2.3）。
+- 已验收 APK：9,567,383 字节，SHA-256 `2c7683c61f904d074c8739bf0275773a87dac96e5d80394e01b488d454fb4474`；42 个 zip 条目（31 个 `assets/www/*`、6 个 pyodide 文件、13 个 backend 文件、无测试页）、无 `\` 分隔符；apksigner v2/v3 验证通过。
+
+### 19.3 非目标
+
+- 不做 Linux/macOS 启动脚本（后端已跨平台，但本轮只优化 Windows）。
+- 不自动安装 Python/ffmpeg/JDK/Android SDK（仅发现与提示）；不改变管理员权限要求。
+- 不改变应用功能、HTTP 接口、DSP 参数与验收阈值。

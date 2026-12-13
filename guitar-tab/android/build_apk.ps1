@@ -1,22 +1,80 @@
-# GuitarTab Studio - Android offline APK build script.
-# Usage: powershell -ExecutionPolicy Bypass -File guitar-tab\android\build_apk.ps1
+# GuitarTab Studio - Android offline APK build script (portable).
+#
+# Usage:
+#   powershell -ExecutionPolicy Bypass -File guitar-tab\android\build_apk.ps1
+#
+# Environment overrides:
+#   GT_ANDROID_BUILD   build root (default: %LOCALAPPDATA%\AndroidBuild)
+#   ANDROID_SDK_ROOT   Android SDK root (default: <build root>\sdk)
+#   ANDROID_HOME       fallback SDK root
+#   JAVA_HOME          JDK root (default: <build root>\jdk\<latest> or javac from PATH)
+#   GT_ANDROID_VERSION_NAME / GT_ANDROID_VERSION_CODE  override manifest values
+
 param(
-    [string]$SdkRoot = "C:\Users\82072\AppData\Local\AndroidBuild\sdk",
-    [string]$BuildRoot = "C:\Users\82072\AppData\Local\AndroidBuild"
+    [string]$SdkRoot = $env:ANDROID_SDK_ROOT,
+    [string]$BuildRoot = $env:GT_ANDROID_BUILD,
+    [string]$JavaHome = $env:JAVA_HOME,
+    [string]$VersionName = $env:GT_ANDROID_VERSION_NAME,
+    [string]$VersionCode = $env:GT_ANDROID_VERSION_CODE
 )
 
 $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+if (-not $BuildRoot) {
+    if ($env:ANDROID_BUILD_HOME) { $BuildRoot = $env:ANDROID_BUILD_HOME }
+    elseif ($env:LOCALAPPDATA) { $BuildRoot = Join-Path $env:LOCALAPPDATA "AndroidBuild" }
+    else { $BuildRoot = Join-Path $env:USERPROFILE "AndroidBuild" }
+}
+if (-not $SdkRoot) {
+    if ($env:ANDROID_HOME) { $SdkRoot = $env:ANDROID_HOME }
+    else { $SdkRoot = Join-Path $BuildRoot "sdk" }
+}
+
 $Dist = Join-Path (Split-Path -Parent $ProjectRoot) "dist"
-$AndroidJar = Join-Path $SdkRoot "platforms\android-34\android.jar"
-$BuildTools = Join-Path $SdkRoot "build-tools\34.0.0"
+$Manifest = Join-Path $ProjectRoot "AndroidManifest.xml"
+$manifestText = Get-Content -Raw $Manifest
+
+if (-not $VersionCode) {
+    $VersionCode = [regex]::Match($manifestText, 'android:versionCode="([0-9]+)"').Groups[1].Value
+}
+if (-not $VersionName) {
+    $VersionName = [regex]::Match($manifestText, 'android:versionName="([^"]+)"').Groups[1].Value
+}
+if (-not $VersionCode -or -not $VersionName) { throw "could not read versionCode/versionName from AndroidManifest.xml" }
+
+$Platforms = Join-Path $SdkRoot "platforms"
+if (Test-Path (Join-Path $Platforms "android-34")) {
+    $AndroidJar = Join-Path $Platforms "android-34\android.jar"
+} else {
+    $Platform = Get-ChildItem $Platforms -Directory -ErrorAction Stop | Sort-Object Name -Descending | Select-Object -First 1
+    if (-not $Platform) { throw "no Android platform found under $Platforms (install platforms;android-34)" }
+    $AndroidJar = Join-Path $Platform.FullName "android.jar"
+}
+
+$BuildToolsDir = Join-Path $SdkRoot "build-tools"
+$BuildTools = Get-ChildItem $BuildToolsDir -Directory -ErrorAction Stop | Sort-Object Name -Descending | Select-Object -First 1
+if (-not $BuildTools) { throw "no build-tools found under $BuildToolsDir (install build-tools;34.0.0)" }
+$BuildTools = $BuildTools.FullName
 $Aapt2 = Join-Path $BuildTools "aapt2.exe"
 $D8 = Join-Path $BuildTools "d8.bat"
 $ZipAlign = Join-Path $BuildTools "zipalign.exe"
 $ApkSigner = Join-Path $BuildTools "apksigner.bat"
 $KeyStore = Join-Path $BuildRoot "debug.keystore"
-$JdkRoot = Join-Path $BuildRoot "jdk"
-$JavaHome = Get-ChildItem $JdkRoot -Directory -ErrorAction Stop | Sort-Object Name -Descending | Select-Object -First 1 | ForEach-Object { $_.FullName }
+
+if (-not $JavaHome) {
+    $JdkFolder = Join-Path $BuildRoot "jdk"
+    if (Test-Path $JdkFolder) {
+        $Jdk = Get-ChildItem $JdkFolder -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
+        if ($Jdk) { $JavaHome = $Jdk.FullName }
+    }
+}
+if (-not $JavaHome) {
+    $JavacCommand = Get-Command javac.exe -ErrorAction SilentlyContinue
+    if ($JavacCommand) { $JavaHome = Split-Path -Parent (Split-Path -Parent $JavacCommand.Source) }
+}
+if (-not $JavaHome) { throw "JDK not found. Set JAVA_HOME (JDK 17) or install one under $BuildRoot\jdk." }
+
 $env:JAVA_HOME = $JavaHome
 $env:PATH = "$JavaHome\bin;$env:PATH"
 
@@ -33,8 +91,10 @@ $Work = Join-Path $BuildRoot "apk-work"
 if (Test-Path $Work) { Remove-Item $Work -Recurse -Force }
 New-Item -ItemType Directory -Force $Work, $Dist | Out-Null
 
+$Www = Join-Path $ProjectRoot "assets\www"
 Write-Host "==> stage www assets"
 & (Join-Path $ProjectRoot "stage_www.ps1") -RepoRoot (Split-Path -Parent $ProjectRoot)
+if (-not (Test-Path $Www)) { throw "staged www assets not found: $Www" }
 
 $ResZip = Join-Path $Work "res.zip"
 $BaseApk = Join-Path $Work "base.apk"
@@ -49,7 +109,7 @@ Write-Host "==> aapt2 compile"
 if ($LASTEXITCODE -ne 0) { throw "aapt2 compile failed" }
 
 Write-Host "==> aapt2 link"
-& $Aapt2 link -o $BaseApk -I $AndroidJar --manifest (Join-Path $ProjectRoot "AndroidManifest.xml") -R $ResZip --java $Gen --auto-add-overlay --min-sdk-version 24 --target-sdk-version 34 --version-code 4 --version-name "2.2"
+& $Aapt2 link -o $BaseApk -I $AndroidJar --manifest $Manifest -R $ResZip --java $Gen --auto-add-overlay --min-sdk-version 24 --target-sdk-version 34 --version-code $VersionCode --version-name $VersionName
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed" }
 
 Write-Host "==> javac"
@@ -68,7 +128,6 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $Zip = [System.IO.Compression.ZipFile]::Open($BaseApk, 'Update')
 try {
     [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($Zip, (Join-Path $Dex "classes.dex"), "classes.dex") | Out-Null
-    $Www = Join-Path $ProjectRoot "assets\www"
     $WwwLen = $Www.Length + 1
     Get-ChildItem $Www -Recurse -File | ForEach-Object {
         $rel = $_.FullName.Substring($WwwLen) -replace '\\', '/'
@@ -90,7 +149,7 @@ if (-not (Test-Path $KeyStore)) {
     if ($LASTEXITCODE -ne 0) { throw "keytool failed" }
 }
 
-$OutApk = Join-Path $Dist "GuitarTabStudio-android-2.2-offline.apk"
+$OutApk = Join-Path $Dist ("GuitarTabStudio-android-{0}-offline.apk" -f $VersionName)
 Write-Host "==> apksigner"
 & $ApkSigner sign --ks $KeyStore --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out $OutApk $Aligned
 if ($LASTEXITCODE -ne 0) { throw "apksigner failed" }
@@ -99,4 +158,11 @@ Write-Host "==> verify"
 & $ApkSigner verify --verbose $OutApk
 & $Aapt2 dump badging $OutApk
 $size = (Get-Item $OutApk).Length
+$hash = (Get-FileHash -Algorithm SHA256 $OutApk).Hash.ToLowerInvariant()
 Write-Host ("APK: {0} ({1} bytes)" -f $OutApk, $size)
+Write-Host ("SHA256: {0}" -f $hash)
+$sums = Join-Path $Dist "SHA256SUMS.txt"
+Set-Content -Path $sums -Value ("{0}  {1}" -f $hash, (Split-Path -Leaf $OutApk)) -Encoding ASCII
+
+# Keep the repository clean: staged www assets are reproducible.
+if (Test-Path $Www) { Remove-Item $Www -Recurse -Force -ErrorAction SilentlyContinue }

@@ -1,10 +1,22 @@
 """Generate Android launcher icons for GuitarTab Studio."""
+import os
 from pathlib import Path
 
 from PIL import Image
 
-SOURCE = Path(r"C:\Users\82072\AppData\Local\Programs\GuitarTabStudio\guitar.ico")
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+SOURCE_CANDIDATES = [
+    os.environ.get("GUITARTAB_ICON"),
+    PROJECT_ROOT / "guitar.ico",
+    PROJECT_ROOT / "frontend" / "guitar.ico",
+]
 RES = Path(__file__).resolve().parent.parent / "res"
+
+SOURCE = next((Path(p) for p in SOURCE_CANDIDATES if p and Path(p).is_file()), None)
+if SOURCE is None:
+    raise SystemExit(
+        "guitar.ico not found; pass GUITARTAB_ICON=path\\guitar.ico or place it in the project root"
+    )
 
 src = Image.open(SOURCE)
 sizes = sorted(src.info.get("sizes", []), reverse=True)

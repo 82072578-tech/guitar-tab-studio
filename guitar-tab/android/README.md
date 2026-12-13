@@ -1,12 +1,12 @@
-# GuitarTab Studio · 安卓离线版（APK 2.2）
+# GuitarTab Studio · 安卓离线版（APK 2.3）
 
 本目录是安卓安装包的源码与构建脚本。产物：
 
 ```
-guitar-tab/dist/GuitarTabStudio-android-2.2-offline.apk
+guitar-tab/dist/GuitarTabStudio-android-2.3-offline.apk
 ```
 
-- 包名：`com.guitartab.studio`；versionCode 4 / versionName 2.2
+- 包名：`com.guitartab.studio`；versionCode 5 / versionName 2.3
 - minSdk 24（Android 7.0）/ targetSdk 34；debug 签名（APK Signature Scheme v2/v3）
 - 大小 9,567,383 字节；SHA-256 见 `guitar-tab/dist/SHA256SUMS.txt`
 
@@ -21,12 +21,12 @@ guitar-tab/dist/GuitarTabStudio-android-2.2-offline.apk
 
 ## 2. 安装
 
-1. 把 `GuitarTabStudio-android-2.2-offline.apk` 传到手机（数据线、微信文件传输、网盘均可）。
+1. 把 `GuitarTabStudio-android-2.3-offline.apk` 传到手机（数据线、微信文件传输、网盘均可）。
 2. 在手机上点开 APK，按提示允许「安装未知应用」。
    - APK 使用 **debug 签名**（仅自用/内测）。Play Protect 若提示未知来源，请选择仍要安装。
 3. 安装后桌面出现「GuitarTab Studio」图标，首次打开会花几秒加载内置 Python 引擎（界面会显示「离线引擎 · 本机运行 · 无需电脑」）。
 
-> 旧版 1.0/2.0/2.1 已从 `dist/` 删除；包名相同，安装 2.2 会覆盖旧版。
+> 旧版 1.0/2.0/2.1/2.2 已从 `dist/` 删除；包名相同，安装 2.3 会覆盖旧版。
 
 ## 3. 使用
 
@@ -53,8 +53,15 @@ guitar-tab/dist/GuitarTabStudio-android-2.2-offline.apk
 
 ## 5. 重新构建
 
-构建工具链（本机已安装，非仓库内容）：`C:\Users\82072\AppData\Local\AndroidBuild`
-（Corretto JDK 17 + Android SDK platform-34 / build-tools 34.0.0 + debug.keystore）。
+构建工具链（非仓库内容，需自行安装）：Corretto JDK 17 + Android SDK platform-34 / build-tools 34.0.0 + debug.keystore。
+默认构建根为 `%LOCALAPPDATA%\AndroidBuild`，也可用环境变量覆盖：
+
+```powershell
+# 可选覆盖（示例）
+$env:GT_ANDROID_BUILD = "D:\AndroidBuild"   # 内含 jdk\ 与 sdk\（或 android-sdk\）
+$env:ANDROID_SDK_ROOT = "D:\AndroidBuild\sdk"
+$env:JAVA_HOME = "D:\AndroidBuild\jdk\jdk17.0.21_1"
+```
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File guitar-tab\android\build_apk.ps1
@@ -65,12 +72,14 @@ powershell -ExecutionPolicy Bypass -File guitar-tab\android\build_apk.ps1
 1. `stage_www.ps1`：先清空 `android/assets/www/`，再把 `frontend/`（index.html、styles.css、app.js、offline.js、manifest、图标、demo.wav）、
    `backend/`（含 `constants.py`、`frames.py`、`pipeline.py`、`offline_entry.py`）与 `assets/demo_riff.wav`、`assets/demo_acoustic.wav`
    复制到 `android/assets/www/`，并复制 `pyodide/` 运行时（见下）。
-2. `aapt2 compile/link`（资源 + Manifest，versionCode 4 / versionName 2.2）。
+2. `aapt2 compile/link`（资源 + Manifest，版本从 `AndroidManifest.xml` 读取：versionCode 5 / versionName 2.3；
+   可用 `GT_ANDROID_VERSION_CODE` / `GT_ANDROID_VERSION_NAME` 覆盖）。
 3. `javac`（android.jar）→ `d8` → 写入 `classes.dex`。
 4. 以正斜杠路径把 `assets/www/**` 写入 APK（避免 Windows 下 aapt2 生成反斜杠资源名）。
-5. `zipalign` → `apksigner`（debug keystore）→ 输出 `dist/GuitarTabStudio-android-2.2-offline.apk`。
+5. `zipalign` → `apksigner`（debug keystore）→ 输出 `dist/GuitarTabStudio-android-<version>-offline.apk`，
+   并写入 `dist/SHA256SUMS.txt`；构建结束清理 `android/assets/www/`。
 
-签名证书：`C:\Users\82072\AppData\Local\AndroidBuild\debug.keystore`（`androiddebugkey`，口令 `android`）。
+签名证书：`<GT_ANDROID_BUILD>\debug.keystore`（`androiddebugkey`，口令 `android`）。
 
 ### Pyodide 运行时（离线内置）
 
@@ -93,9 +102,9 @@ powershell -ExecutionPolicy Bypass -File guitar-tab\android\build_apk.ps1
 
 ```powershell
 # 签名
-& "...\build-tools\34.0.0\apksigner.bat" verify --verbose dist\GuitarTabStudio-android-2.2-offline.apk
+& "...\build-tools\34.0.0\apksigner.bat" verify --verbose dist\GuitarTabStudio-android-2.3-offline.apk
 # 清单/版本/权限
-& "...\build-tools\34.0.0\aapt2.exe" dump badging dist\GuitarTabStudio-android-2.2-offline.apk
+& "...\build-tools\34.0.0\aapt2.exe" dump badging dist\GuitarTabStudio-android-2.3-offline.apk
 # 类
 & "...\build-tools\34.0.0\dexdump.exe" classes.dex | findstr "MainActivity AssetServer LocalBridge"
 ```
@@ -116,6 +125,12 @@ powershell -ExecutionPolicy Bypass -File guitar-tab\android\build_apk.ps1
 
 ## 7. 版本记录
 
+- **2.3 移植性增量（2026-12-13）**：构建脚本不再写死本机路径，支持 `GT_ANDROID_BUILD`/`ANDROID_SDK_ROOT`/`ANDROID_HOME`/`JAVA_HOME`；
+  自动选最新 build-tools/platform、从 Manifest 读取并支持覆盖版本、输出名与 SHA256SUMS 自动生成、构建后清理 staging；
+  图标脚本默认使用仓库 `guitar.ico`。APK `dist/GuitarTabStudio-android-2.3-offline.apk`，9,567,383 字节，
+  SHA-256 `2C7683C61F904D074C8739BF0275773A87DAC96E5D80394E01B488D454FB4474`；versionCode 5 / versionName 2.3，
+  minSdk 24 / targetSdk 34，debug v2/v3；内置 Pyodide 0.28.2 + numpy 2.2.5 与 Web 资源（42 条目 / 31 assets，无测试页）；
+  全量 288 项测试通过；旧 `2.2` APK 已删除。
 - **2.2 木吉他/乐器模式（2026-12-13）**：三端同步新增乐器选择（电吉他/木吉他（原声））、7 套调弦（新增 DADGAD / Open D / Open G）、
   内置 `demo_acoustic.wav` 示例与木吉他效果器说明；APK `dist/GuitarTabStudio-android-2.2-offline.apk`，9,567,383 字节，
   SHA-256 `45B22E53CA2BA12C24C2E4DA60F4FDEF72AEDF7AA419516BA44ADC0F298EFE89`；versionCode 4 / versionName 2.2，

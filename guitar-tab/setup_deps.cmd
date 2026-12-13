@@ -1,57 +1,100 @@
 @echo off
-chcp 65001 >nul
-rem ===========================================================================
-rem GuitarTab Studio 依赖安装（可选步骤；契约见 SPEC.md §3.2）
-rem   1) 创建 guitar-tab\.venv（--system-site-packages：直接复用内置 numpy）
-rem   2) 安装 requirements.txt 中锁定的依赖（可用 GT_PIP_INDEX 指定镜像）
-rem   3) 打印版本清单；可选依赖安装失败只警告、不阻塞主流程
-rem 返回码：0 = 解释器就绪（可选依赖可能缺失）；非 0 = 虚拟环境创建失败
-rem ===========================================================================
-setlocal
-for %%I in ("%~dp0.") do set "GT_ROOT=%%~fI"
-set "GT_VENV=%GT_ROOT%\.venv"
-set "GT_PY=%GT_VENV%\Scripts\python.exe"
-set "GT_BUNDLED=C:\Users\82072\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe"
+setlocal EnableExtensions
+rem GuitarTab Studio - optional dependency setup (portable).
+rem Usage: setup_deps.cmd
+rem   Creates .venv if missing, installs requirements.txt, reports ffmpeg status.
 
-echo ============================================================
-echo  GuitarTab Studio 依赖安装
-echo ============================================================
+set "GT_ROOT=%~dp0"
+if "%GT_ROOT:~-1%"=="\" set "GT_ROOT=%GT_ROOT:~0,-1%"
+cd /d "%GT_ROOT%"
+set "PYTHONUTF8=1"
 
-if not exist "%GT_PY%" (
-  echo [1/3] 创建项目虚拟环境：%GT_VENV%
-  if exist "%GT_BUNDLED%" (
-    "%GT_BUNDLED%" -m venv --system-site-packages "%GT_VENV%"
-  ) else (
-    python -m venv --system-site-packages "%GT_VENV%"
-  )
+set "GT_BASE="
+call :try_file "%GUITARTAB_PYTHON%"
+call :try_file "%GT_PYTHON%"
+rem Prefer the DSH runtime when present: it ships numpy, so the new .venv can
+rem reuse it via --system-site-packages and usually needs no network.
+if not defined GT_BASE call :try_dsh
+if not defined GT_BASE call :try_py_launcher
+if not defined GT_BASE call :try_python
+if not defined GT_BASE (
+  echo [GuitarTab] Python 3 was not found.
+  echo [GuitarTab] Install Python 3.10+ from python.org, or set GUITARTAB_PYTHON
+  echo [GuitarTab] to python.exe, then run this script again.
+  exit /b 1
+)
+echo [GuitarTab] Base Python: %GT_BASE%
+
+if not exist ".venv\Scripts\python.exe" (
+  echo [GuitarTab] Creating project virtual environment .venv ...
+  %GT_BASE% -m venv --system-site-packages ".venv"
   if errorlevel 1 (
-    echo [错误] 虚拟环境创建失败，请确认 Python 3.12 可用。
+    echo [GuitarTab] Failed to create .venv.
     exit /b 1
   )
-) else (
-  echo [1/3] 虚拟环境已存在：%GT_VENV%
 )
+set "GT_VENV_PY=%GT_ROOT%\.venv\Scripts\python.exe"
 
-echo [2/3] 安装锁定依赖（首次需联网，可能需要几分钟）...
-set "GT_PIP_ARGS=--disable-pip-version-check --no-input --progress-bar off --timeout 60 --retries 3"
-if defined GT_PIP_INDEX set "GT_PIP_ARGS=%GT_PIP_ARGS% -i %GT_PIP_INDEX%"
-"%GT_PY%" -m pip install %GT_PIP_ARGS% -r "%GT_ROOT%\requirements.txt"
+"%GT_VENV_PY%" -c "import numpy" >nul 2>nul
 if errorlevel 1 (
-  echo [警告] 部分可选依赖安装失败（常见原因：网络受限或镜像缺少对应版本）。
-  echo        主流程会自动回退到“仅 numpy”的内置实现，功能与验收阈值不变。
+  echo [GuitarTab] Installing dependencies from requirements.txt ...
+  "%GT_VENV_PY%" -m pip install --upgrade pip
+  "%GT_VENV_PY%" -m pip install -r requirements.txt
+  if errorlevel 1 (
+    echo [GuitarTab] Dependency installation failed. Check your network/proxy and retry.
+    exit /b 1
+  )
 )
 
-echo [3/3] 依赖版本清单：
-"%GT_PY%" -c "import sys; print('python', sys.version.split()[0]); exec('for m in (\'numpy\',\'scipy\',\'soundfile\',\'librosa\'):\n try:\n  mod=__import__(m)\n  print(m, getattr(mod,\'__version__\',\'?\'))\n except Exception as e:\n  print(m, \'NOT INSTALLED:\', type(e).__name__)')"
+rem Offline consistency check with pinned requirements.
+set "PIP_NO_INDEX=1"
+"%GT_VENV_PY%" -m pip install --no-index --disable-pip-version-check -q -r requirements.txt >nul 2>nul
+set "PIP_NO_INDEX="
+if errorlevel 1 echo [GuitarTab] Warning: requirements are not fully satisfied offline.
 
-where ffmpeg >nul 2>nul
+"%GT_VENV_PY%" -c "import numpy, backend, tests; print('[GuitarTab] Python env ok')"
+
+rem ffmpeg discovery goes through backend (portable; no hardcoded user paths).
+"%GT_VENV_PY%" -c "from backend.audio_io import ffmpeg_path; p=ffmpeg_path(); print('[GuitarTab] ffmpeg:', p or 'NOT FOUND'); raise SystemExit(0 if p else 2)"
 if errorlevel 1 (
-  echo [提示] 未在 PATH 上找到 ffmpeg；后端会自动使用内置路径
-  echo        C:\Users\82072\AppData\Local\Python\bin\ffmpeg.exe（见 docs\ENV.md）。
-) else (
-  echo ffmpeg: 已在 PATH 中
+  echo [GuitarTab] ffmpeg was not found. Install one of:
+  echo   winget install Gyan.FFmpeg
+  echo   choco install ffmpeg
+  echo   scoop install ffmpeg
+  echo   or set GUITARTAB_FFMPEG to ffmpeg.exe
+  echo [GuitarTab] Without ffmpeg, WAV analysis still works; other formats need it.
 )
 
-echo.
-echo 完成。下一步：guitar-tab\start.cmd
+echo [GuitarTab] Dependency setup finished.
+exit /b 0
+
+:try_file
+if defined GT_BASE exit /b 0
+if "%~1"=="" exit /b 0
+if exist "%~1" set GT_BASE="%~1"
+exit /b 0
+
+:try_py_launcher
+rem Use py.exe (not "py"): in this folder a bare "py" would resolve to py.cmd
+rem itself and recurse while the project launcher is being probed.
+where py.exe >nul 2>nul
+if errorlevel 1 exit /b 0
+py.exe -3 -c "import sys" >nul 2>nul
+if errorlevel 1 exit /b 0
+set "GT_BASE=py.exe -3"
+exit /b 0
+
+:try_python
+where python.exe >nul 2>nul
+if errorlevel 1 exit /b 0
+set "GT_BASE=python.exe"
+exit /b 0
+
+:try_dsh
+for /d %%D in ("%USERPROFILE%\.dsh\dsh-runtimes\*") do (
+  if not defined GT_BASE if exist "%%~D\dependencies\python\python.exe" (
+    "%%~D\dependencies\python\python.exe" -c "import numpy" >nul 2>nul
+    if not errorlevel 1 set GT_BASE="%%~D\dependencies\python\python.exe"
+  )
+)
 exit /b 0

@@ -23,6 +23,7 @@ import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
+from tkinter import font as tkfont
 
 from backend.audio_io import AudioDecodeError, SUPPORTED_EXTS, load_audio
 from backend.constants import DEFAULT_INSTRUMENT, INSTRUMENTS
@@ -53,6 +54,38 @@ PANEL_DARK = "#0d141d"
 
 FONT = "Microsoft YaHei UI"
 MONO_FONT = "Consolas"
+
+_UI_FONT_CANDIDATES = (
+    "Microsoft YaHei UI",
+    "Microsoft YaHei",
+    "Segoe UI",
+    "Noto Sans CJK SC",
+    "PingFang SC",
+    "Arial",
+)
+_MONO_FONT_CANDIDATES = (
+    "Consolas",
+    "Cascadia Mono",
+    "Cascadia Code",
+    "DejaVu Sans Mono",
+    "Courier New",
+    "monospace",
+)
+
+
+def _pick_font_family(root: tk.Misc, candidates: tuple[str, ...]) -> str:
+    """选择本机可用的字体族，找不到时退回 Tk 默认字体族。"""
+    try:
+        families = set(tkfont.families(root))
+    except tk.TclError:
+        families = set()
+    for name in candidates:
+        if name in families:
+            return name
+    try:
+        return tkfont.nametofont("TkDefaultFont").actual("family")
+    except tk.TclError:
+        return "TkDefaultFont"
 
 NOTE_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 
@@ -263,6 +296,9 @@ class DesktopApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.scale = _detect_ui_scale(root)
+        global FONT, MONO_FONT
+        FONT = _pick_font_family(root, _UI_FONT_CANDIDATES)
+        MONO_FONT = _pick_font_family(root, _MONO_FONT_CANDIDATES)
         self.audio_path: Path | None = None
         self.result: dict | None = None
         self.busy = False

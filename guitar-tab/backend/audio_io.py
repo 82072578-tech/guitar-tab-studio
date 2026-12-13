@@ -42,26 +42,75 @@ class AudioDecodeError(Exception):
 # ffmpeg 定位与调用
 # ---------------------------------------------------------------------------
 
-def _candidate_ffmpeg_paths() -> list[str]:
-    """按 SPEC §4.1 的顺序给出 ffmpeg 候选路径。"""
+def _env_ffmpeg_candidates() -> list[str]:
+    """读取 GUITARTAB_FFMPEG / FFMPEG（可指向可执行文件、目录或命令名）。"""
     candidates: list[str] = []
-    # 1) 本机固定安装路径（docs/ENV.md 实测位置）
-    candidates.append(r"C:\Users\82072\AppData\Local\Python\bin\ffmpeg.exe")
-    # 同一路径的可移植写法（其他 Windows 账户仍可用）
-    local_appdata = os.environ.get("LOCALAPPDATA")
-    if local_appdata:
-        candidates.append(os.path.join(local_appdata, "Python", "bin", "ffmpeg.exe"))
-    # 2) PATH 上的 ffmpeg
+    for variable in ("GUITARTAB_FFMPEG", "FFMPEG"):
+        value = (os.environ.get(variable) or "").strip().strip('"')
+        if not value:
+            continue
+        path = Path(value).expanduser()
+        candidates.append(str(path))
+        if path.is_dir():
+            candidates.append(str(path / "ffmpeg.exe"))
+            candidates.append(str(path / "bin" / "ffmpeg.exe"))
+        which = shutil.which(value)
+        if which:
+            candidates.append(which)
+    return candidates
+
+
+def _candidate_ffmpeg_paths() -> list[str]:
+    """按可移植顺序给出 ffmpeg 候选路径（不写死任何用户目录）。"""
+    candidates: list[str] = _env_ffmpeg_candidates()
+
+    # 1) 随项目携带的便携版（解压后即可用）。
+    project_root = Path(__file__).resolve().parents[1]
+    for relative in (
+        "tools/ffmpeg/bin/ffmpeg.exe",
+        "tools/ffmpeg/ffmpeg.exe",
+        "tools/ffmpeg.exe",
+    ):
+        candidates.append(str(project_root / relative))
+
+    # 2) PATH。
     found = shutil.which("ffmpeg")
     if found:
         candidates.append(found)
-    # 3) 环境变量 FFMPEG（可指向可执行文件或目录名）
-    env_value = os.environ.get("FFMPEG")
-    if env_value:
-        candidates.append(env_value)
-        env_found = shutil.which(env_value)
-        if env_found:
-            candidates.append(env_found)
+
+    # 3) 常见 Windows 安装位置（winget / scoop / choco / 官方 zip）。
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if local_appdata:
+        base = Path(local_appdata)
+        candidates.extend(
+            [
+                str(base / "Python" / "bin" / "ffmpeg.exe"),
+                str(base / "Microsoft" / "WinGet" / "Links" / "ffmpeg.exe"),
+                str(base / "Programs" / "ffmpeg" / "bin" / "ffmpeg.exe"),
+            ]
+        )
+        try:
+            for match in (base / "Microsoft" / "WinGet" / "Packages").glob(
+                "Gyan.FFmpeg*/**/bin/ffmpeg.exe"
+            ):
+                candidates.append(str(match))
+        except OSError:
+            pass
+
+    for variable in ("ProgramFiles", "ProgramFiles(x86)"):
+        base = os.environ.get(variable)
+        if base:
+            candidates.append(str(Path(base) / "ffmpeg" / "bin" / "ffmpeg.exe"))
+
+    program_data = os.environ.get("ProgramData")
+    if program_data:
+        candidates.append(str(Path(program_data) / "chocolatey" / "bin" / "ffmpeg.exe"))
+    user_profile = os.environ.get("USERPROFILE")
+    if user_profile:
+        candidates.append(str(Path(user_profile) / "scoop" / "shims" / "ffmpeg.exe"))
+
+    if os.name == "nt":
+        candidates.append(r"C:\ffmpeg\bin\ffmpeg.exe")
     return candidates
 
 
@@ -142,7 +191,7 @@ def decode_to_wav(src_path: str, dst_dir: str, sample_rate: int = SR) -> str:
     ffmpeg = ffmpeg_path()
     if ffmpeg is None:
         raise AudioDecodeError(
-            "未找到 ffmpeg：请安装 ffmpeg 并加入 PATH，或设置环境变量 FFMPEG 指向 ffmpeg.exe。"
+            "未找到 ffmpeg：请安装 ffmpeg 并加入 PATH，或设置环境变量 GUITARTAB_FFMPEG / FFMPEG 指向 ffmpeg.exe。"
             "（仅 .wav 可用标准库读取，其他格式必须依赖 ffmpeg）"
         )
 
@@ -359,7 +408,7 @@ def probe_duration(path: str) -> float:
 
     if ffmpeg_path() is None:
         raise AudioDecodeError(
-            "未找到 ffmpeg，无法探测非 WAV 音频时长；请安装 ffmpeg 或设置环境变量 FFMPEG。"
+            "未找到 ffmpeg，无法探测非 WAV 音频时长；请安装 ffmpeg 或设置环境变量 GUITARTAB_FFMPEG / FFMPEG。"
         )
     with tempfile.TemporaryDirectory(prefix="guitartab-probe-") as tmp_dir:
         wav_path = decode_to_wav(str(src), tmp_dir, SR)
