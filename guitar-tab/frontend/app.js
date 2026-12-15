@@ -63,6 +63,11 @@
     noise_gate: '噪声门',
   };
   const COLLAPSE_STORAGE_KEY = 'gts-collapsed-cards';
+  const SAMPLE_HISTORY_LIMIT = 5;
+  const SAMPLE_DB_NAME = 'gts-samples';
+  const SAMPLE_DB_VERSION = 1;
+  const SAMPLE_STORE_NAME = 'samples';
+  let sampleDbPromise = null;
 
   // 调试接口 window.GTS 仅在 `?debug=1` 时挂载（t10 F12；README「调试」章节）。
   function isDebugMode() {
@@ -97,6 +102,7 @@
     rafId: 0,
     recordSession: null,
     recordTimer: 0,
+    history: [],
   };
 
   let els = {};
@@ -1472,7 +1478,191 @@
 
   /* ------------------------------------------------------------------ 文件流 */
 
-  function handleFile(file) {
+  /* ---------------------------------------------------- 样本历史（IndexedDB） */
+
+  function openSampleDb() {
+    if (!('indexedDB' in window)) return Promise.resolve(null);
+    if (sampleDbPromise) return sampleDbPromise;
+    sampleDbPromise = new Promise(function (resolve) {
+      let request;
+      try {
+        request = window.indexedDB.open(SAMPLE_DB_NAME, SAMPLE_DB_VERSION);
+      } catch (error) {
+        resolve(null);
+        return;
+      }
+      request.onupgradeneeded = function () {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(SAMPLE_STORE_NAME)) {
+          db.createObjectStore(SAMPLE_STORE_NAME, { keyPath: 'id' });
+        }
+      };
+      request.onsuccess = function () { resolve(request.result); };
+      request.onerror = function () { resolve(null); };
+      request.onblocked = function () { resolve(null); };
+    });
+    return sampleDbPromise;
+  }
+
+  function historyIdFor(file) {
+    return String(file.name) + '|' + String(file.size);
+  }
+
+  function readAllSamples(db) {
+    return new Promise(function (resolve) {
+      try {
+        const request = db.transaction(SAMPLE_STORE_NAME, 'readonly').objectStore(SAMPLE_STORE_NAME).getAll();
+        request.onsuccess = function () { resolve(Array.isArray(request.result) ? request.result : []); };
+        request.onerror = function () { resolve([]); };
+      } catch (error) {
+        resolve([]);
+      }
+    });
+  }
+
+  function writeSampleStore(db, action) {
+    return new Promise(function (resolve) {
+      try {
+        const tx = db.transaction(SAMPLE_STORE_NAME, 'readwrite');
+        action(tx.objectStore(SAMPLE_STORE_NAME));
+        tx.oncomplete = function () { resolve(true); };
+        tx.onerror = function () { resolve(false); };
+        tx.onabort = function () { resolve(false); };
+      } catch (error) {
+        resolve(false);
+      }
+    });
+  }
+
+  function sortSamples(items) {
+    return (items || []).filter(function (item) {
+      return item && item.id && item.blob;
+    }).sort(function (a, b) {
+      return (Number(b.savedAt) || 0) - (Number(a.savedAt) || 0);
+    });
+  }
+
+  function listSampleHistory() {
+    return openSampleDb().then(function (db) {
+      if (!db) return [];
+      return readAllSamples(db).then(sortSamples);
+    }).catch(function () { return []; });
+  }
+
+  function saveSampleHistory(file) {
+    return openSampleDb().then(function (db) {
+      if (!db) return false;
+      const entry = {
+        id: historyIdFor(file),
+        name: file.name,
+        size: file.size,
+        type: file.type || 'audio/wav',
+        savedAt: Date.now(),
+        blob: file,
+      };
+      return writeSampleStore(db, function (store) { store.put(entry); }).then(function (ok) {
+        if (!ok) return false;
+        return readAllSamples(db).then(function (items) {
+          const stale = sortSamples(items).slice(SAMPLE_HISTORY_LIMIT);
+          if (!stale.length) return true;
+          return writeSampleStore(db, function (store) {
+            stale.forEach(function (item) { store.delete(item.id); });
+          });
+        });
+      });
+    }).catch(function () { return false; });
+  }
+
+  function deleteSampleHistory(id) {
+    return openSampleDb().then(function (db) {
+      if (!db) return false;
+      return writeSampleStore(db, function (store) { store.delete(id); });
+    }).catch(function () { return false; });
+  }
+
+  function getSampleHistory(id) {
+    return openSampleDb().then(function (db) {
+      if (!db) return null;
+      return new Promise(function (resolve) {
+        try {
+          const request = db.transaction(SAMPLE_STORE_NAME, 'readonly').objectStore(SAMPLE_STORE_NAME).get(id);
+          request.onsuccess = function () { resolve(request.result || null); };
+          request.onerror = function () { resolve(null); };
+        } catch (error) {
+          resolve(null);
+        }
+      });
+    }).catch(function () { return null; });
+  }
+
+  function renderSampleHistory(entries) {
+    state.history = entries || [];
+    if (els.sampleHistoryBadge) els.sampleHistoryBadge.textContent = state.history.length + '/' + SAMPLE_HISTORY_LIMIT;
+    if (!els.sampleHistoryList) return;
+    els.sampleHistoryList.textContent = '';
+    if (els.sampleHistoryEmpty) els.sampleHistoryEmpty.hidden = state.history.length > 0;
+    state.history.forEach(function (entry) {
+      const item = document.createElement('li');
+      item.className = 'sample-history-item';
+      const load = document.createElement('button');
+      load.type = 'button';
+      load.className = 'sample-history-load';
+      load.setAttribute('data-history-id', entry.id);
+      load.setAttribute('aria-label', '载入历史样本 ' + entry.name);
+      const name = document.createElement('span');
+      name.className = 'sample-history-name';
+      name.textContent = entry.name;
+      const meta = document.createElement('span');
+      meta.className = 'sample-history-meta';
+      meta.textContent = formatBytes(entry.size);
+      load.appendChild(name);
+      load.appendChild(meta);
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'sample-history-delete';
+      remove.setAttribute('data-history-id', entry.id);
+      remove.setAttribute('aria-label', '删除历史样本 ' + entry.name);
+      remove.title = '从历史记录中删除';
+      remove.textContent = '×';
+      item.appendChild(load);
+      item.appendChild(remove);
+      els.sampleHistoryList.appendChild(item);
+    });
+  }
+
+  function refreshSampleHistory() {
+    return listSampleHistory().then(function (entries) {
+      renderSampleHistory(entries);
+      return entries;
+    });
+  }
+
+  function loadHistorySample(id) {
+    if (state.busy) {
+      setStatus('正在分析中，请稍候再载入历史样本…');
+      return Promise.resolve({ ok: false, message: 'busy' });
+    }
+    return getSampleHistory(id).then(function (entry) {
+      if (!entry || !entry.blob) {
+        showError('历史样本已不存在，可能已被浏览器清理。');
+        return refreshSampleHistory();
+      }
+      const file = new File([entry.blob], entry.name || 'history.wav', { type: entry.type || 'audio/wav' });
+      return handleFile(file, { skipHistory: true });
+    });
+  }
+
+  function removeHistorySample(id) {
+    return deleteSampleHistory(id).then(function (ok) {
+      return refreshSampleHistory().then(function () {
+        if (ok) showToast('已从历史记录删除');
+        return ok;
+      });
+    });
+  }
+
+  function handleFile(file, options) {
+    const opts = options || {};
     if (!file) return Promise.resolve({ ok: false, message: 'empty' });
     if (state.busy) {
       setStatus('正在分析中，请稍候再选择新文件…');
@@ -1497,6 +1687,11 @@
     state.file = file;
     state.peaks = null;
     state.duration = 0;
+    if (!opts.skipHistory) {
+      saveSampleHistory(file).then(function (saved) {
+        if (saved) refreshSampleHistory();
+      });
+    }
     resetResults();
     drawWaveform();
     if (els.fileRow) els.fileRow.hidden = false;
@@ -1549,7 +1744,7 @@
         }
         return response.blob().then(function (blob) {
           const file = new File([blob], demoName, { type: blob.type || 'audio/wav' });
-          return handleFile(file);
+          return handleFile(file, { skipHistory: true });
         });
       });
     }
@@ -1856,6 +2051,15 @@
     document.addEventListener('dragover', function (event) { event.preventDefault(); });
     document.addEventListener('drop', function (event) { event.preventDefault(); });
     if (els.btnSample) els.btnSample.addEventListener('click', function () { loadDemo(); });
+    if (els.sampleHistoryList) {
+      els.sampleHistoryList.addEventListener('click', function (event) {
+        const target = event.target && event.target.closest ? event.target.closest('button[data-history-id]') : null;
+        if (!target) return;
+        const id = target.getAttribute('data-history-id');
+        if (target.classList.contains('sample-history-delete')) removeHistorySample(id);
+        else loadHistorySample(id);
+      });
+    }
     if (els.btnRecord) els.btnRecord.addEventListener('click', function () { startRecording(); });
     if (els.btnTranscribe) els.btnTranscribe.addEventListener('click', function () {
       requestTranscribe({ reason: 'button' });
@@ -2007,6 +2211,14 @@
       copy: copyTabText,
       hideError: hideError,
       refreshHealth: refreshHealth,
+      history: function () {
+        return state.history.map(function (item) {
+          return { id: item.id, name: item.name, size: item.size, savedAt: item.savedAt };
+        });
+      },
+      refreshHistory: refreshSampleHistory,
+      loadHistorySample: loadHistorySample,
+      removeHistorySample: removeHistorySample,
     };
   }
 
@@ -2029,6 +2241,10 @@
       btnSample: $('btn-sample'),
       btnRecord: $('btn-record'),
       recordStatus: $('record-status'),
+      sampleHistory: $('sample-history'),
+      sampleHistoryBadge: $('sample-history-badge'),
+      sampleHistoryList: $('sample-history-list'),
+      sampleHistoryEmpty: $('sample-history-empty'),
       btnTranscribe: $('btn-transcribe'),
       uploadHint: $('upload-hint'),
       instrument: $('instrument'),
@@ -2095,6 +2311,7 @@
     fillCapoOptions();
     bindEvents();
     initCollapsibleCards();
+    refreshSampleHistory();
     if (window.isSecureContext === false) {
       const hostName = window.location.hostname;
       if (hostName && hostName !== 'localhost' && hostName !== '127.0.0.1' && els.uploadHint) {

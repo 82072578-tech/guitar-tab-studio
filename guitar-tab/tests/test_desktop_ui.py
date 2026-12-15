@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -244,6 +245,81 @@ class SkeletonTest(unittest.TestCase):
                 os.environ.pop("GUITARTAB_UI_SCALE", None)
             else:
                 os.environ["GUITARTAB_UI_SCALE"] = previous
+
+
+class SampleHistoryTest(unittest.TestCase):
+    """桌面版样本历史：最多 5 个、最新在前、去重、删除、缺失记录清理。"""
+
+    def _write(self, folder: Path, name: str, payload: bytes) -> Path:
+        path = folder / name
+        path.write_bytes(payload)
+        return path
+
+    def test_remember_sample_keeps_five_newest(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            sources = root / "sources"
+            sources.mkdir()
+            history = root / "history"
+            for index in range(1, 7):
+                path = self._write(sources, f"sample-{index}.wav", b"RIFF" + bytes([index]) * 16)
+                entries = desktop.remember_sample(path, history)
+            self.assertEqual(len(entries), 5)
+            self.assertEqual(entries[0]["name"], "sample-6.wav")
+            self.assertEqual([item["name"] for item in entries], [f"sample-{i}.wav" for i in range(6, 1, -1)])
+            self.assertEqual(len([p for p in history.glob("*.wav")]), 5)
+            self.assertTrue((history / "index.json").is_file())
+            self.assertFalse((history / entries[-1]["stored"]).name.startswith("sample-1"))
+            for entry in entries:
+                self.assertTrue(desktop.history_entry_path(entry, history).is_file())
+
+    def test_remember_sample_dedupes_name_and_size(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            first = self._write(root, "demo.wav", b"RIFF" + b"\x01" * 32)
+            second_dir = root / "other"
+            second_dir.mkdir()
+            second = self._write(second_dir, "demo.wav", b"RIFF" + b"\x01" * 32)
+            history = root / "history"
+            desktop.remember_sample(first, history)
+            entries = desktop.remember_sample(second, history)
+            self.assertEqual(len(entries), 1)
+            self.assertEqual(entries[0]["name"], "demo.wav")
+            self.assertEqual(len(list(history.glob("*.wav"))), 1)
+
+    def test_delete_sample_removes_file_and_record(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = self._write(root, "take.wav", b"RIFF" + b"\x02" * 24)
+            history = root / "history"
+            entries = desktop.remember_sample(path, history)
+            stored = desktop.history_entry_path(entries[0], history)
+            self.assertTrue(stored.is_file())
+            remaining = desktop.delete_sample(entries[0]["id"], history)
+            self.assertEqual(remaining, [])
+            self.assertFalse(stored.exists())
+            self.assertEqual(desktop.load_history(history), [])
+
+    def test_load_history_drops_missing_files(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            first = self._write(root, "keep.wav", b"RIFF" + b"\x03" * 20)
+            second = self._write(root, "gone.wav", b"RIFF" + b"\x04" * 20)
+            history = root / "history"
+            desktop.remember_sample(first, history)
+            entries = desktop.remember_sample(second, history)
+            gone = next(entry for entry in entries if entry["name"] == "gone.wav")
+            desktop.history_entry_path(gone, history).unlink()
+            loaded = desktop.load_history(history)
+            self.assertEqual([entry["name"] for entry in loaded], ["keep.wav"])
+            self.assertEqual(desktop.load_history(history), loaded)
+
+    def test_missing_source_is_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            history = Path(temp) / "history"
+            entries = desktop.remember_sample(Path(temp) / "missing.wav", history)
+            self.assertEqual(entries, [])
+            self.assertFalse(history.exists())
 
 
 if __name__ == "__main__":

@@ -15,11 +15,14 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
 import time
+import uuid
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -39,6 +42,7 @@ APP_VERSION = "1.0.0-desktop"
 PROJECT_ROOT = Path(__file__).resolve().parent
 PREVIEW_NOTES = 5          # 音符列表默认只显示前 5 行（“常态折叠一部分”）
 MAX_FILE_BYTES = 64 * 1024 * 1024
+HISTORY_LIMIT = 5          # 最近选择的音频样本最多保存 5 个
 
 BG = "#0a0e14"
 PANEL = "#121923"
@@ -285,6 +289,141 @@ def fretboard_points(tab: dict | None) -> list[tuple[int, int]]:
     return points
 
 
+def history_directory() -> Path:
+    """样本历史目录：可用 ``GUITARTAB_HOME`` 覆盖，默认在用户数据目录下。"""
+    override = os.environ.get("GUITARTAB_HOME")
+    if override:
+        return Path(override).expanduser() / "history"
+    if sys.platform.startswith("win"):
+        local = os.environ.get("LOCALAPPDATA")
+        base = Path(local) if local else Path.home() / "AppData" / "Local"
+        return base / "GuitarTabStudio" / "history"
+    xdg = os.environ.get("XDG_DATA_HOME")
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".local" / "share"
+    return base / "GuitarTabStudio" / "history"
+
+
+def _history_index_path(directory: Path) -> Path:
+    return Path(directory) / "index.json"
+
+
+def _write_history_index(directory: Path, entries: list[dict]) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    index_path = _history_index_path(directory)
+    temp_path = index_path.with_name(index_path.name + ".tmp")
+    temp_path.write_text(json.dumps(entries, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(temp_path, index_path)
+
+
+def load_history(directory: Path | str | None = None) -> list[dict]:
+    """读取样本历史（最新在前），清理缺失文件记录并裁剪到上限。"""
+    folder = Path(directory) if directory else history_directory()
+    try:
+        raw = json.loads(_history_index_path(folder).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(raw, list):
+        return []
+    entries: list[dict] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        sample_id = item.get("id")
+        stored = item.get("stored")
+        if not isinstance(sample_id, str) or not isinstance(stored, str) or not sample_id or not stored:
+            continue
+        if not (folder / stored).is_file():
+            continue
+        entries.append(item)
+    entries = entries[:HISTORY_LIMIT]
+    if entries != raw:
+        try:
+            _write_history_index(folder, entries)
+        except OSError:
+            pass
+    return entries
+
+
+def history_entry_path(entry: dict, directory: Path | str | None = None) -> Path:
+    folder = Path(directory) if directory else history_directory()
+    return folder / str(entry.get("stored", ""))
+
+
+def remember_sample(
+    path: Path | str,
+    directory: Path | str | None = None,
+    limit: int = HISTORY_LIMIT,
+) -> list[dict]:
+    """把一个音频样本副本保存进历史（最多 ``limit`` 个，最新在前）。"""
+    source = Path(path)
+    folder = Path(directory) if directory else history_directory()
+    entries = load_history(folder)
+    try:
+        size = source.stat().st_size
+        if not source.is_file():
+            return entries
+    except OSError:
+        return entries
+    sample_id = uuid.uuid4().hex[:12]
+    suffix = source.suffix.lower() or ".bin"
+    stored = f"{sample_id}{suffix}"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, folder / stored)
+    except OSError:
+        return entries
+    kept: list[dict] = []
+    for entry in entries:
+        if entry.get("name") == source.name and int(entry.get("size", -1)) == int(size):
+            try:
+                (folder / str(entry.get("stored", ""))).unlink()
+            except OSError:
+                pass
+        else:
+            kept.append(entry)
+    entries = kept
+    entries.insert(
+        0,
+        {
+            "id": sample_id,
+            "name": source.name,
+            "size": int(size),
+            "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "stored": stored,
+        },
+    )
+    for dropped in entries[limit:]:
+        try:
+            (folder / str(dropped.get("stored", ""))).unlink()
+        except OSError:
+            pass
+    entries = entries[:limit]
+    try:
+        _write_history_index(folder, entries)
+    except OSError:
+        pass
+    return entries
+
+
+def delete_sample(sample_id: str, directory: Path | str | None = None) -> list[dict]:
+    """删除一条历史样本（文件 + 记录），返回剩余列表。"""
+    folder = Path(directory) if directory else history_directory()
+    kept: list[dict] = []
+    for entry in load_history(folder):
+        if entry.get("id") == sample_id:
+            try:
+                (folder / str(entry.get("stored", ""))).unlink()
+            except OSError:
+                pass
+        else:
+            kept.append(entry)
+    try:
+        _write_history_index(folder, kept)
+    except OSError:
+        pass
+    return kept
+
+
 # ---------------------------------------------------------------------------
 # 桌面主窗口
 # ---------------------------------------------------------------------------
@@ -311,6 +450,9 @@ class DesktopApp:
         self._worker: threading.Thread | None = None
 
         self._full_note_rows: list[tuple[str, ...]] = []
+        self.history_dir = history_directory()
+        self.history_entries = load_history(self.history_dir)
+        self._history_paths: list[Path] = []
 
         self.root.title(APP_TITLE)
         self.root.configure(bg=BG)
@@ -320,6 +462,7 @@ class DesktopApp:
         self._init_vars()
         self._init_style()
         self._build_layout()
+        self._refresh_history_ui()
         self._bind_events()
         self._clear_results()
         self._set_status("就绪：打开音频或载入示例，然后点击「开始分析」。")
@@ -367,6 +510,8 @@ class DesktopApp:
         self.capo_var = tk.StringVar(value="0 品（无）")
         self.quantize_var = tk.StringVar(value=QUANTIZE_ITEMS[0][0])
         self.bpm_var = tk.StringVar(value="")
+        self.history_var = tk.StringVar(value="")
+        self.history_count_var = tk.StringVar(value=f"历史 0/{HISTORY_LIMIT}")
         self.notes_title_var = tk.StringVar(value="音符")
         self.notes_toggle_var = tk.StringVar(value="展开全部")
         self.chord_key_var = tk.StringVar(value="调性：—")
@@ -613,6 +758,15 @@ class DesktopApp:
         body = audio_card._body  # type: ignore[attr-defined]
         tk.Label(body, textvariable=self.file_var, bg=PANEL, fg=TEXT, anchor="w", font=(FONT, 10, "bold"), wraplength=250).pack(fill="x")
         tk.Label(body, textvariable=self.file_meta_var, bg=PANEL, fg=MUTED, anchor="w", font=(FONT, 8), wraplength=250, justify="left").pack(fill="x", pady=(4, 0))
+        hist_row = tk.Frame(body, bg=PANEL)
+        hist_row.pack(fill="x", pady=(8, 0))
+        tk.Label(hist_row, textvariable=self.history_count_var, bg=PANEL, fg=MUTED, font=(FONT, 8)).pack(side="left")
+        self.history_box = ttk.Combobox(hist_row, textvariable=self.history_var, state="readonly", width=12, values=())
+        self.history_box.pack(side="left", fill="x", expand=True, padx=(6, 0))
+        self.history_load_btn = self._mini_button(hist_row, "载入", self.history_load_selected)
+        self.history_load_btn.pack(side="left", padx=(6, 0))
+        self.history_delete_btn = self._mini_button(hist_row, "删除", self.history_delete_selected)
+        self.history_delete_btn.pack(side="left", padx=(4, 0))
 
         params_card = self._make_card(side, "2 · 参数")
         params_card.grid(row=1, column=0, sticky="ew", pady=(0, 8))
@@ -867,6 +1021,60 @@ class DesktopApp:
         outer._body = body  # type: ignore[attr-defined]
         return outer
 
+    def _mini_button(self, parent: tk.Widget, text: str, command) -> tk.Button:
+        """卡片内的小号扁平按钮（历史「载入 / 删除」等）。"""
+        return tk.Button(
+            parent,
+            text=text,
+            command=command,
+            bg=CARD,
+            fg=TEXT,
+            activebackground=BORDER,
+            activeforeground=TEXT,
+            relief="flat",
+            bd=0,
+            font=(FONT, 8),
+            padx=6,
+            pady=2,
+            cursor="hand2",
+            highlightthickness=0,
+        )
+
+    # -- 样本历史 --------------------------------------------------------
+
+    def _refresh_history_ui(self) -> None:
+        entries = self.history_entries
+        values = [f"{entry.get('name', '?')} · {format_file_size(entry.get('size'))}" for entry in entries]
+        self._history_paths = [history_entry_path(entry, self.history_dir) for entry in entries]
+        self.history_box.configure(values=values, state="readonly" if values else "disabled")
+        if self.history_var.get() not in values:
+            self.history_var.set(values[0] if values else "")
+        state = "normal" if values else "disabled"
+        self.history_load_btn.configure(state=state)
+        self.history_delete_btn.configure(state=state)
+        self.history_count_var.set(f"历史 {len(entries)}/{HISTORY_LIMIT}")
+
+    def history_load_selected(self) -> None:
+        index = self.history_box.current()
+        if index < 0 or index >= len(self._history_paths):
+            return
+        path = self._history_paths[index]
+        if not path.is_file():
+            self.history_entries = load_history(self.history_dir)
+            self._refresh_history_ui()
+            self._set_status("该历史样本文件已不存在，已从记录移除。")
+            return
+        self.load_path(path, auto_analyze=True, remember=False)
+
+    def history_delete_selected(self) -> None:
+        index = self.history_box.current()
+        if index < 0 or index >= len(self.history_entries):
+            return
+        entry = self.history_entries[index]
+        self.history_entries = delete_sample(str(entry.get("id", "")), self.history_dir)
+        self._refresh_history_ui()
+        self._set_status(f"已删除历史样本：{entry.get('name', '')}")
+
     # -- 事件 ------------------------------------------------------------
 
     def _bind_events(self) -> None:
@@ -900,9 +1108,9 @@ class DesktopApp:
                 parent=self.root,
             )
             return
-        self.load_path(path, auto_analyze=True)
+        self.load_path(path, auto_analyze=True, remember=False)
 
-    def load_path(self, path: Path, auto_analyze: bool = False) -> None:
+    def load_path(self, path: Path, auto_analyze: bool = False, remember: bool = True) -> None:
         suffix = path.suffix.lower()
         if suffix not in SUPPORTED_EXTS:
             messagebox.showerror("格式不支持", f"不支持的文件类型：{suffix or '（无扩展名）'}。\n支持 wav / mp3 / flac / m4a / ogg / webm。", parent=self.root)
@@ -923,6 +1131,9 @@ class DesktopApp:
         self._set_status(f"已载入 {path.name}，点击「开始分析」。")
         self._update_action_state()
         self._set_hint(f"就绪 · {path.name}")
+        if remember:
+            self.history_entries = remember_sample(path, self.history_dir)
+            self._refresh_history_ui()
         if auto_analyze:
             self.root.after(120, self.start_analysis)
 

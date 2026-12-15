@@ -8,8 +8,9 @@
 - **本地运行**：默认只监听 `127.0.0.1`；可选 `--lan` 让同一局域网的手机访问（见 §1.4），无需云服务、账号或数据库。
 - **离线运行**：启动后不访问任何 CDN / 外部网络；前端零构建（原生 HTML/CSS/JS）。
 - **手机可用**：响应式单列布局、PWA 图标/主屏幕、麦克风录音或手机录音后上传。
+- **样本历史**：最近成功选择的 5 个音频自动保存在本机（Web/安卓用浏览器 IndexedDB，桌面复制到本机历史目录），可一键重新载入或逐条删除，不上传网络。
 - **电吉他 / 木吉他**：可选乐器模式；木吉他按原声模式给出和弦、指板与音色参考（效果器参数标注为“仅作音色参考”）。
-- **安卓离线版**：`android/` 提供 WebView + Pyodide 离线 APK（`dist/GuitarTabStudio-android-2.3-offline.apk`，音频分析全部在手机上完成，见 `android/README.md`）。
+- **安卓离线版**：`android/` 提供 WebView + Pyodide 离线 APK（`dist/GuitarTabStudio-android-2.4-offline.apk`，音频分析全部在手机上完成，见 `android/README.md`）。
 - **单声部**：v1 面向“主导旋律/单音 solo”；复音混音只做最佳努力，并在 `meta.warnings` 中说明。
 
 ---
@@ -104,13 +105,13 @@ guitar-tab\py.cmd run.py --lan
 
 **方式 C：安装安卓离线版 APK（推荐：手机上完全离线分析）**
 
-APK 位于 `guitar-tab/dist/GuitarTabStudio-android-2.3-offline.apk`（约 9.1 MiB）。安装后**不再需要电脑**：
+APK 位于 `guitar-tab/dist/GuitarTabStudio-android-2.4-offline.apk`（约 9.1 MiB）。安装后**不再需要电脑**：
 APP 内置 Python 3.13（Pyodide/WebAssembly）与 numpy，音频解码、TAB、和弦解读、效果器估计全部在手机本地完成；
 支持 wav / mp3 / flac / m4a / ogg / webm 与手机录音，TXT/JSON 导出保存到系统「下载/GuitarTab」。
 首次打开需几秒加载内置引擎；建议 Android 8+ 且「Android System WebView」可更新（需支持 WebAssembly）。
 详细安装、导出路径与限制见 `android/README.md`。
 
-> 说明：APK 使用 debug 签名（自用/内测）；旧版 APK（1.0 局域网客户端、2.0/2.1/2.2 离线版）已按清理规则删除，避免误装。
+> 说明：APK 使用 debug 签名（自用/内测）；旧版 APK（1.0 局域网客户端、2.0/2.1/2.2/2.3 离线版）已按清理规则删除，避免误装。
 
 **添加到主屏幕（PWA）**：页面提供 `manifest.webmanifest` 与 192/512/maskable/Apple Touch 图标，
 Android Chrome 菜单、iPhone Safari「分享 → 添加到主屏幕」可生成独立图标；v1 不注册 service worker，
@@ -183,7 +184,7 @@ guitar-tab/
 ├── start-mobile.cmd         # 手机访问：py.cmd run.py --lan（监听 0.0.0.0 并打印局域网地址）
 ├── start-desktop.cmd        # 桌面版启动（pythonw + desktop.py，无控制台窗口）
 ├── android/                 # 安卓离线版源码：WebView 壳、本地资源服务器、Pyodide 打包与 APK 构建脚本
-├── dist/                    # 交付安装包（GuitarTabStudio-android-2.3-offline.apk）与 SHA256SUMS
+├── dist/                    # 交付安装包（GuitarTabStudio-android-2.4-offline.apk）与 SHA256SUMS
 ├── desktop.py               # 桌面版（Tkinter）：原生窗口、折叠音符、分析标签页、截图验收模式
 ├── setup_deps.cmd           # 可选依赖安装（创建 .venv，网络失败不阻塞）
 ├── requirements.txt         # numpy 必选 + scipy/soundfile/librosa 可选增强（锁定版本）
@@ -228,7 +229,7 @@ guitar-tab/
 guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab -p "test_*.py" -v
 ```
 
-当前全量 **288 项**（= 258 项 Web/分析基线 + 桌面版 20 项 `test_desktop_ui.py` + 移植性 10 项 `test_portability.py`）。
+当前全量 **293 项**（= 256 项 Web/分析基线 + 桌面版 27 项 `test_desktop_ui.py` + 移植性 10 项 `test_portability.py`）。
 
 安卓离线版没有 JVM/真机单测：`build_apk.ps1` 构建后检查 APK 内资源（`assets/www`，含 `pyodide/` 与 `backend/`）、
 签名（v2/v3）、`aapt2 dump badging` 与 `dexdump`；离线前端另用 Chromium 以 `?offline=1` 跑通 demo 并与桌面 golden 对比。
@@ -315,7 +316,7 @@ http://127.0.0.1:8765/?debug=1
 - **运行期离线**：页面不引用任何 CDN/外部字体/远程脚本；只有首次 `setup_deps.cmd` 需要联网。
 - **本地安全**：默认仅绑定 `127.0.0.1`；上传限制 64 MB；临时目录响应前删除；文件名只取 basename 且仅用于展示。
 - **手机访问**：默认仍只监听本机；只有 `start-mobile.cmd` / `--lan` 才监听 `0.0.0.0`，且服务没有登录鉴权，请只在可信局域网临时使用。局域网普通 http 下浏览器会禁用麦克风（见 §1.4），文件上传不受影响。
-- **安卓离线版（2.3）**：WebView + Pyodide/CPython 3.13 + numpy，全部计算在手机本地完成；单文件 APK，无需联网/电脑；
+- **安卓离线版（2.4）**：WebView + Pyodide/CPython 3.13 + numpy，全部计算在手机本地完成；单文件 APK，无需联网/电脑；
   支持电吉他/木吉他与 7 套调弦。
   限制：WebView 必须支持 WebAssembly（旧机型需更新 Android System WebView）；首次加载约数秒；内存占用约 300 MB；
   导出 TXT/JSON 到「下载/GuitarTab」；APK 为 debug 签名（自用/内测）；本机无真机可做安装验证（详见 `android/README.md`）。
@@ -458,4 +459,9 @@ t9 评审共 15 条（F1–F15），t14 修复 F1/F2/F3/F5–F9/F15，t10 完成
   manifest 版本、生成 SHA256SUMS 并清理 staging；`make_icons.py` 默认使用仓库图标。新增 `tests/test_portability.py`
   10 项，全量 **288 项**测试通过。安卓重建为 `dist/GuitarTabStudio-android-2.3-offline.apk`
   （versionCode 5 / versionName 2.3，9,567,383 字节，SHA-256 `2c7683c6…`），旧 `2.2` APK 已删除；三端同步。
+- 样本历史增量（本次）：最近成功选择的 5 个音频自动保存并支持重新载入/删除——Web 与安卓端用 IndexedDB（库 `gts-samples`），
+  桌面端复制到本机历史目录（`%LOCALAPPDATA%\GuitarTabStudio\history`，可用 `GUITARTAB_HOME` 覆盖）；
+  示例音频与历史再载入不会重复保存；同一「文件名+大小」去重并按时间保留最新 5 个。新增 `SampleHistoryTest` 5 项（桌面）
+  与 UI 静态断言，全量 **293 项**测试通过。安卓重建为 `dist/GuitarTabStudio-android-2.4-offline.apk`
+  （versionCode 6 / versionName 2.4，9,571,479 字节，SHA-256 `004e2380…`），旧 `2.3` APK 已删除；三端同步。
 - 变更历史见 `SPEC.md` §15；环境勘察见 `docs/ENV.md`。

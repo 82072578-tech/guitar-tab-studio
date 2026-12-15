@@ -68,6 +68,14 @@
           <button id="btn-sample" type="button" class="btn btn-ghost" aria-label="载入示例音频并自动分析">载入示例</button>
           <button id="btn-transcribe" type="button" class="btn btn-primary" aria-label="开始分析音频" disabled>开始分析</button>
         </div>
+        <div class="sample-history" id="sample-history">
+          <div class="sample-history-head">
+            <span class="sample-history-title">样本历史</span>
+            <span class="badge sample-history-badge" id="sample-history-badge" aria-label="已保存的历史样本数量">0/5</span>
+          </div>
+          <p class="hint sample-history-empty" id="sample-history-empty">暂无历史样本（最多保存 5 个，仅保存在本机）</p>
+          <ul class="sample-history-list" id="sample-history-list" aria-label="最近保存的音频样本"></ul>
+        </div>
         <p class="hint record-status" id="record-status" aria-live="polite" hidden></p>
         <p class="hint" id="upload-hint">选择文件后会自动分析一次；修改下方参数会重新分析，旧结果保留到新结果返回。手机可用「录音」直接弹奏后上传（浏览器需允许麦克风）。电吉他可选拾音/效果器音频，木吉他会按原声模式给出音色参考。</p>
       </section>

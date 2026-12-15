@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 |---|---|
-| 文档版本 | **v1.2.4**（2026-12-13，木吉他/乐器模式与调弦扩展；§15 含 v1.2.1–v1.2.4） |
+| 文档版本 | **v1.2.6**（2026-12-15，样本历史增量；§15 含 v1.2.1–v1.2.6） |
 | 状态 | **冻结（Frozen）** —— 下游实现与验收的唯一契约来源 |
 | 负责人 | architect（需求与架构负责人） |
 | 适用范围 | 本地运行的「音频 → 电吉他单声部 TAB」工具，浏览器中文界面 |
@@ -888,6 +888,7 @@ v1 完成需同时满足：
 | **v1.2.3** | 2026-12-11 | t10：F4 交付 README + `tests/test_frontend_contract.py` + `assets/demo_riff.wav`；F10 新增 `GET /assets/<file>` 与 demo 回退；F11 播放 API 文档（HTMLAudioElement 播放 / AudioContext 仅解码波形）；F12 `window.GTS` 仅 `?debug=1`；F13 §6.6 `fallback_reason` 示例 + §10.2 补注；F14 `--json` 布尔开关文档；§3.1/§4.6/§9.1/§14 同步 | t9 评审 + t8 验收文档一致性 |
 | **v1.2.4** | 2026-12-13 | ① 新增可选乐器模式 electric/acoustic（§18），全链路 `instrument` 参数、meta 17 键（新增 `instrument`/`instrument_label`）；② 木吉他 effects 标注为纯音色参考并写 warning，和弦/TAB/DSP 复用；③ 调弦新增 dadgad/open_d/open_g（共 7 套），health/tuning 参数同步；④ 前端/桌面/安卓离线三端接入，新增 acoustic demo 与测试，全量 278 项通过 | 用户要求“也可解析木吉他”，并遵循三端同步与旧版删除规则 |
 | **v1.2.5** | 2026-12-13 | 可移植性增量（§19）：`py.cmd`/`setup_deps.cmd` 自动发现 Python 3 并按 `.exe` 探测（防本目录 `py.cmd` 自递归）；`start-desktop.cmd` 发现 pythonw；`audio_io` 统一 ffmpeg 发现；桌面字体回退；`build_apk.ps1` 支持 `GT_ANDROID_BUILD`/`ANDROID_SDK_ROOT`/`JAVA_HOME` 与版本覆盖、读取 manifest、生成 SHA256SUMS；`make_icons.py` 用仓库图标；新增 `tests/test_portability.py`，全量 288 项通过；APK 2.3/versionCode 5 | 用户要求“检查 Windows 环境移植性，并优化”；去用户目录硬编码、换机可用 |
+| **v1.2.6** | 2026-12-15 | 样本历史增量（§20）：最近成功选择的 5 个音频自动保存在本机（Web/安卓 IndexedDB `gts-samples`；桌面复制到本机历史目录），可重新载入/删除；同名同大小去重；示例与历史载入不重复保存；新增桌面 `SampleHistoryTest` 5 项，全量 293 项通过；安卓重建 APK 2.4/versionCode 6 | 用户要求“选择音乐样本时，可保存5个，并加入历史记录和删除功能” |
 | 待定 | — | basic-pitch 是否作为增强引擎实现 | 本机时间盒内 TensorFlow 安装未完成，待 captain 决定是否新增任务 |
 
 **关键决策记录**
@@ -1063,3 +1064,29 @@ guitar-tab\py.cmd desktop.py assets\demo_riff.wav --screenshot artifacts\desktop
 - 不做 Linux/macOS 启动脚本（后端已跨平台，但本轮只优化 Windows）。
 - 不自动安装 Python/ffmpeg/JDK/Android SDK（仅发现与提示）；不改变管理员权限要求。
 - 不改变应用功能、HTTP 接口、DSP 参数与验收阈值。
+
+---
+
+## 20. 本地增量：样本历史（v1.2.6，向后兼容）
+
+> 本章在 v1.2.5 基础上追加。不影响转写接口字段、DSP 参数与 §8.5 阈值；新增纯前端/桌面端本地保存行为。
+
+### 20.1 契约
+
+- 用户成功选择并开始分析的音频样本自动记入本机历史，最多保留最近 **5** 个；示例音频（`/assets/demo_riff.wav` 等）与从历史重新载入的样本不再重复写入；同一「文件名 + 字节数」视为同一条，更新时间并保留最新副本；超限删除最旧条目及其存储数据。
+- Web 与安卓离线版：IndexedDB 数据库 `gts-samples`（version 1，store `samples`，keyPath `id`，条目 `{id,name,size,type,savedAt,blob}`），刷新/重开页面保持；仅保存在浏览器本机，不发起网络请求。
+- 桌面版：复制到本机历史目录（`%LOCALAPPDATA%\GuitarTabStudio\history`，可用 `GUITARTAB_HOME` 覆盖），`index.json` 仅保存 `{id,name,size,type,savedAt}`，文件名为 `<uuid12><ext>`；超限/删除时清理副本；缺失文件在读取时自动剔除。
+- UI：Web 在「1 · 选择音频」卡片内显示「样本历史 n/5」列表（载入 / 删除按钮，删除后 toast「已从历史记录删除」）；桌面在音频卡提供「历史 n/5」下拉框与「载入」「删除」按钮；安卓端复用 Web UI。历史区在无样本时显示空态提示。
+- 不改变 HTTP 接口；不出现在 `meta` 中。
+
+### 20.2 测试与验收
+
+- `tests/test_desktop_ui.py` 新增 `SampleHistoryTest` 5 项（保留最新 5 个与清理旧文件、同名同大小去重、删除、缺失文件剔除、缺失源文件报错）；桌面测试合计 27 项。
+- `tests/test_ui_static.py` 校验历史区必需 id（`sample-history-badge`/`list`/`empty`）、IndexedDB token 与 CSS token；`tests/test_frontend_contract.py` 保持通过。
+- 全量 **293 项**通过；Chromium E2E 验证：添加后 1/5 → 5/5 淘汰最旧、刷新后保留、点击载入重新分析 31 notes、删除后 4/5 且刷新保持。
+- 截图：`artifacts/mobile/web-history-1280.png`、`artifacts/mobile/mobile-390-top.png`、`artifacts/desktop/desktop-main.png`（含历史行）。
+- 安卓重建：`dist/GuitarTabStudio-android-2.4-offline.apk`（9,571,479 字节，SHA-256 `004e23808b288a2efac14d802b849f33973728f49b85d5c95ed5fa8a9dd59834`，versionCode 6 / versionName 2.4），旧 2.3 APK 删除。
+
+### 20.3 非目标
+
+- 不做云端同步/多设备共享；不保存超过 5 个；不改变音频大小上限（64 MB）与音频格式支持范围。

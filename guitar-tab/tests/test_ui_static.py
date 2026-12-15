@@ -50,6 +50,9 @@ REQUIRED_IDS = (
     "btn-export-json",
     "btn-jump-results",
     "btn-collapse-cards",
+    "sample-history-badge",
+    "sample-history-list",
+    "sample-history-empty",
     "card-notes",
     "card-chords",
     "card-effects",
@@ -317,6 +320,12 @@ class FrontendStaticTest(unittest.TestCase):
             "getUserMedia",
             "audio/webm",
             "isSecureContext",
+            "indexedDB.open",
+            "saveSampleHistory",
+            "deleteSampleHistory",
+            "loadHistorySample",
+            "removeHistorySample",
+            "SAMPLE_HISTORY_LIMIT = 5",
         ):
             self.assertIn(token, self.js_text, f"app.js 缺少关键实现：{token}")
         self.assertIn("64 * 1024 * 1024", self.js_text)
@@ -332,6 +341,8 @@ class FrontendStaticTest(unittest.TestCase):
         self.assertIn("overflow-x: auto", self.css_text)
         self.assertIn(".btn-jump-results", self.css_text)
         self.assertIn("env(safe-area-inset-bottom)", self.css_text)
+        self.assertIn(".sample-history-list", self.css_text)
+        self.assertIn(".sample-history-delete", self.css_text)
         self.assertNotIn("url(", self.css_text, "styles.css 不应引用外部图片/字体")
 
     def test_frontend_has_no_absolute_filesystem_paths(self) -> None:
