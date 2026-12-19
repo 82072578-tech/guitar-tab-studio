@@ -395,7 +395,15 @@ input[type="number"]:focus-visible {
 input[type="number"]::placeholder { color: var(--faint); }
 
 /* ---------- 提示 / 状态 ---------- */
-.hint { margin: 10px 0 0; color: var(--faint); font-size: 11.5px; line-height: 1.6; }
+.hint {
+  margin: 10px 0 0;
+  color: var(--faint);
+  font-size: 11.5px;
+  line-height: 1.6;
+  overflow-wrap: break-word;
+  word-break: normal;
+  line-break: strict;
+}
 
 .status-text {
   margin: 12px 0 0;
@@ -1824,6 +1832,13 @@ html[data-mode="acoustic"] .badge.engine { color: var(--accent); border-color: r
   color: var(--text);
   font-size: 13px;
   line-height: 1.55;
+  overflow-wrap: break-word;
+  word-break: normal;
+  line-break: strict;
+}
+
+.keep-word {
+  white-space: nowrap;
 }
 
 .mode-capabilities {

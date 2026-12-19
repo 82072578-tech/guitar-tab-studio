@@ -110,6 +110,14 @@
     electric: '选择文件后会自动分析一次；切换模式会清空旧结果并按当前模式重算。电吉他模式适合拾音或效果器录音，重点看效果器分析与 TAB。',
     acoustic: '选择文件后会自动分析一次；切换模式会清空旧结果并按当前模式重算。木吉他模式适合原声弹唱或指弹，重点看和弦、调弦与指法。',
   };
+  const KEEP_WORDS = [
+    '效果器分析', '和弦解读', '建议效果链', '开放调弦', '电吉他模式', '木吉他模式',
+    '自动检测', '效果器', '和弦', '解读',
+    '建议', '效果链', '调弦', '变调夹', '指法', '指板', '音色', '参考', '失真',
+    '延迟', '混响', '木吉他', '电吉他', '模式', '参数', '优先', '进行', '查看',
+    '六线', '分析', '录音', '弹唱', '指弹',
+  ].sort(function (a, b) { return b.length - a.length; });
+  const HINT_BREAK_AFTER = '：，、；。';
   const SAMPLE_HISTORY_LIMIT = 5;
   const SAMPLE_DB_NAME = 'gts-samples';
   const SAMPLE_DB_VERSION = 1;
@@ -190,6 +198,43 @@
   function formatDateStamp(date) {
     return String(date.getFullYear()) + pad2(date.getMonth() + 1) + pad2(date.getDate()) +
       '-' + pad2(date.getHours()) + pad2(date.getMinutes()) + pad2(date.getSeconds());
+  }
+
+  function escapeHtml(text) {
+    return String(text)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function formatKeepWords(text) {
+    const source = String(text || '');
+    let index = 0;
+    let html = '';
+    while (index < source.length) {
+      const current = source.charAt(index);
+      if (HINT_BREAK_AFTER.indexOf(current) !== -1) {
+        html += escapeHtml(current) + '<wbr>';
+        index += 1;
+        continue;
+      }
+      let matched = '';
+      for (let i = 0; i < KEEP_WORDS.length; i += 1) {
+        if (source.indexOf(KEEP_WORDS[i], index) === index) {
+          matched = KEEP_WORDS[i];
+          break;
+        }
+      }
+      if (matched) {
+        html += '<span class="keep-word">' + escapeHtml(matched) + '</span>';
+        index += matched.length;
+      } else {
+        html += escapeHtml(current);
+        index += 1;
+      }
+    }
+    return html;
   }
 
   function formatIsoLocal(date) {
@@ -279,7 +324,7 @@
     } else if (window.isSecureContext === false && !env.localHost) {
       els.uploadHint.textContent = '手机访问提示：当前通过局域网 http 打开，浏览器会禁用麦克风；请用手机系统录音机录好后上传，或在本机用 localhost 打开页面录音。';
     } else {
-      els.uploadHint.textContent = MODE_UPLOAD_HINT[state.mode] || MODE_UPLOAD_HINT.electric;
+      els.uploadHint.innerHTML = formatKeepWords(MODE_UPLOAD_HINT[state.mode] || MODE_UPLOAD_HINT.electric);
     }
   }
 
@@ -878,10 +923,10 @@
       els.btnModeAcoustic.setAttribute('aria-pressed', on ? 'true' : 'false');
     }
     if (els.modeCurrent) els.modeCurrent.textContent = '当前：' + MODE_LABELS[active];
-    if (els.modeHint) els.modeHint.textContent = MODE_HINTS[active];
-    if (els.brandSub) els.brandSub.textContent = MODE_BRAND[active];
+    if (els.modeHint) els.modeHint.innerHTML = formatKeepWords(MODE_HINTS[active]);
+    if (els.brandSub) els.brandSub.innerHTML = formatKeepWords(MODE_BRAND[active]);
     if (els.paramBadge) els.paramBadge.textContent = MODE_PARAM_BADGE[active];
-    if (els.paramHint) els.paramHint.textContent = MODE_PARAM_HINT[active];
+    if (els.paramHint) els.paramHint.innerHTML = formatKeepWords(MODE_PARAM_HINT[active]);
     if (els.chordsTitle) els.chordsTitle.textContent = active === 'acoustic' ? '和弦解读 · 本模式重点' : '和弦解读';
     if (els.effectsTitle) els.effectsTitle.textContent = active === 'electric' ? '效果器分析 · 本模式重点' : '效果器分析 · 音色参考';
     if (els.modeCapabilities) {
@@ -894,7 +939,7 @@
     }
     if (els.uploadHint && state.environment && state.environment.mode !== 'offline' &&
         !(window.isSecureContext === false && state.environment.localHost === false)) {
-      els.uploadHint.textContent = MODE_UPLOAD_HINT[active];
+      els.uploadHint.innerHTML = formatKeepWords(MODE_UPLOAD_HINT[active]);
     }
     try { document.title = 'GuitarTab Studio · ' + MODE_LABELS[active]; } catch (error) { /* 忽略 */ }
     try {
