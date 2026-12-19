@@ -54,6 +54,12 @@ REQUIRED_IDS = (
     "btn-mode-electric",
     "btn-mode-acoustic",
     "mode-hint",
+    "mode-current",
+    "mode-capabilities",
+    "stat-instrument",
+    "chords-title",
+    "effects-title",
+    "param-hint",
     "btn-jump-results",
     "btn-collapse-cards",
     "sample-history-badge",
@@ -237,8 +243,13 @@ class FrontendStaticTest(unittest.TestCase):
         self.assertEqual(self.page.ids.count("mode-bar"), 1)
         for token in (
             "MODE_STORAGE_KEY",
+            "MODE_SESSION_KEY",
+            "sessionStorage",
             "setMode(",
             "normalizeMode(",
+            "parseMode(",
+            "requireCurrentModeResult(",
+            "discardMismatchedResults(",
             "exportTabPdf(",
             "exportEffectsPdf(",
             "API_EXPORT_PDF",
@@ -247,7 +258,20 @@ class FrontendStaticTest(unittest.TestCase):
             "data-mode",
         ):
             self.assertIn(token, self.js_text, f"app.js 缺少模式/PDF 契约：{token}")
-        for token in (".mode-switch", ".mode-btn", ".mode-bar", ".is-mode-focus", 'data-mode="acoustic"'):
+        self.assertIn("当前：电吉他模式", self.index_text)
+        self.assertIn("本模式重点", self.index_text)
+        self.assertIn("mode-capabilities", self.index_text)
+        for token in (
+            ".mode-switch",
+            ".mode-btn",
+            ".mode-bar",
+            ".mode-current",
+            ".mode-capabilities",
+            ".is-mode-focus",
+            ".is-mode-secondary",
+            'html[data-mode="acoustic"]',
+            'data-mode="acoustic"',
+        ):
             self.assertIn(token, self.css_text, f"styles.css 缺少模式样式：{token}")
         for hint in EXTERNAL_HINTS:
             self.assertNotIn(hint, self.index_text, f"index.html 引用了外部资源：{hint}")
