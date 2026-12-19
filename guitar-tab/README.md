@@ -465,3 +465,16 @@ t9 评审共 15 条（F1–F15），t14 修复 F1/F2/F3/F5–F9/F15，t10 完成
   与 UI 静态断言，全量 **293 项**测试通过。安卓重建为 `dist/GuitarTabStudio-android-2.4-offline.apk`
   （versionCode 6 / versionName 2.4，9,571,479 字节，SHA-256 `004e2380…`），旧 `2.3` APK 已删除；三端同步。
 - 变更历史见 `SPEC.md` §15；环境勘察见 `docs/ENV.md`。
+
+---
+
+## 14. 许可证与第三方组件
+
+本项目原创代码采用 **MIT License**，Copyright (c) 2026 82072578-tech，全文见 [LICENSE](LICENSE)。
+
+第三方组件不适用本项目 MIT 许可，随仓库/安卓离线 APK 分发：
+
+- **Pyodide 0.28.2**：Mozilla Public License 2.0（MPL-2.0），内含 **CPython 3.13.2**（PSF-2.0）
+- **NumPy 2.2.5**：BSD-3-Clause
+
+详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；许可证全文副本在 `third_party_licenses/`。ffmpeg 不随附，请自行安装并遵守其许可证。

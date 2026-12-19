@@ -12,18 +12,18 @@
 
 ## 快速开始
 
-`at
+```bat
 git clone https://github.com/82072578-tech/guitar-tab-studio.git
 cd guitar-tab-studio
 guitar-tab\start.cmd            :: Web 版，自动打开浏览器
 guitar-tab\start-desktop.cmd    :: Windows 桌面版
-`
+```
 
-依赖：Windows + Python 3.12（或 DSH 内置 Python）+ ffmpeg（非 WAV 格式需要）。
-可选增强：guitar-tab\setup_deps.cmd 安装 scipy / soundfile / librosa。
+依赖：Windows + Python 3.10+（推荐 3.12；`py.cmd` 会自动发现解释器，也可使用 DSH 内置 Python）+ ffmpeg（非 WAV 格式需要，可选）。
+可选增强：`guitar-tab\setup_deps.cmd` 安装 scipy / soundfile / librosa。
 
-**Android 安装包**：[guitar-tab/dist/GuitarTabStudio-android-2.2-offline.apk](guitar-tab/dist/GuitarTabStudio-android-2.2-offline.apk)
-（9,567,383 字节，SHA-256 见 [SHA256SUMS.txt](guitar-tab/dist/SHA256SUMS.txt)，debug 签名 v2/v3）。
+**Android 安装包**：[guitar-tab/dist/GuitarTabStudio-android-2.4-offline.apk](guitar-tab/dist/GuitarTabStudio-android-2.4-offline.apk)
+（9,571,479 字节，versionCode 6 / versionName 2.4，debug 签名 v2/v3，SHA-256 见 [SHA256SUMS.txt](guitar-tab/dist/SHA256SUMS.txt)）。
 
 ## 功能
 
@@ -32,6 +32,7 @@ guitar-tab\start-desktop.cmd    :: Windows 桌面版
 - 起音检测、单声部音高追踪（YIN）、节奏估计、吉他指法 DP、六线 ASCII TAB
 - 和弦解读（启发式，实验性）、效果器参数估计（启发式，仅供参考）
 - 波形播放、音符/指板/TAB 联动高亮、TXT / JSON 导出
+- 样本历史：最近成功选择的 5 个音频保存在本机，可重新载入或逐条删除（Web/安卓用 IndexedDB，桌面端使用本机历史目录）
 - 可折叠结果卡片；响应式移动布局；桌面版高 DPI 清晰渲染
 
 ## 文档
@@ -40,6 +41,7 @@ guitar-tab\start-desktop.cmd    :: Windows 桌面版
 - 规格与接口契约：[guitar-tab/SPEC.md](guitar-tab/SPEC.md)
 - 安卓离线版：[guitar-tab/android/README.md](guitar-tab/android/README.md)
 - 环境勘察：[guitar-tab/docs/ENV.md](guitar-tab/docs/ENV.md)
+- 第三方组件与许可证：[guitar-tab/THIRD_PARTY_NOTICES.md](guitar-tab/THIRD_PARTY_NOTICES.md)
 
 ## 截图
 
@@ -50,15 +52,20 @@ guitar-tab\start-desktop.cmd    :: Windows 桌面版
 
 ## 测试
 
-`at
+```bat
 guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab
-`
+```
 
-当前 **278 项**测试通过（Windows，Python 3.12.14 + numpy 2.3.5）。Android 侧无真机/模拟器，交付前完成构建、签名、APK 资源检查与桌面 Chromium 离线同构验证。
+当前 **293 项**测试通过（Windows，Python 3.12.14 + numpy 2.3.5）。Android 侧无真机/模拟器，交付前完成构建、签名、APK 资源检查与桌面 Chromium 离线同构验证。
 
 ## 许可
 
-本仓库目前未指定开源许可证（默认保留所有权利）。如需允许他人复制、修改、分发，请补充 LICENSE（如 MIT / Apache-2.0）。
+本项目原创代码采用 **MIT License**，Copyright (c) 2026 82072578-tech。全文见 [LICENSE](LICENSE)。
+
+Android 离线 APK 内置的第三方组件不适用 MIT 许可：
+**Pyodide 0.28.2**（MPL-2.0，含 CPython 3.13.2 / PSF-2.0）、**NumPy 2.2.5**（BSD-3-Clause）。
+说明与许可证副本见 [guitar-tab/THIRD_PARTY_NOTICES.md](guitar-tab/THIRD_PARTY_NOTICES.md) 与 [guitar-tab/third_party_licenses/](guitar-tab/third_party_licenses/)。
+FFmpeg 不随附，请自行安装并遵守其许可证。
 
 ---
 

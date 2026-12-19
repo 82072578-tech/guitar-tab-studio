@@ -154,3 +154,11 @@ powershell -ExecutionPolicy Bypass -File guitar-tab\android\build_apk.ps1
   APK 内资源 41 项且无测试页；离线 Chromium 实测 demo 31 音符/4 小节/12 和弦/6 参数，TAB 与桌面 golden 完全一致。
   本机无真机/模拟器，未做真机安装与性能实测。
 - **1.0 LAN 客户端（2026-12-12，已删除）**：WebView 加载电脑端 `--lan` 页面；被 2.0 离线版取代，旧 APK 已从 `dist/` 删除。
+
+---
+
+## 许可与第三方组件
+
+安卓端代码采用 **MIT License**（见仓库根 `LICENSE`）。APK 内置的第三方组件：
+**Pyodide 0.28.2**（MPL-2.0，含 CPython 3.13.2 / PSF-2.0）与 **NumPy 2.2.5**（BSD-3-Clause），
+许可证副本与说明见 `../third_party_licenses/` 与 `../THIRD_PARTY_NOTICES.md`。
