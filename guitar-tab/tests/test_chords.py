@@ -150,6 +150,9 @@ class EffectsAnalyzeTest(unittest.TestCase):
         mid = result["features"]["eq_percent"]["mid"]
         high = result["features"]["eq_percent"]["high"]
         self.assertEqual(low + mid + high, 100)
+        drive = next(entry for entry in result["parameters"] if entry["key"] == "drive")
+        self.assertTrue(any("\u4e00" <= ch <= "\u9fff" for ch in drive["level"]))
+        self.assertNotIn(drive["level"], {"clean", "edge", "crunch", "heavy"})
 
     def test_distortion_raises_drive(self) -> None:
         clean = analyze_effects(self.clean)

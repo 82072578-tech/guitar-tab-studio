@@ -307,16 +307,13 @@ def _analyze_effects(samples, sr: int, bpm: float | None, instrument: str) -> di
 
     if drive < 0.25:
         drive_label = "偏干净"
-        drive_level = "clean"
     elif drive < 0.55:
         drive_label = "轻度过载"
-        drive_level = "edge"
     elif drive < 0.8:
         drive_label = "明显失真"
-        drive_level = "crunch"
     else:
         drive_label = "重度失真"
-        drive_level = "heavy"
+    drive_level = drive_label
 
     if high_pct >= 30:
         tone_label = "偏亮"

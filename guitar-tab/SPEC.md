@@ -1191,6 +1191,7 @@ guitar-tab\py.cmd desktop.py assets\demo_riff.wav --screenshot artifacts\desktop
 - 过短、静音、采样率无效或内部失败返回中文 `summary`；木吉他模式不得覆盖不可用摘要。
 - 非有限样本先清洗再分析。延迟取自相关局部峰值；反馈 ≥ 0.95 视为重复乐句，不报检出。
 - 音频不足 1 秒时 `confidence` 为「低（启发式）」，否则仍为「低-中（启发式）」。
+- `drive.level` 与界面标签使用中文「偏干净 / 轻度过载 / 明显失真 / 重度失真」，不再输出 `clean/edge/crunch/heavy`。
 
 ### 23.3 界面状态
 
