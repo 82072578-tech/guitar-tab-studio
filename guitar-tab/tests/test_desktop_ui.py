@@ -328,6 +328,25 @@ class SkeletonTest(unittest.TestCase):
         self.assertIsNone(desktop.result_instrument({"meta": {"instrument": "banjo"}}))
         self.assertIsNone(desktop.result_instrument(None))
 
+    def test_wrap_keep_words_does_not_split_terms(self) -> None:
+        wrapped = desktop.wrap_keep_words(
+            desktop.MODE_HINTS["acoustic"],
+            lambda value: len(value),
+            16,
+        )
+        for line in wrapped.splitlines():
+            self.assertFalse(line.endswith("和"), wrapped)
+            self.assertFalse(line.startswith("弦"), wrapped)
+            self.assertNotIn("效\n果", wrapped)
+        self.assertIn("和弦解读", wrapped.replace("\n", ""))
+        electric = desktop.wrap_keep_words(
+            desktop.MODE_HINTS["electric"],
+            lambda value: len(value),
+            16,
+        )
+        self.assertNotIn("效\n果", electric)
+        self.assertIn("效果器分析", electric.replace("\n", ""))
+
     def test_mode_and_pdf_contract(self) -> None:
         import inspect
 

@@ -46,14 +46,14 @@ PREVIEW_NOTES = 5          # 音符列表默认只显示前 5 行（“常态折
 MAX_FILE_BYTES = 64 * 1024 * 1024
 HISTORY_LIMIT = 5          # 最近选择的音频样本最多保存 5 个
 
-BG = "#0a0e14"
-PANEL = "#121923"
-CARD = "#18212e"
-BORDER = "#263447"
-TEXT = "#e9eff7"
-MUTED = "#94a3b6"
-ACCENT = "#57c9ff"
-ACCENT_SOFT = "#48e0a4"
+BG = "#0b1016"
+PANEL = "#141b24"
+CARD = "#1a232e"
+BORDER = "#2a3848"
+TEXT = "#e8eef5"
+MUTED = "#93a3b5"
+ACCENT = "#4eb6e8"
+ACCENT_SOFT = "#3ecf96"
 WARN = "#ffb45c"
 MONO = "#dbeafe"
 PANEL_DARK = "#0d141d"
@@ -106,6 +106,74 @@ MODE_FOCUS = {
     "electric": "当前可做：查看失真/音色/延迟与建议效果链，导出效果器分析 PDF。",
     "acoustic": "当前可做：查看调弦、变调夹、和弦进行与指法；效果器分析只作音色参考。",
 }
+KEEP_WORDS = (
+    "效果器分析",
+    "和弦解读",
+    "建议效果链",
+    "电吉他模式",
+    "木吉他模式",
+    "自动检测",
+    "标签页",
+    "效果器",
+    "和弦",
+    "解读",
+    "建议",
+    "效果链",
+    "调弦",
+    "变调夹",
+    "指法",
+    "指板",
+    "音色",
+    "参考",
+    "失真",
+    "延迟",
+    "混响",
+    "木吉他",
+    "电吉他",
+    "模式",
+    "参数",
+    "优先",
+    "进行",
+    "查看",
+    "辅助",
+    "分析",
+)
+
+
+def tokenize_keep_words(text: str) -> list[str]:
+    """把中文说明拆成不可从中间断开的词，其余按单字保留。"""
+
+    source = str(text or "")
+    words = tuple(sorted(KEEP_WORDS, key=len, reverse=True))
+    tokens: list[str] = []
+    index = 0
+    while index < len(source):
+        matched = next((word for word in words if source.startswith(word, index)), "")
+        if matched:
+            tokens.append(matched)
+            index += len(matched)
+        else:
+            tokens.append(source[index])
+            index += 1
+    return tokens
+
+
+def wrap_keep_words(text: str, measure, wraplength: int) -> str:
+    """按像素宽度换行，但不把 KEEP_WORDS 中的词拆到两行。"""
+
+    limit = max(1, int(wraplength))
+    lines: list[str] = []
+    current = ""
+    for token in tokenize_keep_words(text):
+        candidate = current + token
+        if current and measure(candidate) > limit:
+            lines.append(current)
+            current = token
+        else:
+            current = candidate
+    if current:
+        lines.append(current)
+    return "\n".join(lines)
 MODE_TAB_LABELS = {
     "electric": ("和弦解读", "效果器分析 · 重点", "指板位置"),
     "acoustic": ("和弦解读 · 重点", "效果器分析 · 音色参考", "指板位置"),
@@ -128,7 +196,7 @@ EFFECT_PARAM_LABELS = {
     "compression": "压缩",
     "noise_gate": "噪声门",
 }
-MODE_ACCENT = {"electric": ACCENT, "acoustic": "#7dcea0"}
+MODE_ACCENT = {"electric": ACCENT, "acoustic": "#6fbf8d"}
 QUANTIZE_ITEMS = [
     ("1/16（默认）", 16),
     ("1/8", 8),
@@ -799,6 +867,13 @@ class DesktopApp:
             return
         self.set_mode(key, reanalyze=True)
 
+    def _wrap_mode_text(self, text: str, wraplength: int = 260) -> str:
+        try:
+            font = tkfont.Font(family=FONT, size=8)
+            return wrap_keep_words(text, font.measure, wraplength)
+        except tk.TclError:
+            return wrap_keep_words(text, lambda value: len(value) * 8, wraplength)
+
     def _apply_mode_ui(self) -> None:
         mode = normalize_play_mode(self.mode_var.get()) or DEFAULT_INSTRUMENT
         for key, button in getattr(self, "mode_buttons", {}).items():
@@ -811,12 +886,16 @@ class DesktopApp:
                 activeforeground="#06131f" if active else TEXT,
             )
         if hasattr(self, "mode_hint_var"):
-            self.mode_hint_var.set(MODE_HINTS[mode])
+            self.mode_hint_var.set(self._wrap_mode_text(MODE_HINTS[mode]))
         if hasattr(self, "mode_current_var"):
             self.mode_current_var.set("当前：" + MODE_LABELS[mode])
         if hasattr(self, "mode_focus_var"):
-            self.mode_focus_var.set(MODE_FOCUS[mode])
+            self.mode_focus_var.set(self._wrap_mode_text(MODE_FOCUS[mode]))
         accent = MODE_ACCENT[mode]
+        try:
+            self.root.configure(bg="#0c110e" if mode == "acoustic" else BG)
+        except tk.TclError:
+            pass
         try:
             style = ttk.Style(self.root)
             style.configure("Accent.TButton", background=accent, foreground="#04121f")
@@ -1042,7 +1121,7 @@ class DesktopApp:
             fg=MUTED,
             font=(FONT, 8),
             anchor="w",
-            wraplength=260,
+            wraplength=0,
             justify="left",
         ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(0, 2))
         tk.Label(
@@ -1052,7 +1131,7 @@ class DesktopApp:
             fg=TEXT,
             font=(FONT, 8),
             anchor="w",
-            wraplength=260,
+            wraplength=0,
             justify="left",
         ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(0, 6))
         rows = (
@@ -1077,7 +1156,16 @@ class DesktopApp:
         ttk.Label(body, text="BPM", style="Muted.TLabel").grid(row=8, column=0, sticky="w", pady=3)
         self.bpm_entry = ttk.Entry(body, textvariable=self.bpm_var, width=10)
         self.bpm_entry.grid(row=8, column=1, sticky="ew", padx=(8, 0), pady=3)
-        tk.Label(body, text="BPM 留空=自动检测（30–300）。当前模式会决定优先看效果器分析还是和弦/调弦。", bg=PANEL, fg=MUTED, font=(FONT, 8), anchor="w", wraplength=260, justify="left").grid(row=9, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        tk.Label(
+            body,
+            text=self._wrap_mode_text("BPM 留空=自动检测（30–300）。当前模式会决定优先看效果器分析还是和弦/调弦。"),
+            bg=PANEL,
+            fg=MUTED,
+            font=(FONT, 8),
+            anchor="w",
+            wraplength=0,
+            justify="left",
+        ).grid(row=9, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
         summary_card = self._make_card(side, "3 · 摘要")
         summary_card.grid(row=2, column=0, sticky="ew", pady=(0, 10))
