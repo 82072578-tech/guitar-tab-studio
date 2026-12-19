@@ -309,6 +309,29 @@ class SkeletonTest(unittest.TestCase):
         self.assertIsNone(args.instrument)
         self.assertEqual(parser.parse_args(["--instrument", "acoustic"]).instrument, "acoustic")
 
+    def test_mode_and_pdf_contract(self) -> None:
+        import inspect
+
+        self.assertEqual(set(desktop.MODE_LABELS), {"electric", "acoustic"})
+        self.assertIn("电吉他", desktop.MODE_LABELS["electric"])
+        self.assertIn("木吉他", desktop.MODE_LABELS["acoustic"])
+        self.assertIn("效果器", desktop.MODE_HINTS["electric"])
+        self.assertIn("和弦解读", desktop.MODE_HINTS["acoustic"])
+        source = inspect.getsource(desktop.DesktopApp)
+        for token in (
+            "def set_mode(",
+            "def _sync_mode_from_instrument(",
+            "def _apply_mode_ui(",
+            "def export_tab_pdf(",
+            "def export_effects_pdf(",
+            "def _export_pdf(",
+            "self.export_pdf_btn",
+            "self.export_effects_pdf_btn",
+            "backend.pdf_export",
+            'self.mode_buttons',
+        ):
+            self.assertIn(token, source, f"DesktopApp 缺少模式/PDF 契约：{token}")
+
     def test_ui_scale_env_override(self) -> None:
         previous = os.environ.get("GUITARTAB_UI_SCALE")
         os.environ["GUITARTAB_UI_SCALE"] = "1.5"

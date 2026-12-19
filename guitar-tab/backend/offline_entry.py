@@ -23,7 +23,7 @@ import numpy as np
 from . import __version__
 from .pipeline import transcribe_samples
 
-__all__ = ["transcribe_f32", "status"]
+__all__ = ["transcribe_f32", "status", "export_pdf"]
 
 #: 与桌面/HTTP 一致的离线采样率。
 OFFLINE_SR = 22050
@@ -57,6 +57,7 @@ def status() -> str:
             "pyodide": runtime["pyodide"],
             "numpy": np.__version__,
             "sr": OFFLINE_SR,
+            "pdf": True,
         },
         ensure_ascii=False,
     )
@@ -94,6 +95,26 @@ def transcribe_f32(
             filename=filename,
         )
         return json.dumps({"ok": True, "result": result}, ensure_ascii=False)
+    except Exception as exc:  # noqa: BLE001 - 统一转为可读错误返回给 JS
+        return json.dumps(
+            {"ok": False, "error": str(exc), "traceback": traceback.format_exc()},
+            ensure_ascii=False,
+        )
+
+
+def export_pdf(kind: str, result_json: str, filename: str = "") -> str:
+    """离线端生成 PDF：``result_json`` 为转写结果 JSON，返回带 base64 的 JSON 字符串。"""
+
+    try:
+        if kind not in ("tab", "effects"):
+            raise ValueError("PDF 类型必须为 tab/effects")
+        result = json.loads(result_json)
+        if not isinstance(result, dict):
+            raise ValueError("结果必须为对象")
+        from .pdf_export import export_pdf_b64
+
+        payload = export_pdf_b64(kind, result, filename or None)
+        return json.dumps(payload, ensure_ascii=False)
     except Exception as exc:  # noqa: BLE001 - 统一转为可读错误返回给 JS
         return json.dumps(
             {"ok": False, "error": str(exc), "traceback": traceback.format_exc()},

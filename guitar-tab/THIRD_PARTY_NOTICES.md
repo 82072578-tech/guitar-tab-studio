@@ -15,6 +15,14 @@
 - **许可**：BSD-3-Clause；全文副本见 `third_party_licenses/NumPy-BSD-3-Clause.txt`（取自 wheel 内 `numpy-2.2.5.dist-info/LICENSE.txt`）。
 - **源码**：<https://github.com/numpy/numpy>。
 
+## Noto Sans SC（PDF 内嵌字体子集）— SIL OFL 1.1
+
+- **位置**：`backend/pdf_font.py`（zlib + base64 内嵌的 TrueType 子集，运行时随 PDF 以 `/FontFile2` 嵌入）。
+- **来源**：Google Fonts 的 Noto Sans SC（`https://github.com/google/fonts/tree/main/ofl/notosanssc`，可变字体 `NotoSansSC[wght].ttf`）；
+  取 wght=400 实例并用 fontTools 子集化为 GB2312 一级字库 + ASCII + 常用标点（2,132,704 字节，SHA-256 `e9a645b9…`），重建方法见 `docs/PDF_EXPORT.md`。
+- **许可**：SIL Open Font License 1.1，全文副本见 `third_party_licenses/NotoSansSC-OFL-1.1.txt`（来源 <https://raw.githubusercontent.com/google/fonts/main/ofl/notosanssc/OFL.txt>）。
+  子集化为本项目对字体的修改；字体本身仍受 OFL 约束，不与本项目 MIT 许可混同。
+
 ## 未随附的第三方软件
 
 - **FFmpeg**：不随本仓库、安装版或 APK 分发，仅在运行时从系统或用户自行安装的位置自动发现。若另行安装使用，请遵守对应构建的许可证（LGPL/GPL 等）。

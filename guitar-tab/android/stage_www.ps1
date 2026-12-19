@@ -36,7 +36,8 @@ foreach ($icon in @("icon-192.png", "icon-512.png", "icon-512-maskable.png", "ap
 $backendFiles = @(
     "__init__.py", "constants.py", "frames.py", "onset.py", "pitch.py", "tab.py",
     "chords.py", "effects.py", "pipeline.py", "offline_entry.py",
-    "audio_io.py", "transcribe.py", "benchmark.py"
+    "audio_io.py", "transcribe.py", "benchmark.py",
+    "pdf_export.py", "pdf_font.py"
 )
 foreach ($name in $backendFiles) {
     $source = Join-Path $Backend $name

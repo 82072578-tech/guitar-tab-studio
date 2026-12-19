@@ -2,7 +2,7 @@
 
 把一首音乐音频（`.wav` / `.mp3` / `.flac` / `.m4a` / `.ogg` / `.webm`）变成**电吉他或木吉他的六线 ASCII TAB + 指板位置**：
 服务端用 Python 3.10+（推荐 3.12）+ numpy（可选 scipy / soundfile / librosa）完成解码、起音检测、单音旋律提取、
-吉他指法动态规划与 TAB 渲染；浏览器端提供中文单页界面（波形、音符表、TAB、指板、播放高亮、TXT/JSON 导出），
+吉他指法动态规划与 TAB 渲染；浏览器端提供中文单页界面（波形、音符表、TAB、指板、播放高亮、TXT/JSON/PDF 导出），
 并新增可折叠结果卡片、和弦解读与效果器参数估计（实验性/启发式，仅供参考；含逐项依据、建议信号链与风险提示）。
 
 - **本地运行**：默认只监听 `127.0.0.1`；可选 `--lan` 让同一局域网的手机访问（见 §1.4），无需云服务、账号或数据库。
@@ -10,8 +10,10 @@
 - **手机可用**：响应式单列布局、PWA 图标/主屏幕、麦克风录音或手机录音后上传。
 - **样本历史**：最近成功选择的 5 个音频自动保存在本机（Web/安卓用浏览器 IndexedDB，桌面复制到本机历史目录），可一键重新载入或逐条删除，不上传网络。
 - **电吉他 / 木吉他**：可选乐器模式；木吉他按原声模式给出和弦、指板与音色参考（效果器参数标注为“仅作音色参考”）。
+- **模式切换**：顶栏「电吉他模式 / 木吉他模式」一键切换，联动乐器参数并重新分析；木吉他模式突出参数卡与和弦解读，电吉他模式突出效果器参数；三端一致（桌面版同步切换标签页优先级）。
+- **PDF 导出**：六线 TAB 谱 PDF（曲目信息、和弦解读、分小节六线谱、分析提示）与效果器参数表 PDF（置信度、建议效果链、6 项参数与分项依据、特征明细、风险提示）；Web/安卓/桌面均可导出，中文可检索复制。
 - **环境适配**：Windows（`.cmd`）与 POSIX（`.sh`：macOS/Linux）启动器自动发现 Python + numpy 与 ffmpeg；网页端显示当前环境（在线/离线引擎、安全上下文、录音能力），录音失败自动降级；桌面版在 macOS/Linux 自动选择 `afplay`/`paplay`/`aplay`/`ffplay` 试听。
-- **安卓离线版**：`android/` 提供 WebView + Pyodide 离线 APK（`dist/GuitarTabStudio-android-2.5-offline.apk`，音频分析全部在手机上完成，见 `android/README.md`）。
+- **安卓离线版**：`android/` 提供 WebView + Pyodide 离线 APK（`dist/GuitarTabStudio-android-2.6-offline.apk`，音频分析全部在手机上完成，见 `android/README.md`）。
 - **单声部**：v1 面向“主导旋律/单音 solo”；复音混音只做最佳努力，并在 `meta.warnings` 中说明。
 
 ---
@@ -78,10 +80,12 @@ guitar-tab\py.cmd run.py --port 9000           :: 指定端口
    效果器面板显示置信度、逐项判定等级与依据（如波峰因数、削波比例、频段占比、延迟毫秒/相关度、动态范围、底噪 dBFS）、
    「建议效果链（按信号流顺序）」（● 启用 / ○ 未启用，灰显为当前信号中未启用）与风险提示（过载削波、节拍与延迟重合、木吉他原声参考等）。
    页面顶部「环境」行显示运行方式（在线后端/离线引擎）、Python/numpy、安全上下文与录音可用性，便于判断手机网页录音为何不可用。
-3. 修改 **调弦 / 变调夹 / 量化 / BPM** 后会自动重新请求并刷新 TAB 与指板。
-4. 播放：点击播放按钮（或按空格）播放上传的音频，波形、当前音符行、TAB 列与指板位置同步高亮；拖动进度条可跳转。
-5. 导出：TXT（含中文头部 + 六线 TAB）与 JSON（完整接口响应，含 `analysis`）；可复制 TAB 文本。
-6. 折叠：每张结果卡片右上角的「折叠/展开」可单独收起，顶部「全部折叠/全部展开」可一键切换；
+3. 顶部「电吉他模式 / 木吉他模式」可自由切换（也可在参数卡选乐器）；木吉他模式自动前置参数卡与和弦解读、效果器面板降级为辅助，电吉他模式前置效果器参数。
+4. 修改 **调弦 / 变调夹 / 量化 / BPM** 后会自动重新请求并刷新 TAB 与指板。
+5. 播放：点击播放按钮（或按空格）播放上传的音频，波形、当前音符行、TAB 列与指板位置同步高亮；拖动进度条可跳转。
+6. 导出：TXT（含中文头部 + 六线 TAB）与 JSON（完整接口响应，含 `analysis`）；可复制 TAB 文本；
+   「导出 PDF」输出当前结果的六线 TAB 谱 PDF，「导出参数表 PDF」输出效果器参数表 PDF（效果器 tab 内与效果器卡均提供入口）。
+7. 折叠：每张结果卡片右上角的「折叠/展开」可单独收起，顶部「全部折叠/全部展开」可一键切换；
    折叠状态保存在浏览器 LocalStorage，刷新后保持。
 
 ### 1.4 手机 / 平板访问（局域网）
@@ -114,13 +118,13 @@ guitar-tab\py.cmd run.py --lan
 
 **方式 C：安装安卓离线版 APK（推荐：手机上完全离线分析）**
 
-APK 位于 `guitar-tab/dist/GuitarTabStudio-android-2.5-offline.apk`（约 9.1 MiB）。安装后**不再需要电脑**：
+APK 位于 `guitar-tab/dist/GuitarTabStudio-android-2.6-offline.apk`（约 9.1 MiB）。安装后**不再需要电脑**：
 APP 内置 Python 3.13（Pyodide/WebAssembly）与 numpy，音频解码、TAB、和弦解读、效果器估计全部在手机本地完成；
-支持 wav / mp3 / flac / m4a / ogg / webm 与手机录音，TXT/JSON 导出保存到系统「下载/GuitarTab」。
+支持 wav / mp3 / flac / m4a / ogg / webm 与手机录音，TXT/JSON/PDF 导出保存到系统「下载/GuitarTab」；支持木吉他/电吉他模式切换与两类 PDF 导出。
 首次打开需几秒加载内置引擎；建议 Android 8+ 且「Android System WebView」可更新（需支持 WebAssembly）。
 详细安装、导出路径与限制见 `android/README.md`。
 
-> 说明：APK 使用 debug 签名（自用/内测）；旧版 APK（1.0 局域网客户端、2.0/2.1/2.2/2.3/2.4 离线版）已按清理规则删除，避免误装。
+> 说明：APK 使用 debug 签名（自用/内测）；旧版 APK（1.0 局域网客户端、2.0/2.1/2.2/2.3/2.4/2.5 离线版）已按清理规则删除，避免误装。
 
 **添加到主屏幕（PWA）**：页面提供 `manifest.webmanifest` 与 192/512/maskable/Apple Touch 图标，
 Android Chrome 菜单、iPhone Safari「分享 → 添加到主屏幕」可生成独立图标；v1 不注册 service worker，
@@ -180,6 +184,11 @@ TAB 每格固定 3 字符、品位 0 使用 `0`。
 - **JSON 导出**：`POST /api/transcribe` 的完整成功响应（`ok` / `meta` / `notes` / `tab` / `analysis`），
   `analysis.chords` 为调性/和弦段/进行/按法图，`analysis.effects` 为效果器启发式参数；
   文件名 `<原文件名去扩展名>_<YYYYMMDD-HHMMSS>.json`（与 TXT 使用同一 stem，见 SPEC §6.7）。
+- **PDF 导出**：
+  - 六线 TAB 谱（`kind="tab"`）：曲目信息、木吉他模式下的和弦解读、分小节六线 TAB（每小节 6 条弦线，品位数字对位）、分析提示；自动分页。
+  - 效果器参数表（`kind="effects"`）：曲目信息、置信度与摘要、建议效果链、6 项参数及分项依据、音频特征明细、风险提示。
+  - 在线通过 `POST /api/export/pdf`（`{"kind","result","filename"}`，返回 `application/pdf`，上限 16 MB）；安卓离线版走本地 Pyodide 生成并经 `saveBase64` 保存到「下载/GuitarTab」。
+  - 默认文件名 `<原文件名去扩展名>_<YYYYMMDD-HHMMSS>_tab.pdf` 或 `_effects.pdf`；PDF 内嵌 Noto Sans SC 子集，中文可检索复制（SPEC §6.7、§22）。
 - 多扩展名只去掉最后一段：`solo.v2.wav` → `solo.v2_20261211-140000.txt`。
 
 ---
@@ -195,7 +204,7 @@ guitar-tab/
 ├── start-mobile.cmd         # 手机访问：py.cmd run.py --lan（监听 0.0.0.0 并打印局域网地址）
 ├── start-desktop.cmd        # 桌面版启动（pythonw + desktop.py，无控制台窗口）
 ├── android/                 # 安卓离线版源码：WebView 壳、本地资源服务器、Pyodide 打包与 APK 构建脚本
-├── dist/                    # 交付安装包（GuitarTabStudio-android-2.4-offline.apk）与 SHA256SUMS
+├── dist/                    # 交付安装包（GuitarTabStudio-android-2.6-offline.apk）与 SHA256SUMS
 ├── desktop.py               # 桌面版（Tkinter）：原生窗口、折叠音符、分析标签页、截图验收模式
 ├── setup_deps.cmd           # 可选依赖安装（创建 .venv，网络失败不阻塞）
 ├── requirements.txt         # numpy 必选 + scipy/soundfile/librosa 可选增强（锁定版本）
@@ -207,6 +216,8 @@ guitar-tab/
 │   ├── tab.py               # 四套调弦 + capo、指法 DP、六线 ASCII TAB
 │   ├── transcribe.py        # 编排：解码→onset→pitch→tab，组装 meta/notes
 │   ├── benchmark.py         # 合成吉他音、基准数据集、评分与 CLI
+│   ├── pdf_export.py        # 纯标准库 PDF 生成（TAB 谱 / 效果器参数表）
+│   ├── pdf_font.py          # 内嵌 Noto Sans SC 子集（zlib+base64，自动生成）
 │   └── app.py               # 标准库 ThreadingHTTPServer（/、/static、/assets、/api/*）
 ├── frontend/
 │   ├── index.html           # 中文单页（含 manifest/移动端 meta）
@@ -220,9 +231,10 @@ guitar-tab/
 │   └── demo.wav             # 旧版 /static 示例回退（与 assets/demo_riff.wav 同一份字节）
 ├── assets/
 │   └── demo_riff.wav        # 演示 riff（8 s / 22050Hz / mono / 16-bit），页面优先加载 /assets/demo_riff.wav
-├── tests/                   # unittest：audio_io/onset/pitch/tab/transcribe/api/ui_static/frontend_contract/desktop_ui/portability
+├── tests/                   # unittest：audio_io/onset/pitch/tab/transcribe/api/pdf/ui_static/frontend_contract/desktop_ui/portability
 ├── docs/ENV.md              # 本机环境勘察记录（Python/ffmpeg/浏览器/端口等）
 ├── docs/MOBILE.md           # 手机访问/录音/PWA/排障说明
+├── docs/PDF_EXPORT.md       # PDF 导出接口、字体子集与重建说明
 ├── artifacts/               # 运行产物（bench、demo、验收截图等；已 gitignore）
 └── .venv/                   # 可选虚拟环境（已 gitignore）
 ```
@@ -240,8 +252,8 @@ guitar-tab/
 guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab -p "test_*.py" -v
 ```
 
-当前全量 **298 项**（= 258 项 Web/分析基线 + 桌面版 29 项 `test_desktop_ui.py` + 移植性 11 项 `test_portability.py`）。
-本轮新增/扩展：效果器 `chain`/`details` 的 API 与和弦断言、桌面端效果器依据/链/提示格式化与 POSIX 试听命令、POSIX 启动器 token 与无硬编码用户目录断言。
+当前全量 **315 项**（= 258 项 Web/分析基线 + 桌面版 30 项 `test_desktop_ui.py` + 移植性 11 项 `test_portability.py` + PDF 9 项 + PDF API 5 项 + 模式/PDF 静态与契约 2 项）。
+本轮新增/扩展：模式切换与 PDF 导出（`tests/test_pdf.py`、API 导出契约、UI/桌面/前端/安卓桥接契约断言）。
 
 安卓离线版没有 JVM/真机单测：`build_apk.ps1` 构建后检查 APK 内资源（`assets/www`，含 `pyodide/` 与 `backend/`）、
 签名（v2/v3）、`aapt2 dump badging` 与 `dexdump`；离线前端另用 Chromium 以 `?offline=1` 跑通 demo 并与桌面 golden 对比。
@@ -328,10 +340,10 @@ http://127.0.0.1:8765/?debug=1
 - **运行期离线**：页面不引用任何 CDN/外部字体/远程脚本；只有首次 `setup_deps.cmd` 需要联网。
 - **本地安全**：默认仅绑定 `127.0.0.1`；上传限制 64 MB；临时目录响应前删除；文件名只取 basename 且仅用于展示。
 - **手机访问**：默认仍只监听本机；只有 `start-mobile.cmd` / `--lan` 才监听 `0.0.0.0`，且服务没有登录鉴权，请只在可信局域网临时使用。局域网普通 http 下浏览器会禁用麦克风（见 §1.4），文件上传不受影响。
-- **安卓离线版（2.5）**：WebView + Pyodide/CPython 3.13 + numpy，全部计算在手机本地完成；单文件 APK，无需联网/电脑；
-  支持电吉他/木吉他与 7 套调弦。
+- **安卓离线版（2.6）**：WebView + Pyodide/CPython 3.13 + numpy，全部计算在手机本地完成；单文件 APK，无需联网/电脑；
+  支持电吉他/木吉他与 7 套调弦、模式切换与两类 PDF 导出。
   限制：WebView 必须支持 WebAssembly（旧机型需更新 Android System WebView）；首次加载约数秒；内存占用约 300 MB；
-  导出 TXT/JSON 到「下载/GuitarTab」；APK 为 debug 签名（自用/内测）；本机无真机可做安装验证（详见 `android/README.md`）。
+  导出 TXT/JSON/PDF 到「下载/GuitarTab」；APK 为 debug 签名（自用/内测）；本机无真机可做安装验证（详见 `android/README.md`）。
 
 ---
 
@@ -428,7 +440,7 @@ t9 评审共 15 条（F1–F15），t14 修复 F1/F2/F3/F5–F9/F15，t10 完成
 
 ## 13. 版本
 
-- 当前文档版本：SPEC v1.2.7；产品版本 `1.0.0`。
+- 当前文档版本：SPEC v1.3.0；产品版本 `1.0.0`。
 - 移动端增量（本次本地扩展）：`start-mobile.cmd` / `run.py --lan`、手机单列布局与录音上传、PWA manifest/图标、`.webm` 支持；
   未改动 SPEC 接口、DSP 参数与验收阈值，全量 241 项测试通过（截图见 `artifacts/mobile/`）。
 - 分析增量（本次本地扩展）：可折叠结果卡片、和弦解读（chroma 模板 + Krumhansl 调性 + 吉他按法图）、
@@ -483,6 +495,12 @@ t9 评审共 15 条（F1–F15），t14 修复 F1/F2/F3/F5–F9/F15，t10 完成
   前端/桌面显示置信度、依据、建议效果链与风险提示；新增/扩展测试后全量 **298 项**通过。
   安卓重建为 `dist/GuitarTabStudio-android-2.5-offline.apk`（versionCode 7 / versionName 2.5，9,575,575 字节，
   SHA-256 `f7af32af…`），旧 `2.4` APK 已删除；三端与安装版同步。
+- 模式切换与 PDF 导出（本次，v1.3.0）：三端新增「电吉他模式 / 木吉他模式」切换——木吉他模式优先展示和弦解读并高亮参数卡、效果器面板降级为辅助，
+  电吉他模式优先展示效果器参数；切换同步乐器参数并重新分析，Web/安卓端模式记忆到本机（`localStorage` 键 `gts-play-mode`，桌面端不持久化）。新增纯标准库 PDF 生成器 `backend/pdf_export.py`
+  与内嵌 Noto Sans SC 子集 `backend/pdf_font.py`（SIL OFL 1.1），在线新增 `POST /api/export/pdf`；Web/桌面/安卓三端支持
+  六线 TAB 谱 PDF 与效果器参数表 PDF（安卓桥接 `saveBase64` 保存到「下载/GuitarTab」）。全量 **315 项**测试通过。
+  安卓重建为 `dist/GuitarTabStudio-android-2.6-offline.apk`（versionCode 8 / versionName 2.6，10,980,657 字节，
+  SHA-256 `2a7e68d5…`），旧 `2.5` APK 已删除；三端与安装版同步。
 - 变更历史见 `SPEC.md` §15；环境勘察见 `docs/ENV.md`。
 
 ---
@@ -495,5 +513,6 @@ t9 评审共 15 条（F1–F15），t14 修复 F1/F2/F3/F5–F9/F15，t10 完成
 
 - **Pyodide 0.28.2**：Mozilla Public License 2.0（MPL-2.0），内含 **CPython 3.13.2**（PSF-2.0）
 - **NumPy 2.2.5**：BSD-3-Clause
+- **Noto Sans SC（字体子集，内嵌于 PDF 生成源码）**：SIL Open Font License 1.1，全文见 `third_party_licenses/NotoSansSC-OFL-1.1.txt`
 
 详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；许可证全文副本在 `third_party_licenses/`。ffmpeg 不随附，请自行安装并遵守其许可证。

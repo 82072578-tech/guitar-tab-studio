@@ -466,3 +466,25 @@ ffmpeg: 已在 PATH 中
 ### B.4 测试
 
 - `tests/test_portability.py` 追加 POSIX 脚本 token 与无硬编码用户目录检查；全量回归命令不变，298 项通过。
+
+---
+
+## C. v1.3.0 模式切换与 PDF 导出补充（2026-12-19）
+
+### C.1 运行环境与依赖
+
+- PDF 生成不新增任何运行期第三方依赖：`backend/pdf_export.py` 只用 Python 标准库（`zlib`/`base64`/`hashlib`/`datetime`/`re`）；`backend/pdf_font.py` 内嵌字体（解压后 2,132,704 字节）。
+- 本机验收环境：Windows 11、Python 3.12.14、numpy 2.3.5；浏览器模式与截图使用本机 Chrome（1280×800）和 Headless Chrome（390×800）。
+- 维护期重建字体子集才需要 fontTools（不随项目分发）；步骤见 `docs/PDF_EXPORT.md`。
+
+### C.2 各端 PDF 路径
+
+- **Web（在线）**：`POST /api/export/pdf` → 服务端 `build_pdf()` 生成 → 前端 Blob 下载；请求体上限 16 MB。
+- **Web（离线 Pyodide / 安卓）**：`window.GTSOffline.exportPdf(kind, result, filename)` 动态加载 `pdf_export.py` 与 `pdf_font.py`（`PDF_MODULES`），返回 `{filename, base64, bytes}`；安卓通过 `LocalBridge.saveBase64()` 写「下载/GuitarTab」。
+- **桌面版**：`export_tab_pdf()` / `export_effects_pdf()` → `backend.pdf_export.build_pdf()` → `asksaveasfilename` 写文件。
+- 文件头与字体：A4 纵向；PDF 标题与界面一致；PDF 中文字体为内嵌 Noto Sans SC 子集（SIL OFL 1.1，见 `THIRD_PARTY_NOTICES.md`）。
+
+### C.3 测试
+
+- 全量回归：`guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab -p "test_*.py"`，315 项通过；新增 `tests/test_pdf.py` 9 项、`tests/test_api.py` PDF 导出 5 项，桌面/UI/前端契约各扩展 1 项。
+- 离线实测（Chromium + `?offline=1`，Pyodide 0.28.2）：`window.GTSOffline.exportPdf` 动态加载 `pdf_export.py`/`pdf_font.py` 成功，TAB 与效果器两类 PDF 各约 1.1 秒生成，中文、TAB 弦线、表格与分页渲染正常。

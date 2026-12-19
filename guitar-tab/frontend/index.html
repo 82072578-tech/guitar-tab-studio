@@ -41,6 +41,17 @@
     <button type="button" class="error-close" id="btn-error-close" aria-label="关闭错误提示">×</button>
   </div>
 
+  <div id="mode-bar" class="mode-bar" role="group" aria-label="演奏模式切换">
+    <span class="mode-label">演奏模式</span>
+    <div class="mode-switch" id="mode-switch">
+      <button id="btn-mode-electric" type="button" class="mode-btn is-active" data-mode="electric" aria-pressed="true"
+              aria-label="切换到电吉他模式（效果器参数优先）">电吉他模式</button>
+      <button id="btn-mode-acoustic" type="button" class="mode-btn" data-mode="acoustic" aria-pressed="false"
+              aria-label="切换到木吉他模式（参数与和弦解读优先）">木吉他模式</button>
+    </div>
+    <p class="mode-hint" id="mode-hint">电吉他模式 · 效果器参数优先：右侧先看效果器，参数与和弦仍可展开查看。</p>
+  </div>
+
   <main class="layout">
     <div class="col col-left">
       <section class="card" id="card-upload" data-collapsible="true">
@@ -222,6 +233,7 @@
             <button id="btn-copy" type="button" class="btn btn-ghost btn-small" aria-label="复制六线 TAB 文本" disabled>复制</button>
             <button id="btn-export-txt" type="button" class="btn btn-ghost btn-small" aria-label="导出 TXT 文件" disabled>导出 TXT</button>
             <button id="btn-export-json" type="button" class="btn btn-ghost btn-small" aria-label="导出 JSON 文件" disabled>导出 JSON</button>
+            <button id="btn-export-pdf" type="button" class="btn btn-ghost btn-small" aria-label="导出六线 TAB 谱 PDF 文件" disabled>导出 PDF</button>
           </div>
         </div>
         <div class="tab-scroll" id="tab-scroll">
@@ -255,7 +267,11 @@ E|------------------------------------------------|-----------------------------
       <section class="card" id="card-effects" data-collapsible="true">
         <div class="card-head">
           <h2>效果器参数</h2>
-          <span class="badge" id="effects-badge">启发式估计</span>
+          <div class="card-actions">
+            <span class="badge" id="effects-badge">启发式估计</span>
+            <button id="btn-export-effects-pdf" type="button" class="btn btn-ghost btn-small"
+                    aria-label="导出效果器参数表 PDF 文件" disabled>导出参数表 PDF</button>
+          </div>
         </div>
         <p class="hint" id="effects-summary">分析后显示音色、失真、混响、延迟等参数的启发式估计；百分比仅供参考。</p>
         <div id="effects-chain" class="effects-chain" aria-label="建议效果链（按信号流顺序）" hidden></div>

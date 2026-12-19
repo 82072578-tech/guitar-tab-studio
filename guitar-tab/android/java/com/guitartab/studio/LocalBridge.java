@@ -8,6 +8,7 @@ import android.os.Environment;
 import android.provider.MediaStore;
 import android.webkit.JavascriptInterface;
 import android.widget.Toast;
+import android.util.Base64;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -70,12 +71,65 @@ public final class LocalBridge {
     }
 
     @JavascriptInterface
+    public void saveBase64(final String filename, final String base64, final String mime) {
+        final String safeName = sanitize(filename);
+        final String safeMime = mime == null || mime.trim().isEmpty() ? "application/octet-stream" : mime.trim();
+        final byte[] payload;
+        try {
+            payload = Base64.decode(base64 == null ? "" : base64, Base64.DEFAULT);
+        } catch (IllegalArgumentException error) {
+            activity.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    Toast.makeText(activity, "导出失败：文件数据无效", Toast.LENGTH_LONG).show();
+                }
+            });
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                String where;
+                try {
+                    where = writeToDownloads(safeName, payload, safeMime);
+                } catch (IOException error) {
+                    where = null;
+                }
+                final String location = where;
+                activity.runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (location == null) {
+                            Toast.makeText(activity, "导出失败：无法写入下载目录", Toast.LENGTH_LONG).show();
+                        } else {
+                            Toast.makeText(activity, "已保存：" + location, Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+            }
+        }, "gts-export").start();
+    }
+
+    @JavascriptInterface
     public String appInfo() {
-        return "GuitarTabStudio/2.0 offline";
+        return "GuitarTabStudio/2.6 offline";
     }
 
     private String writeToDownloads(String name, byte[] payload) throws IOException {
-        String mime = name.endsWith(".json") ? "application/json" : "text/plain";
+        return writeToDownloads(name, payload, null);
+    }
+
+    private String writeToDownloads(String name, byte[] payload, String requestedMime) throws IOException {
+        String mime = requestedMime;
+        if (mime == null || mime.isEmpty()) {
+            if (name.endsWith(".pdf")) {
+                mime = "application/pdf";
+            } else if (name.endsWith(".json")) {
+                mime = "application/json";
+            } else {
+                mime = "text/plain";
+            }
+        }
         if (Build.VERSION.SDK_INT >= 29) {
             ContentValues values = new ContentValues();
             values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);

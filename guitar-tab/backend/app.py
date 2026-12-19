@@ -7,6 +7,7 @@
   ``GET /assets/<file>`` 仅允许一层、白名单字符的文件名，解析后必须仍在对应目录内
   （防路径穿越；assets 用于 ``assets/demo_riff.wav`` 演示音频）；
 * 接口：``GET /api/health`` 与 ``POST /api/transcribe``（原始二进制请求体）；
+  另有 ``POST /api/export/pdf``（JSON 提交转写结果，返回 application/pdf）；
 * 安全：64 MB 请求体上限、每请求独立临时目录且响应前删除、上传文件名只取
   ``basename`` 且只用于展示与扩展名校验（绝不进入 shell）、错误响应不泄露路径；
 * 日志：访问日志（方法/路径/状态码/耗时）写 stdout；异常 traceback 写 stderr。
@@ -39,6 +40,7 @@ import numpy as np
 from . import __version__
 from .audio_io import SR, SUPPORTED_EXTS, AudioDecodeError, ffmpeg_path
 from .constants import DEFAULT_INSTRUMENT, INSTRUMENTS
+from .pdf_export import build_pdf, default_pdf_filename
 from .tab import (
     BPM_MAX,
     BPM_MIN,
@@ -53,6 +55,9 @@ __all__ = ["MAX_BODY_BYTES", "create_server"]
 
 #: 请求体上限：64 MB（SPEC.md §4.6）。
 MAX_BODY_BYTES: int = 64 * 1024 * 1024
+
+#: PDF 导出请求体上限：16 MB（JSON 回传转写结果）。
+MAX_PDF_BODY_BYTES: int = 16 * 1024 * 1024
 
 #: 默认监听地址与端口（SPEC.md §4.8）。
 DEFAULT_HOST: str = "127.0.0.1"
@@ -106,6 +111,7 @@ _STATIC_MIME: dict[str, str] = {
 _JSON_TYPE = "application/json; charset=utf-8"
 _HTML_TYPE = "text/html; charset=utf-8"
 _TEXT_TYPE = "text/plain; charset=utf-8"
+_PDF_TYPE = "application/pdf"
 
 #: Content-Type 命中这些值/前缀时返回 415（必须用原始二进制上传，SPEC.md §6.4）。
 _REJECTED_CONTENT_TYPES = frozenset({"application/json", "multipart/form-data"})
@@ -175,6 +181,18 @@ def _method_not_allowed() -> _RequestError:
 
 def _payload_too_large() -> _RequestError:
     return _RequestError(413, "PAYLOAD_TOO_LARGE", "文件过大：上限 64 MB")
+
+
+def _export_payload_too_large() -> _RequestError:
+    return _RequestError(413, "PAYLOAD_TOO_LARGE", "导出数据过大：上限 16 MB")
+
+
+def _unsupported_export_type() -> _RequestError:
+    return _RequestError(415, "UNSUPPORTED_MEDIA_TYPE", "请以 application/json 提交导出请求")
+
+
+def _invalid_export(message: str, field: str | None = None) -> _RequestError:
+    return _RequestError(400, "INVALID_PARAM", message, field)
 
 
 def _unsupported_media_type() -> _RequestError:
@@ -480,6 +498,11 @@ class _GuitarTabHandler(http.server.BaseHTTPRequestHandler):
                     self._transcribe(parsed.query)
                 else:
                     self._fail(_method_not_allowed(), close=True)
+            elif path == "/api/export/pdf":
+                if method == "POST":
+                    self._export_pdf()
+                else:
+                    self._fail(_method_not_allowed(), close=True)
             elif path.startswith("/api/"):
                 self._fail(_not_found())
             else:
@@ -625,6 +648,81 @@ class _GuitarTabHandler(http.server.BaseHTTPRequestHandler):
         # 3) 结果里的文件名替换为用户上传的 basename（临时文件名不外泄）。
         result.setdefault("meta", {})["filename"] = filename
         self._send_json(200, {"ok": True, **result})
+
+    # -- PDF 导出 -----------------------------------------------------------
+
+    def _export_pdf(self) -> None:
+        """POST /api/export/pdf：JSON ``{kind, result[, filename]}`` → application/pdf。"""
+
+        try:
+            content_type = _content_type(self.headers)
+            if not content_type.startswith("application/json"):
+                raise _unsupported_export_type()
+            length = _content_length(self.headers)
+            if length > MAX_PDF_BODY_BYTES:
+                raise _export_payload_too_large()
+            if length <= 0:
+                raise _empty_body()
+        except _RequestError as exc:
+            self._fail(exc, close=True)
+            return
+
+        try:
+            raw = self.rfile.read(length)
+            self._body_consumed = True
+            if len(raw) < length:
+                raise _invalid_export("导出请求体不完整", "body")
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError):
+                raise _invalid_export("请求体必须是 UTF-8 JSON", "body")
+            if not isinstance(payload, dict):
+                raise _invalid_export("请求体必须是 JSON 对象", "body")
+            kind = payload.get("kind")
+            if kind not in ("tab", "effects"):
+                raise _invalid_export("PDF 类型必须为 tab/effects", "kind")
+            result = payload.get("result")
+            if not isinstance(result, dict):
+                raise _invalid_export("缺少 result 转写结果", "result")
+            raw_name = payload.get("filename")
+            if isinstance(raw_name, str) and raw_name.strip():
+                name = _basename(raw_name)[:_MAX_FILENAME_LEN]
+                if not name:
+                    raise _invalid_export("导出文件名非法", "filename")
+                name = _CONTROL_CHARS_RE.sub("", name).strip()
+                if not name:
+                    raise _invalid_export("导出文件名非法", "filename")
+                if not name.lower().endswith(".pdf"):
+                    name += ".pdf"
+            else:
+                name = default_pdf_filename(kind, result)
+            pdf = build_pdf(kind, result)
+        except _RequestError as exc:
+            self._fail(exc, close=True)
+            return
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+            return
+        except Exception:
+            _log_error("导出 PDF 时发生未捕获异常：")
+            traceback.print_exc()
+            self._fail(_internal_error(), close=True)
+            return
+
+        ascii_name = re.sub(r"[^A-Za-z0-9._-]", "_", name) or "guitartab.pdf"
+        if not ascii_name.lower().endswith(".pdf"):
+            ascii_name += ".pdf"
+        disposition = "attachment; filename=\"%s\"; filename*=UTF-8''%s" % (
+            ascii_name,
+            urllib.parse.quote(name, safe=""),
+        )
+        self._send_bytes(
+            200,
+            pdf,
+            _PDF_TYPE,
+            cache_seconds=None,
+            extra_headers={"Content-Disposition": disposition},
+        )
 
     def _stream_body(self, path: str, length: int) -> None:
         remaining = int(length)

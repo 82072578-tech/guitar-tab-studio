@@ -587,6 +587,93 @@ class ApiTest(unittest.TestCase):
                 self.assertFalse(body.startswith(b"\xef\xbb\xbf"))
                 self.assertIn("请以原始二进制方式上传音频文件".encode("utf-8"), body)
 
+    # -- PDF 导出（v1.3.0）--------------------------------------------------
+
+    def _pdf_result(self) -> dict:
+        return {
+            "meta": {
+                "filename": "riff 中文.wav",
+                "duration": 1.5,
+                "tempo_bpm": 120.0,
+                "sr": 22050,
+                "note_count": 2,
+                "instrument": "acoustic",
+                "instrument_label": "木吉他（原声）",
+                "tuning": "standard",
+                "capo": 0,
+                "quantize": 16,
+            },
+            "notes": [],
+            "tab": {},
+            "analysis": {},
+        }
+
+    def _post_pdf(self, payload: object, content_type: str = "application/json"):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        return self._request(
+            "POST", "/api/export/pdf", body=body, headers={"Content-Type": content_type}
+        )
+
+    def test_export_pdf_tab_200(self) -> None:
+        status, headers, body = self._post_pdf({"kind": "tab", "result": self._pdf_result()})
+        self.assertEqual(status, 200, body[:300])
+        self.assertEqual(headers["content-type"], "application/pdf")
+        self.assertTrue(body.startswith(b"%PDF-1.4"))
+        self.assertTrue(body.rstrip().endswith(b"%%EOF"))
+        disposition = headers["content-disposition"]
+        self.assertIn("attachment; filename=", disposition)
+        self.assertIn("filename*=UTF-8''riff%20%E4%B8%AD%E6%96%87_tab.pdf", disposition)
+        self.assertEqual(headers.get("cache-control"), "no-store")
+
+    def test_export_pdf_effects_200_and_custom_filename(self) -> None:
+        status, headers, body = self._post_pdf(
+            {"kind": "effects", "result": self._pdf_result(), "filename": "参数 表"}
+        )
+        self.assertEqual(status, 200, body[:300])
+        self.assertTrue(body.startswith(b"%PDF-1.4"))
+        disposition = headers["content-disposition"]
+        self.assertIn("filename*=UTF-8''%E5%8F%82%E6%95%B0%20%E8%A1%A8.pdf", disposition)
+        status, _, tab_body = self._post_pdf({"kind": "tab", "result": self._pdf_result()})
+        self.assertEqual(status, 200)
+        self.assertNotEqual(body, tab_body, "TAB 谱与效果器参数表应生成不同文档")
+
+    def test_export_pdf_invalid_requests(self) -> None:
+        for payload, field in (
+            ({"kind": "midi", "result": {}}, "kind"),
+            ({"kind": "tab"}, "result"),
+            ({"kind": "tab", "result": "x"}, "result"),
+            ({"result": {}}, "kind"),
+        ):
+            with self.subTest(payload=payload):
+                status, headers, body = self._post_pdf(payload)
+                self.assertEqual(status, 400)
+                self.assertEqual(headers["content-type"], "application/json; charset=utf-8")
+                error = self._json(body)["error"]
+                self.assertEqual(error["code"], "INVALID_PARAM")
+                self.assertEqual(error["field"], field)
+
+    def test_export_pdf_requires_json_content_type(self) -> None:
+        status, _, body = self._post_pdf(
+            {"kind": "tab", "result": self._pdf_result()}, content_type="text/plain"
+        )
+        self.assertEqual(status, 415)
+        self.assertEqual(self._json(body)["error"]["code"], "UNSUPPORTED_MEDIA_TYPE")
+
+    def test_export_pdf_payload_too_large_413(self) -> None:
+        elapsed, status, _, body, closed = self._keepalive_post(
+            "/api/export/pdf",
+            b"",
+            content_type="application/json",
+            content_length=backend_app.MAX_PDF_BODY_BYTES + 1,
+            send_body=False,
+        )
+        self.assertLess(elapsed, 2.0)
+        self.assertEqual(status, 413)
+        error = json.loads(body.decode("utf-8"))["error"]
+        self.assertEqual(error["code"], "PAYLOAD_TOO_LARGE")
+        self.assertIn("16 MB", error["message"])
+        self.assertTrue(closed)
+
     def test_payload_too_large_413(self) -> None:
         before = _temp_dirs()
         oversized = backend_app.MAX_BODY_BYTES + 1

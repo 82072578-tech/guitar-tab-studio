@@ -4,7 +4,7 @@
  *   Web Audio / WAV 解析 → 单声道 22050 Hz 重采样 → Pyodide(CPython)+numpy
  *   → backend.pipeline（与桌面/HTTP 完全同一套 Python 实现）。
  *
- * 对外接口：window.GTSOffline = { preload, transcribe, runtime, version }
+ * 对外接口：window.GTSOffline = { preload, transcribe, exportPdf, runtime, version }
  */
 'use strict';
 
@@ -25,7 +25,9 @@
   var TARGET_SR = 22050;
   var SAMPLES_PATH = '/tmp/guitar-tab-offline.f32';
   var FLOAT32_BYTES = 4;
+  var PDF_MODULES = ['pdf_export.py', 'pdf_font.py'];
   var enginePromise = null;
+  var pdfModulesPy = null;
   var audioContext = null;
   var readyStatus = null;
 
@@ -251,6 +253,35 @@
     return ensureEngine().then(function () { return true; });
   }
 
+  /* --------------------------------------------------------------- PDF 导出 */
+
+  async function ensurePdfModules(py) {
+    if (pdfModulesPy === py) return;
+    for (var index = 0; index < PDF_MODULES.length; index += 1) {
+      var name = PDF_MODULES[index];
+      var response = await fetch('/backend/' + name, { cache: 'no-store' });
+      if (!response.ok) throw new Error('缺少离线模块 /backend/' + name + '（HTTP ' + response.status + '）');
+      py.FS.writeFile('/home/pyodide/backend/' + name, await response.text());
+    }
+    pdfModulesPy = py;
+  }
+
+  async function exportPdf(kind, result, filename) {
+    var engine = await ensureEngine();
+    var py = engine.py;
+    await ensurePdfModules(py);
+    py.globals.set('gts_pdf_kind', String(kind || ''));
+    py.globals.set('gts_pdf_result', JSON.stringify(result === undefined ? null : result));
+    py.globals.set('gts_pdf_filename', String(filename || ''));
+    var raw = py.runPython(
+      "import backend.offline_entry as oe\n" +
+      "oe.export_pdf(gts_pdf_kind, gts_pdf_result, gts_pdf_filename)"
+    );
+    var payload = JSON.parse(raw);
+    if (!payload.ok) throw new Error(payload.error || 'PDF 生成失败');
+    return { filename: payload.filename, base64: payload.base64, bytes: payload.bytes };
+  }
+
   function runtime() {
     return Promise.resolve(readyStatus);
   }
@@ -258,6 +289,7 @@
   window.GTSOffline = {
     preload: preload,
     transcribe: transcribe,
+    exportPdf: exportPdf,
     runtime: runtime,
     version: 'pyodide-0.28.2+numpy-2.2.5',
   };

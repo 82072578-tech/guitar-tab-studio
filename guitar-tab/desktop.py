@@ -97,6 +97,11 @@ NOTE_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 
 TUNING_ITEMS = [(spec["label"], key) for key, spec in TUNINGS.items()]
 INSTRUMENT_ITEMS = [(label, key) for key, label in INSTRUMENTS.items()]
+MODE_LABELS = {"electric": "电吉他模式", "acoustic": "木吉他模式"}
+MODE_HINTS = {
+    "electric": "电吉他模式 · 效果器参数优先：分析后自动切到「效果器参数」标签页；参数与和弦解读仍可查看。",
+    "acoustic": "木吉他模式 · 参数与和弦解读优先：分析后自动切到「和弦解读」标签页；效果器仅作辅助参考。",
+}
 QUANTIZE_ITEMS = [
     ("1/16（默认）", 16),
     ("1/8", 8),
@@ -573,6 +578,8 @@ class DesktopApp:
         self.status_var = tk.StringVar(value="就绪")
         self.engine_var = tk.StringVar(value="")
         self.instrument_var = tk.StringVar(value=INSTRUMENT_ITEMS[0][0])
+        self.mode_var = tk.StringVar(value="electric")
+        self.mode_hint_var = tk.StringVar(value=MODE_HINTS["electric"])
         self.tuning_var = tk.StringVar(value=TUNING_ITEMS[0][0])
         self.capo_var = tk.StringVar(value="0 品（无）")
         self.quantize_var = tk.StringVar(value=QUANTIZE_ITEMS[0][0])
@@ -696,6 +703,42 @@ class DesktopApp:
         self._build_workspace()
         self._build_statusbar()
         self._apply_ui_scale()
+        self._apply_mode_ui()
+
+    def set_mode(self, mode_key: str, reanalyze: bool = True) -> None:
+        """切换演奏模式（电吉他 / 木吉他），可选立即按新乐器重新分析。"""
+
+        mode = "acoustic" if mode_key == "acoustic" else "electric"
+        label = INSTRUMENTS.get(mode)
+        if label and self.instrument_var.get() != label:
+            self.instrument_var.set(label)
+        self.mode_var.set(mode)
+        self._apply_mode_ui()
+        if reanalyze and self.audio_path is not None and not self.busy:
+            self.start_analysis()
+
+    def _sync_mode_from_instrument(self) -> None:
+        key = dict(INSTRUMENT_ITEMS).get(self.instrument_var.get(), "electric")
+        if key != self.mode_var.get():
+            self.mode_var.set(key)
+        self._apply_mode_ui()
+
+    def _apply_mode_ui(self) -> None:
+        mode = "acoustic" if self.mode_var.get() == "acoustic" else "electric"
+        for key, button in getattr(self, "mode_buttons", {}).items():
+            active = key == mode
+            accent = "#39c184" if key == "acoustic" else ACCENT
+            button.configure(
+                bg=accent if active else CARD,
+                fg="#06131f" if active else MUTED,
+                activebackground=accent if active else "#22334a",
+                activeforeground="#06131f" if active else TEXT,
+            )
+        if hasattr(self, "mode_hint_var"):
+            self.mode_hint_var.set(MODE_HINTS[mode])
+        notebook = getattr(self, "notebook", None)
+        if notebook is not None:
+            notebook.select(0 if mode == "acoustic" else 1)
 
     def _apply_ui_scale(self) -> None:
         """按 DPI 缩放已构建控件的像素级选项（内存布局一次完成，避免重复缩放）。"""
@@ -803,7 +846,7 @@ class DesktopApp:
         brand = tk.Label(header, text="GT", bg=ACCENT, fg="#04121f", font=(FONT, 14, "bold"), padx=10, pady=4)
         brand.pack(side="left")
         tk.Label(header, text="GuitarTab Studio", bg=PANEL, fg=TEXT, font=(FONT, 15, "bold")).pack(side="left", padx=(12, 0))
-        tk.Label(header, text="桌面版 · 音频 → 电吉他六线 TAB", bg=PANEL, fg=MUTED, font=(FONT, 9)).pack(
+        tk.Label(header, text="桌面版 · 音频 → 电吉他 / 木吉他六线 TAB", bg=PANEL, fg=MUTED, font=(FONT, 9)).pack(
             side="left", padx=(12, 0), pady=(4, 0)
         )
 
@@ -842,28 +885,62 @@ class DesktopApp:
         params_card.grid(row=1, column=0, sticky="ew", pady=(0, 8))
         body = params_card._body  # type: ignore[attr-defined]
         body.columnconfigure(1, weight=1)
+        mode_row = tk.Frame(body, bg=PANEL)
+        mode_row.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        tk.Label(mode_row, text="演奏模式", bg=PANEL, fg=MUTED, font=(FONT, 9)).pack(side="left")
+        self.mode_buttons: dict[str, tk.Button] = {}
+        for mode_key in ("electric", "acoustic"):
+            button = tk.Button(
+                mode_row,
+                text=MODE_LABELS[mode_key],
+                command=lambda key=mode_key: self.set_mode(key),
+                bg=CARD,
+                fg=MUTED,
+                activebackground="#22334a",
+                activeforeground=TEXT,
+                relief="flat",
+                bd=0,
+                font=(FONT, 8, "bold"),
+                padx=8,
+                pady=4,
+                cursor="hand2",
+                highlightthickness=0,
+            )
+            button.pack(side="left", padx=(6, 0))
+            self.mode_buttons[mode_key] = button
+        tk.Label(
+            body,
+            textvariable=self.mode_hint_var,
+            bg=PANEL,
+            fg=MUTED,
+            font=(FONT, 8),
+            anchor="w",
+            wraplength=260,
+            justify="left",
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 6))
         rows = (
-            ("乐器", self.instrument_var, [item[0] for item in INSTRUMENT_ITEMS], 0),
-            ("调弦", self.tuning_var, [item[0] for item in TUNING_ITEMS], 1),
-            ("变调夹", self.capo_var, ["0 品（无）"] + [f"{i} 品" for i in range(1, 13)], 2),
-            ("量化", self.quantize_var, [item[0] for item in QUANTIZE_ITEMS], 3),
+            ("乐器", self.instrument_var, [item[0] for item in INSTRUMENT_ITEMS], 2),
+            ("调弦", self.tuning_var, [item[0] for item in TUNING_ITEMS], 3),
+            ("变调夹", self.capo_var, ["0 品（无）"] + [f"{i} 品" for i in range(1, 13)], 4),
+            ("量化", self.quantize_var, [item[0] for item in QUANTIZE_ITEMS], 5),
         )
         for label, variable, values, row in rows:
             ttk.Label(body, text=label, style="Muted.TLabel").grid(row=row, column=0, sticky="w", pady=3)
             box = ttk.Combobox(body, textvariable=variable, values=values, state="readonly", width=14)
             box.grid(row=row, column=1, sticky="ew", padx=(8, 0), pady=3)
-            if row == 0:
+            if row == 2:
                 self.instrument_box = box
-            elif row == 1:
+            elif row == 3:
                 self.tuning_box = box
-            elif row == 2:
+            elif row == 4:
                 self.capo_box = box
             else:
                 self.quantize_box = box
-        ttk.Label(body, text="BPM", style="Muted.TLabel").grid(row=4, column=0, sticky="w", pady=3)
+        self.instrument_box.bind("<<ComboboxSelected>>", lambda _event: self._sync_mode_from_instrument())
+        ttk.Label(body, text="BPM", style="Muted.TLabel").grid(row=6, column=0, sticky="w", pady=3)
         self.bpm_entry = ttk.Entry(body, textvariable=self.bpm_var, width=10)
-        self.bpm_entry.grid(row=4, column=1, sticky="ew", padx=(8, 0), pady=3)
-        tk.Label(body, text="BPM 留空=自动检测（30–300）；木吉他按原声模式，效果器参数仅供参考。", bg=PANEL, fg=MUTED, font=(FONT, 8), anchor="w", wraplength=260, justify="left").grid(row=5, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.bpm_entry.grid(row=6, column=1, sticky="ew", padx=(8, 0), pady=3)
+        tk.Label(body, text="BPM 留空=自动检测（30–300）；木吉他按原声模式，效果器参数仅供参考。", bg=PANEL, fg=MUTED, font=(FONT, 8), anchor="w", wraplength=260, justify="left").grid(row=7, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
         summary_card = self._make_card(side, "3 · 摘要")
         summary_card.grid(row=2, column=0, sticky="ew", pady=(0, 10))
@@ -919,6 +996,10 @@ class DesktopApp:
         self.copy_btn.pack(side="right", padx=(6, 0))
         self.export_btn = ttk.Button(head, text="导出 TXT", style="Ghost.TButton", command=self.export_txt, state="disabled")
         self.export_btn.pack(side="right", padx=(6, 0))
+        self.export_pdf_btn = ttk.Button(
+            head, text="导出 PDF", style="Ghost.TButton", command=self.export_tab_pdf, state="disabled"
+        )
+        self.export_pdf_btn.pack(side="right", padx=(6, 0))
 
         body = card._body  # type: ignore[attr-defined]
         self.tab_text = tk.Text(
@@ -1013,7 +1094,19 @@ class DesktopApp:
 
         effects_tab = tk.Frame(notebook, bg=PANEL, padx=14, pady=10)
         self.effects_tab = effects_tab
-        tk.Label(effects_tab, text="启发式估计，不是真实设备建模，仅供参考。", bg=PANEL, fg=MUTED, font=(FONT, 8), anchor="w").pack(fill="x")
+        effects_head = tk.Frame(effects_tab, bg=PANEL)
+        effects_head.pack(fill="x")
+        tk.Label(
+            effects_head, text="启发式估计，不是真实设备建模，仅供参考。", bg=PANEL, fg=MUTED, font=(FONT, 8), anchor="w"
+        ).pack(side="left")
+        self.export_effects_pdf_btn = ttk.Button(
+            effects_head,
+            text="导出参数表 PDF",
+            style="Ghost.TButton",
+            command=self.export_effects_pdf,
+            state="disabled",
+        )
+        self.export_effects_pdf_btn.pack(side="right")
         tk.Label(
             effects_tab, textvariable=self.effects_summary_var, bg=PANEL, fg=TEXT, font=(FONT, 9), anchor="w", justify="left", wraplength=760
         ).pack(fill="x", pady=(4, 8))
@@ -1356,6 +1449,9 @@ class DesktopApp:
         self.notes_title_var.set(f"音符 · {len(self._full_note_rows)}")
         self.copy_btn.configure(state="normal")
         self.export_btn.configure(state="normal")
+        self.export_pdf_btn.configure(state="normal")
+        self.export_effects_pdf_btn.configure(state="normal")
+        self._apply_mode_ui()
         self._update_play_state()
 
     def _render_stats(self, meta: dict) -> None:
@@ -1666,6 +1762,34 @@ class DesktopApp:
             return
         self._set_status(f"已导出：{path}")
 
+    def export_tab_pdf(self) -> None:
+        self._export_pdf("tab", "导出六线 TAB 谱 PDF")
+
+    def export_effects_pdf(self) -> None:
+        self._export_pdf("effects", "导出效果器参数表 PDF")
+
+    def _export_pdf(self, kind: str, title: str) -> None:
+        if self.result is None:
+            return
+        try:
+            from backend.pdf_export import build_pdf, default_pdf_filename
+
+            default_name = default_pdf_filename(kind, self.result)
+            path = filedialog.asksaveasfilename(
+                title=title,
+                defaultextension=".pdf",
+                initialfile=default_name,
+                filetypes=[("PDF 文件", "*.pdf"), ("所有文件", "*.*")],
+            )
+            if not path:
+                return
+            pdf = build_pdf(kind, self.result)
+            Path(path).write_bytes(pdf)
+        except Exception as exc:  # noqa: BLE001 - GUI 边界统一提示
+            messagebox.showerror("导出失败", str(exc), parent=self.root)
+            return
+        self._set_status(f"已导出：{path}（{len(pdf)} 字节）")
+
     # -- 状态 ------------------------------------------------------------
 
     def _set_status(self, text: str) -> None:
@@ -1700,6 +1824,8 @@ class DesktopApp:
         self._render_effects({})
         self.copy_btn.configure(state="disabled")
         self.export_btn.configure(state="disabled")
+        self.export_pdf_btn.configure(state="disabled")
+        self.export_effects_pdf_btn.configure(state="disabled")
         self._draw_fretboard()
         self._update_action_state()
         self._playing = False
@@ -1915,8 +2041,7 @@ def main(argv: list[str] | None = None) -> int:
     app = DesktopApp(root)
 
     if args.instrument:
-        instrument_label = INSTRUMENTS.get(args.instrument, INSTRUMENTS[DEFAULT_INSTRUMENT])
-        app.instrument_var.set(instrument_label)
+        app.set_mode(args.instrument, reanalyze=False)
 
     if args.audio:
         app.load_path(Path(args.audio), auto_analyze=True)

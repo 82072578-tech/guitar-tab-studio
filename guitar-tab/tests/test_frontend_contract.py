@@ -174,6 +174,27 @@ class FrontendContractTest(unittest.TestCase):
         self.assertIn("已修复", text)
         self.assertIn("已处理", text)
 
+    def test_mode_pdf_and_offline_bridge_contract(self) -> None:
+        app_js = _read_text(APP_JS)
+        for token in (
+            "API_EXPORT_PDF",
+            "/api/export/pdf",
+            "exportTabPdf",
+            "exportEffectsPdf",
+            "MODE_STORAGE_KEY",
+            "setMode",
+            "is-mode-focus",
+        ):
+            self.assertIn(token, app_js, f"app.js 缺少模式/PDF 契约：{token}")
+        offline = _read_text(FRONTEND / "offline.js")
+        for token in ("exportPdf", "PDF_MODULES", "pdf_export.py", "pdf_font.py"):
+            self.assertIn(token, offline, f"offline.js 缺少 PDF 契约：{token}")
+        bridge = _read_text(ROOT / "android" / "java" / "com" / "guitartab" / "studio" / "LocalBridge.java")
+        for token in ("saveBase64", "application/pdf", "Base64.decode"):
+            self.assertIn(token, bridge, f"LocalBridge 缺少 PDF 保存契约：{token}")
+        manifest = _read_text(ROOT / "android" / "AndroidManifest.xml")
+        self.assertIn('android:versionName="2.6"', manifest)
+
     def test_demo_assets_are_valid_wav_and_identical(self) -> None:
         for path in (DEMO, DEMO_FALLBACK):
             with wave.open(str(path), "rb") as handle:

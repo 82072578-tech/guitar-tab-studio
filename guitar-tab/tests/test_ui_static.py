@@ -49,6 +49,11 @@ REQUIRED_IDS = (
     "btn-play",
     "btn-export-txt",
     "btn-export-json",
+    "btn-export-pdf",
+    "btn-export-effects-pdf",
+    "btn-mode-electric",
+    "btn-mode-acoustic",
+    "mode-hint",
     "btn-jump-results",
     "btn-collapse-cards",
     "sample-history-badge",
@@ -218,6 +223,30 @@ class FrontendStaticTest(unittest.TestCase):
         # 只允许 /static/ 下的本地资源；文本里不应出现外部 CDN 引用。
         for reference in self.page.scripts + self.page.stylesheets + self.page.manifests + self.page.icons:
             self.assertTrue(reference.startswith("/static/"), f"非本地资源引用：{reference}")
+
+    def test_mode_and_pdf_controls_contract(self) -> None:
+        """模式切换与 PDF 导出：按钮、提示、脚本函数与样式齐备。"""
+
+        self.assertIn("电吉他模式", self.index_text)
+        self.assertIn("木吉他模式", self.index_text)
+        self.assertIn("导出六线 TAB 谱 PDF 文件", self.index_text)
+        self.assertIn("导出 PDF", self.index_text)
+        self.assertIn("导出参数表 PDF", self.index_text)
+        self.assertEqual(self.page.ids.count("mode-bar"), 1)
+        for token in (
+            "MODE_STORAGE_KEY",
+            "setMode(",
+            "normalizeMode(",
+            "exportTabPdf(",
+            "exportEffectsPdf(",
+            "API_EXPORT_PDF",
+            "/api/export/pdf",
+            "is-mode-focus",
+            "data-mode",
+        ):
+            self.assertIn(token, self.js_text, f"app.js 缺少模式/PDF 契约：{token}")
+        for token in (".mode-switch", ".mode-btn", ".mode-bar", ".is-mode-focus", 'data-mode="acoustic"'):
+            self.assertIn(token, self.css_text, f"styles.css 缺少模式样式：{token}")
         for hint in EXTERNAL_HINTS:
             self.assertNotIn(hint, self.index_text, f"index.html 引用了外部资源：{hint}")
             self.assertNotIn(hint, self.css_text, f"styles.css 引用了外部资源：{hint}")

@@ -4,6 +4,7 @@
 (function () {
   const API_TRANSCRIBE = '/api/transcribe';
   const API_HEALTH = '/api/health';
+  const API_EXPORT_PDF = '/api/export/pdf';
   // 离线模式：Android APK 内由本地 HTTP 服务提供 /static/offline.js + /pyodide/，
   // 全部计算（Pyodide/numpy）在本机完成；网页/桌面版仍走 HTTP 后端。
   const OFFLINE_MODE = (() => {
@@ -63,6 +64,12 @@
     noise_gate: '噪声门',
   };
   const COLLAPSE_STORAGE_KEY = 'gts-collapsed-cards';
+  const MODE_STORAGE_KEY = 'gts-play-mode';
+  const MODE_LABELS = { electric: '电吉他模式', acoustic: '木吉他模式' };
+  const MODE_HINTS = {
+    electric: '电吉他模式 · 效果器参数优先：右侧先看效果器参数，参数与和弦解读仍可查看。',
+    acoustic: '木吉他模式 · 参数与和弦解读优先：右侧先看和弦解读，参数重点展示，效果器仅作辅助参考。',
+  };
   const SAMPLE_HISTORY_LIMIT = 5;
   const SAMPLE_DB_NAME = 'gts-samples';
   const SAMPLE_DB_VERSION = 1;
@@ -104,6 +111,7 @@
     recordTimer: 0,
     history: [],
     environment: null,
+    mode: 'electric',
   };
 
   let els = {};
@@ -716,6 +724,74 @@
     }, typeof delay === 'number' ? delay : 340);
   }
 
+  /* --------------------------------------------------------------- 演奏模式 */
+
+  function normalizeMode(mode) {
+    return mode === 'acoustic' ? 'acoustic' : 'electric';
+  }
+
+  function applyModeUi(mode) {
+    const active = normalizeMode(mode);
+    if (els.app) els.app.setAttribute('data-mode', active);
+    document.documentElement.setAttribute('data-mode', active);
+    if (els.btnModeElectric) {
+      const on = active === 'electric';
+      els.btnModeElectric.classList.toggle('is-active', on);
+      els.btnModeElectric.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    if (els.btnModeAcoustic) {
+      const on = active === 'acoustic';
+      els.btnModeAcoustic.classList.toggle('is-active', on);
+      els.btnModeAcoustic.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    if (els.modeHint) els.modeHint.textContent = MODE_HINTS[active];
+    // 模式只调整重点卡片顺序与视觉强调，不隐藏任何结果（三端功能保持一致）。
+    const chords = els.cardChords;
+    const effects = els.cardEffects;
+    const container = chords && chords.parentNode;
+    if (container && chords && effects) {
+      if (active === 'electric') container.insertBefore(effects, chords);
+      else container.insertBefore(chords, effects);
+    }
+    [els.cardParams, els.cardChords, els.cardEffects].forEach(function (card) {
+      if (card) card.classList.remove('is-mode-focus');
+    });
+    if (active === 'acoustic') {
+      if (els.cardParams) els.cardParams.classList.add('is-mode-focus');
+      if (els.cardChords) els.cardChords.classList.add('is-mode-focus');
+    } else if (els.cardEffects) {
+      els.cardEffects.classList.add('is-mode-focus');
+    }
+  }
+
+  function setMode(mode, options) {
+    const opts = options || {};
+    const next = normalizeMode(mode);
+    const changed = state.mode !== next;
+    state.mode = next;
+    if (els.instrument && opts.syncInstrument !== false && els.instrument.value !== next) {
+      els.instrument.value = next;
+    }
+    if (opts.persist !== false) {
+      try { window.localStorage.setItem(MODE_STORAGE_KEY, next); } catch (error) { /* 隐私模式忽略 */ }
+    }
+    applyModeUi(next);
+    if (changed && state.file && opts.reanalyze !== false) scheduleReanalyze(340);
+    return next;
+  }
+
+  function initialMode() {
+    let candidate = '';
+    try {
+      const query = new URLSearchParams(window.location.search).get('mode');
+      if (query === 'electric' || query === 'acoustic') candidate = query;
+    } catch (error) { /* 忽略 */ }
+    if (!candidate) {
+      try { candidate = window.localStorage.getItem(MODE_STORAGE_KEY) || ''; } catch (error) { candidate = ''; }
+    }
+    return normalizeMode(candidate);
+  }
+
   /* --------------------------------------------------------------- 结果渲染 */
 
   function resetResults() {
@@ -755,6 +831,8 @@
     if (els.btnCopy) els.btnCopy.disabled = true;
     if (els.btnExportTxt) els.btnExportTxt.disabled = true;
     if (els.btnExportJson) els.btnExportJson.disabled = true;
+    if (els.btnExportPdf) els.btnExportPdf.disabled = true;
+    if (els.btnExportEffectsPdf) els.btnExportEffectsPdf.disabled = true;
     if (els.waveBadge) els.waveBadge.textContent = '—';
     if (els.chordTimeline) els.chordTimeline.textContent = '';
     if (els.chordGrid) els.chordGrid.textContent = '';
@@ -841,6 +919,8 @@
     if (els.btnCopy) els.btnCopy.disabled = !(tab.ascii && tab.ascii.length);
     if (els.btnExportTxt) els.btnExportTxt.disabled = false;
     if (els.btnExportJson) els.btnExportJson.disabled = false;
+    if (els.btnExportPdf) els.btnExportPdf.disabled = false;
+    if (els.btnExportEffectsPdf) els.btnExportEffectsPdf.disabled = false;
     if (els.btnPlay) els.btnPlay.disabled = false;
     if (els.seek) {
       els.seek.disabled = false;
@@ -1622,6 +1702,112 @@
     return saved;
   }
 
+  function base64ToBlob(base64, mime) {
+    const binary = window.atob(String(base64 || ''));
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    return new Blob([bytes], { type: mime });
+  }
+
+  function blobToBase64(blob) {
+    return new Promise(function (resolve, reject) {
+      const reader = new FileReader();
+      reader.onload = function () {
+        const result = String(reader.result || '');
+        const comma = result.indexOf(',');
+        resolve(comma >= 0 ? result.slice(comma + 1) : result);
+      };
+      reader.onerror = function () { reject(reader.error || new Error('读取 PDF 数据失败')); };
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  function savePdfDownload(filename, blob, mime, base64) {
+    const entry = { filename: filename, mime: mime, bytes: blob ? blob.size : 0, binary: true, pdf: true };
+    if (OFFLINE_MODE && window.GTSAndroid && typeof window.GTSAndroid.saveBase64 === 'function') {
+      return Promise.resolve(base64 != null ? base64 : blobToBase64(blob)).then(function (b64) {
+        window.GTSAndroid.saveBase64(filename, b64, mime);
+        entry.offlineSaved = true;
+        state.downloads.push(entry);
+        return { filename: filename, bytes: entry.bytes, mime: mime, offlineSaved: true };
+      });
+    }
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = filename;
+    anchor.rel = 'noopener';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
+    state.downloads.push(entry);
+    return Promise.resolve({ filename: filename, bytes: entry.bytes, mime: mime });
+  }
+
+  function pdfErrorMessage(status, text) {
+    let payload = null;
+    try { payload = text ? JSON.parse(text) : null; } catch (error) { payload = null; }
+    const detail = payload && payload.error && payload.error.message;
+    return detail || ('PDF 服务返回 HTTP ' + status);
+  }
+
+  function exportPdf(kind) {
+    const exportKind = kind === 'effects' ? 'effects' : 'tab';
+    if (!state.result) {
+      showError('还没有可导出的结果，请先分析音频。');
+      return Promise.resolve(null);
+    }
+    const stamp = formatDateStamp(new Date());
+    const filename = exportBaseName() + '_' + stamp + (exportKind === 'effects' ? '_effects' : '_tab') + '.pdf';
+    const fail = function (message) {
+      showError('导出 PDF 失败：' + message);
+      return null;
+    };
+    if (OFFLINE_MODE) {
+      return loadOfflineEngine().then(function (engine) {
+        if (!engine || typeof engine.exportPdf !== 'function') throw new Error('离线引擎不支持 PDF 导出');
+        return engine.exportPdf(exportKind, state.result, filename);
+      }).then(function (payload) {
+        const blob = base64ToBlob(payload && payload.base64, 'application/pdf');
+        return savePdfDownload((payload && payload.filename) || filename, blob, 'application/pdf', payload && payload.base64);
+      }).then(function (saved) {
+        if (saved && !saved.offlineSaved) showToast('已导出 ' + saved.filename);
+        return saved;
+      }).catch(function (error) {
+        return fail((error && error.message) || '未知错误');
+      });
+    }
+    return fetch(API_EXPORT_PDF, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: exportKind, result: state.result, filename: filename }),
+      cache: 'no-store',
+    }).then(function (response) {
+      if (!response.ok) {
+        return response.text().then(function (text) {
+          throw new Error(pdfErrorMessage(response.status, text));
+        });
+      }
+      return response.blob().then(function (blob) {
+        return savePdfDownload(filename, blob, 'application/pdf', null);
+      });
+    }).then(function (saved) {
+      if (saved) showToast('已导出 ' + saved.filename);
+      return saved;
+    }).catch(function (error) {
+      return fail((error && error.message) || '未知错误');
+    });
+  }
+
+  function exportTabPdf() {
+    return exportPdf('tab');
+  }
+
+  function exportEffectsPdf() {
+    return exportPdf('effects');
+  }
+
   function copyTabText() {
     if (!state.result || !state.result.tab || !state.result.tab.ascii) {
       showError('还没有可复制的 TAB，请先分析音频。');
@@ -2286,6 +2472,8 @@
     document.addEventListener('dragover', function (event) { event.preventDefault(); });
     document.addEventListener('drop', function (event) { event.preventDefault(); });
     if (els.btnSample) els.btnSample.addEventListener('click', function () { loadDemo(); });
+    if (els.btnModeElectric) els.btnModeElectric.addEventListener('click', function () { setMode('electric'); });
+    if (els.btnModeAcoustic) els.btnModeAcoustic.addEventListener('click', function () { setMode('acoustic'); });
     if (els.sampleHistoryList) {
       els.sampleHistoryList.addEventListener('click', function (event) {
         const target = event.target && event.target.closest ? event.target.closest('button[data-history-id]') : null;
@@ -2308,7 +2496,12 @@
       });
     }
     ['instrument', 'tuning', 'capo', 'quantize'].forEach(function (id) {
-      if (els[id]) els[id].addEventListener('change', function () { scheduleReanalyze(340); });
+      if (els[id]) els[id].addEventListener('change', function () {
+        if (id === 'instrument') {
+          setMode(els.instrument.value, { syncInstrument: false, reanalyze: false, persist: true });
+        }
+        scheduleReanalyze(340);
+      });
     });
     if (els.bpm) {
       els.bpm.addEventListener('input', function () { scheduleReanalyze(500); });
@@ -2352,6 +2545,8 @@
     if (els.btnCopy) els.btnCopy.addEventListener('click', function () { copyTabText(); });
     if (els.btnExportTxt) els.btnExportTxt.addEventListener('click', exportTxt);
     if (els.btnExportJson) els.btnExportJson.addEventListener('click', exportJson);
+    if (els.btnExportPdf) els.btnExportPdf.addEventListener('click', function () { exportTabPdf(); });
+    if (els.btnExportEffectsPdf) els.btnExportEffectsPdf.addEventListener('click', function () { exportEffectsPdf(); });
     if (els.btnErrorClose) els.btnErrorClose.addEventListener('click', hideError);
     window.addEventListener('resize', debounce(drawWaveform, 150));
     window.addEventListener('online', function () {
@@ -2409,8 +2604,13 @@
       noteRows: state.noteRows.length,
       tabCells: state.tabCells.size,
       environment: state.environment,
+      mode: state.mode,
       downloads: state.downloads.map(function (item) {
-        return { filename: item.filename, length: item.text.length };
+        return {
+          filename: item.filename,
+          mime: item.mime || '',
+          length: typeof item.text === 'string' ? item.text.length : (item.bytes || 0),
+        };
       }),
     };
   }
@@ -2425,6 +2625,12 @@
       transcribe: function () { return requestTranscribe({ reason: 'gts' }); },
       setParams: function (params) {
         const input = params || {};
+        if (input.mode != null) {
+          setMode(String(input.mode), { syncInstrument: true, reanalyze: false, persist: true });
+        } else if (input.instrument != null && els.instrument) {
+          els.instrument.value = String(input.instrument);
+          setMode(String(input.instrument), { syncInstrument: false, reanalyze: false, persist: true });
+        }
         if (input.tuning != null && els.tuning) els.tuning.value = String(input.tuning);
         if (input.capo != null && els.capo) els.capo.value = String(input.capo);
         if (input.quantize != null && els.quantize) els.quantize.value = String(input.quantize);
@@ -2452,8 +2658,15 @@
       },
       triggerExport: function (format) {
         if (format === 'json') return exportJson();
+        if (format === 'pdf' || format === 'tab-pdf') return exportTabPdf();
+        if (format === 'effects-pdf') return exportEffectsPdf();
         return exportTxt();
       },
+      mode: function () { return state.mode; },
+      setMode: function (mode) { return setMode(mode, { syncInstrument: true, reanalyze: false, persist: true }); },
+      exportPdf: exportPdf,
+      exportTabPdf: exportTabPdf,
+      exportEffectsPdf: exportEffectsPdf,
       downloads: function () { return state.downloads.slice(); },
       clearDownloads: function () { state.downloads = []; },
       copy: copyTabText,
@@ -2537,6 +2750,15 @@
       btnCopy: $('btn-copy'),
       btnExportTxt: $('btn-export-txt'),
       btnExportJson: $('btn-export-json'),
+      btnExportPdf: $('btn-export-pdf'),
+      btnExportEffectsPdf: $('btn-export-effects-pdf'),
+      modeBar: $('mode-bar'),
+      modeHint: $('mode-hint'),
+      btnModeElectric: $('btn-mode-electric'),
+      btnModeAcoustic: $('btn-mode-acoustic'),
+      cardParams: $('card-params'),
+      cardChords: $('card-chords'),
+      cardEffects: $('card-effects'),
       tabAscii: $('tab-ascii'),
       tabScroll: $('tab-scroll'),
       emptyResult: $('empty-result'),
@@ -2562,6 +2784,7 @@
       toast: $('toast'),
     };
     fillCapoOptions();
+    setMode(initialMode(), { syncInstrument: true, reanalyze: false, persist: false });
     bindEvents();
     initCollapsibleCards();
     refreshSampleHistory();

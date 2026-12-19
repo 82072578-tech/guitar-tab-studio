@@ -1,40 +1,40 @@
-# GuitarTab Studio · 安卓离线版（APK 2.5）
+# GuitarTab Studio · 安卓离线版（APK 2.6）
 
 本目录是安卓安装包的源码与构建脚本。产物：
 
 ```
-guitar-tab/dist/GuitarTabStudio-android-2.5-offline.apk
+guitar-tab/dist/GuitarTabStudio-android-2.6-offline.apk
 ```
 
-- 包名：`com.guitartab.studio`；versionCode 7 / versionName 2.5
+- 包名：`com.guitartab.studio`；versionCode 8 / versionName 2.6
 - minSdk 24（Android 7.0）/ targetSdk 34；debug 签名（APK Signature Scheme v2/v3）
-- 大小 9,571,479 字节；SHA-256 见 `guitar-tab/dist/SHA256SUMS.txt`
+- 大小 10,980,657 字节；SHA-256 见 `guitar-tab/dist/SHA256SUMS.txt`
 
 ## 1. 这是什么
 
 - **完全离线**：APK 内置 Pyodide 0.28.2（CPython 3.13.2 + numpy 2.2.5，WebAssembly）与全部前端/后端代码；
   安装后不需要电脑、不需要联网、不需要局域网服务，音频分析与 TAB 生成全部在手机上完成。
 - 界面与桌面版/网页版一致：TAB、音符（默认折叠 5 行）、指板、和弦解读、效果器参数、播放高亮、乐器（电吉他/木吉他）、调弦（7 套）/变调夹/量化/BPM、卡片折叠。
-- 木吉他模式：选择「木吉他（原声）」后，和弦/TAB/指板完整可用；效果器参数仅作音色参考（原声模式说明），内置 `demo_acoustic.wav` 示例。
+- 演奏模式切换：顶部「电吉他模式 / 木吉他模式」可自由切换，并同步乐器参数与重新分析；电吉他模式优先展示效果器参数，木吉他模式优先展示参数与和弦解读、效果器仅作辅助参考。内置 `demo_acoustic.wav` 示例。
 - 支持 wav / mp3 / flac / m4a / ogg / webm 上传，支持手机麦克风录音（本地 `127.0.0.1` 属于安全上下文）。
 - 样本历史：最近成功选择的 5 个音频自动保存在本机浏览器 IndexedDB（`gts-samples`），可在「1 · 选择音频」卡片的历史列表重新载入或逐条删除；示例音频不会占用名额。
-- TXT / JSON 导出保存到系统「下载 / GuitarTab」目录（Android 10+ 走 MediaStore，旧系统走应用下载目录）。
+- 导出 PDF：六线 TAB 谱与效果器参数表均可导出 PDF（内置中文字体，约 1.36 MB/份）；PDF、TXT、JSON 均保存到系统「下载 / GuitarTab」目录（Android 10+ 走 MediaStore，旧系统走应用下载目录）。
 
 ## 2. 安装
 
-1. 把 `GuitarTabStudio-android-2.5-offline.apk` 传到手机（数据线、微信文件传输、网盘均可）。
+1. 把 `GuitarTabStudio-android-2.6-offline.apk` 传到手机（数据线、微信文件传输、网盘均可）。
 2. 在手机上点开 APK，按提示允许「安装未知应用」。
    - APK 使用 **debug 签名**（仅自用/内测）。Play Protect 若提示未知来源，请选择仍要安装。
 3. 安装后桌面出现「GuitarTab Studio」图标，首次打开会花几秒加载内置 Python 引擎（界面会显示「离线引擎 · 本机运行 · 无需电脑」）。
 
-> 旧版 1.0/2.0/2.1/2.2/2.3/2.4 已从 `dist/` 删除；包名相同，安装 2.5 会覆盖旧版。
+> 旧版 1.0/2.0/2.1/2.2/2.3/2.4/2.5 已从 `dist/` 删除；包名相同，安装 2.6 会覆盖旧版。
 
 ## 3. 使用
 
 1. 打开 App；等状态栏显示「离线引擎 · 本机运行 · 无需电脑」。
-2. 在「2 · 参数」先选择乐器（电吉他 / 木吉他（原声）），再点「拖拽音频到这里」选择手机里的音频，或点「● 录音」（首次会请求麦克风权限），或「载入示例」。
+2. 在顶部选择「电吉他模式 / 木吉他模式」（会同步「2 · 参数」乐器），再点「拖拽音频到这里」选择手机里的音频，或点「● 录音」（首次会请求麦克风权限），或「载入示例」。
 3. 分析完成后查看六线 TAB、音符、指板、和弦解读与效果器参数；可折叠卡片、播放试听、修改参数后点「重新分析」。
-4. 「导出 TXT / 导出 JSON」会保存到系统「下载 / GuitarTab」。
+4. 「导出 PDF」（六线 TAB 谱）/「导出参数表 PDF」（效果器参数表）以及「导出 TXT / 导出 JSON」都会保存到系统「下载 / GuitarTab」。
 
 ### 常见问题
 
@@ -71,9 +71,9 @@ powershell -ExecutionPolicy Bypass -File guitar-tab\android\build_apk.ps1
 流程：
 
 1. `stage_www.ps1`：先清空 `android/assets/www/`，再把 `frontend/`（index.html、styles.css、app.js、offline.js、manifest、图标、demo.wav）、
-   `backend/`（含 `constants.py`、`frames.py`、`pipeline.py`、`offline_entry.py`）与 `assets/demo_riff.wav`、`assets/demo_acoustic.wav`
+   `backend/`（含 `constants.py`、`frames.py`、`pipeline.py`、`offline_entry.py`、`pdf_export.py`、`pdf_font.py`）与 `assets/demo_riff.wav`、`assets/demo_acoustic.wav`
    复制到 `android/assets/www/`，并复制 `pyodide/` 运行时（见下）。
-2. `aapt2 compile/link`（资源 + Manifest，版本从 `AndroidManifest.xml` 读取：versionCode 7 / versionName 2.5；
+2. `aapt2 compile/link`（资源 + Manifest，版本从 `AndroidManifest.xml` 读取：versionCode 8 / versionName 2.6；
    可用 `GT_ANDROID_VERSION_CODE` / `GT_ANDROID_VERSION_NAME` 覆盖）。
 3. `javac`（android.jar）→ `d8` → 写入 `classes.dex`。
 4. 以正斜杠路径把 `assets/www/**` 写入 APK（避免 Windows 下 aapt2 生成反斜杠资源名）。
@@ -103,14 +103,14 @@ powershell -ExecutionPolicy Bypass -File guitar-tab\android\build_apk.ps1
 
 ```powershell
 # 签名
-& "...\build-tools\34.0.0\apksigner.bat" verify --verbose dist\GuitarTabStudio-android-2.5-offline.apk
+& "...\build-tools\34.0.0\apksigner.bat" verify --verbose dist\GuitarTabStudio-android-2.6-offline.apk
 # 清单/版本/权限
-& "...\build-tools\34.0.0\aapt2.exe" dump badging dist\GuitarTabStudio-android-2.5-offline.apk
+& "...\build-tools\34.0.0\aapt2.exe" dump badging dist\GuitarTabStudio-android-2.6-offline.apk
 # 类
 & "...\build-tools\34.0.0\dexdump.exe" classes.dex | findstr "MainActivity AssetServer LocalBridge"
 ```
 
-另需检查 APK 内 `assets/www` 条目全部使用正斜杠、包含 `index.html / static/ / backend/ / pyodide/ / assets/demo_riff.wav / assets/demo_acoustic.wav`，
+另需检查 APK 内 `assets/www` 条目全部使用正斜杠、包含 `index.html / static/ / backend/ / pyodide/ / assets/demo_riff.wav / assets/demo_acoustic.wav`（含 `pdf_export.py`、`pdf_font.py`），
 且不含任何 `test-*.html` 或 `__pycache__`。离线前端可在电脑 Chromium 打开 `?offline=1` 做同构验收（见仓库根 README）。
 
 ## 6. 架构速览
@@ -119,13 +119,19 @@ powershell -ExecutionPolicy Bypass -File guitar-tab\android\build_apk.ps1
   `http://127.0.0.1:<port>/?offline=1&app=android`；文件选择、录音权限、返回键、菜单。
 - `AssetServer.java`：只绑定 `127.0.0.1` 的极简只读 HTTP 服务（4 个 daemon 线程），从 APK 的 `assets/www/` 读文件；
   无目录遍历、无写接口；`no-store` 缓存策略。
-- `LocalBridge.java`：`GTSAndroid.saveText(filename, text)` → 系统下载目录（MediaStore / 应用目录），供 TXT/JSON 导出。
+- `LocalBridge.java`：`GTSAndroid.saveText(filename, text)` / `saveBase64(filename, base64, mime)` → 系统下载目录（MediaStore / 应用目录），供 TXT/JSON/PDF 导出。
 - 前端 `static/offline.js`：加载 `pyodide.js` → `loadPackage('numpy')` → 把内置 `backend/*.py` 写入 Pyodide 虚拟文件系统 →
   音频解码（WAV 自研 / 其他格式交给 Web Audio）→ 重采样 22050 → 写 float32 → 调用 `backend.offline_entry.transcribe_f32` → 返回与桌面相同的 JSON。
 - 后端：`backend/pipeline.transcribe_samples` 与 HTTP 版共用同一套 onset/pitch/tab/chords/effects。
 
 ## 7. 版本记录
 
+- **2.6 模式切换与 PDF 导出（2026-12-19）**：三端新增「电吉他模式 / 木吉他模式」切换（电吉他优先效果器参数，木吉他优先参数与和弦解读），
+  新增六线 TAB 谱 PDF 与效果器参数表 PDF 导出（Web/安卓/桌面），`LocalBridge.saveBase64` 保存 PDF；
+  APK `dist/GuitarTabStudio-android-2.6-offline.apk`，10,980,657 字节，
+  SHA-256 `2A7E68D55C14C3F24D3FB5BAB40D380289FC4290490BC5DBC5A304CD4B0FF1F2`；versionCode 8 / versionName 2.6，
+  minSdk 24 / targetSdk 34，debug v2/v3；内置 Pyodide 0.28.2 + numpy 2.2.5、新版 Web 资源（33 个 www 条目，无测试页）；
+  全量 315 项测试通过；旧 `2.5` APK 已删除。
 - **2.5 环境适配与效果器细化（2026-12-19）**：同步 Web 前端「环境」行（离线引擎/安全上下文/录音能力）、录音约束降级与存储降级、
   效果器置信度/逐项依据/建议效果链/warnings 显示；APK `dist/GuitarTabStudio-android-2.5-offline.apk`，9,575,575 字节，
   SHA-256 `F7AF32AFA7F161A1C93F812436693B56DCC5F43CA9AD25A6D502053A8F6ED67B`；versionCode 7 / versionName 2.5，

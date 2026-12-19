@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 |---|---|
-| 文档版本 | **v1.2.7**（2026-12-19，环境适配与效果器细化；§15 含 v1.2.1–v1.2.7） |
+| 文档版本 | **v1.3.0**（2026-12-19，木吉他/电吉他模式切换与 PDF 导出；§15 含 v1.2.1–v1.3.0） |
 | 状态 | **冻结（Frozen）** —— 下游实现与验收的唯一契约来源 |
 | 负责人 | architect（需求与架构负责人） |
 | 适用范围 | 本地运行的「音频 → 电吉他单声部 TAB」工具，浏览器中文界面 |
@@ -18,7 +18,7 @@
 
 1. **输入**：本地音乐音频文件（`.wav` / `.mp3` / `.flac` / `.m4a` / `.ogg`），单文件 ≤ 64 MB、时长 ≤ 10 分钟。
 2. **服务端**：Python 3.12 + numpy（+ 可选 scipy / soundfile / librosa）完成：解码 → 起音检测（onset）→ 单音旋律提取（YIN 音高追踪 + 音符切分）→ 吉他指法动态规划 → 六线 ASCII TAB 渲染。
-3. **浏览器端**：展示波形、音符列表、六线 ASCII TAB、指板位置图；支持乐器（电吉他 / 木吉他原声）、调弦（7 种）、变调夹（0–12 品）、量化（关/4/8/16/32 分音符）、BPM（30–300，或自动）；播放高亮（波形 / 音符 / 指板 / TAB 列联动）；导出 TXT 与 JSON。
+3. **浏览器端**：展示波形、音符列表、六线 ASCII TAB、指板位置图；支持乐器（电吉他 / 木吉他原声）、**木吉他/电吉他模式切换**（木吉他重参数与和弦解读，电吉他重效果器参数）、调弦（7 种）、变调夹（0–12 品）、量化（关/4/8/16/32 分音符）、BPM（30–300，或自动）；播放高亮（波形 / 音符 / 指板 / TAB 列联动）；导出 TXT、JSON、**六线 TAB 谱 PDF** 与 **效果器参数表 PDF**。
 4. **本地一键启动**：`guitar-tab\start.cmd` 或 `guitar-tab\py.cmd run.py`，自动打开浏览器；服务只监听 `127.0.0.1`。
 5. **中文界面**：所有面向用户的文案（按钮、提示、错误、导出头）均为简体中文。
 6. **运行期离线**：启动后不访问任何外部网络/ CDN；前端零构建（原生 HTML/CSS/JS）。
@@ -26,7 +26,7 @@
 ### 1.2 明确非目标（v1 不做，避免范围蔓延）
 
 - 复音分离 / 和弦识别 / 多轨分轨；混合音乐只做“主导旋律最佳努力”，并在 `meta.warnings` 中说明。
-- MusicXML / GP 文件导入导出（只做 TXT 与 JSON）。
+- MusicXML / GP 文件导入导出（只做 TXT、JSON 与 PDF 排版导出）。
 - 移动端原生 App、云部署、账号体系、数据库。
 - 模型训练或在线下载模型（basic-pitch 仅作为**可选**本地增强引擎，缺失自动回退，见 §10.2）。
 - 自动制谱排版（多声部、时值符号、休止符标记）——ASCII TAB 用等宽网格表达。
@@ -420,6 +420,7 @@ python run.py [--host 127.0.0.1] [--port 8765] [--no-browser] [--no-fallback]
 | GET | `/assets/<file>` | 返回 `assets/<file>`（演示音频 `demo_riff.wav`；同样仅一层文件名、解析后须在 `assets/` 内，否则 404） |
 | GET | `/api/health` | 健康检查 JSON |
 | POST | `/api/transcribe` | 音频转写（核心接口） |
+| POST | `/api/export/pdf` | 把转写结果排成 PDF（TAB 谱或效果器参数表，见 §6.7 与 §22.2） |
 | 其他 | `/api/*` | 404/405 JSON（见 §6.5） |
 
 ### 6.3 `GET /api/health`（200）
@@ -597,6 +598,14 @@ E|------------------------------------------------|-----------------------------
 ```
 
 - **JSON**：导出内容 = `POST /api/transcribe` 的完整成功响应（含 `ok: true`、`meta`、`notes`、`tab`），文件名 `<原文件名去扩展名>_<yyyymmdd-HHMMSS>.json`（与 TXT 使用同一 stem，多扩展名只去掉最后一段），`application/json;charset=utf-8`（t14 F9 / t10）。
+
+- **PDF（v1.3.0 新增）**：`POST /api/export/pdf`，请求 `Content-Type: application/json`，`Content-Length` 上限 16 MB（超过 413 `PAYLOAD_TOO_LARGE`，缺少/非 JSON 415 `UNSUPPORTED_MEDIA_TYPE`，空体 400 `EMPTY_BODY`）。请求体为 JSON 对象：
+
+  ```json
+  {"kind": "tab", "filename": "demo_riff.wav", "result": {"ok": true, "meta": {}, "notes": [], "tab": {}, "analysis": {}}}
+  ```
+
+  `kind` 必填，`tab`（六线 TAB 谱，含曲目信息、和弦解读、TAB 小节与提示）或 `effects`（效果器参数表，含曲目信息、估计摘要、建议效果链、6 项参数、特征与提示）；`result` 必填，为 `POST /api/transcribe` 成功响应（可含 `ok`）；`filename` 可选，用于导出头与默认文件名，自动取 basename、去控制字符、补 `.pdf`。成功响应 200，`Content-Type: application/pdf`、`Cache-Control: no-store`、`Content-Disposition: attachment; filename="<ASCII 回退>"; filename*=UTF-8''<URL 编码名>`。PDF 由纯标准库生成（`backend/pdf_export.py`），内嵌 Noto Sans SC 字体子集（`backend/pdf_font.py`），A4 纵向，可中文检索/复制。非法字段返回 400 `INVALID_PARAM`（`field` 为 `kind`/`result`/`filename`/`body`）。
 
 ---
 
@@ -890,6 +899,7 @@ v1 完成需同时满足：
 | **v1.2.5** | 2026-12-13 | 可移植性增量（§19）：`py.cmd`/`setup_deps.cmd` 自动发现 Python 3 并按 `.exe` 探测（防本目录 `py.cmd` 自递归）；`start-desktop.cmd` 发现 pythonw；`audio_io` 统一 ffmpeg 发现；桌面字体回退；`build_apk.ps1` 支持 `GT_ANDROID_BUILD`/`ANDROID_SDK_ROOT`/`JAVA_HOME` 与版本覆盖、读取 manifest、生成 SHA256SUMS；`make_icons.py` 用仓库图标；新增 `tests/test_portability.py`，全量 288 项通过；APK 2.3/versionCode 5 | 用户要求“检查 Windows 环境移植性，并优化”；去用户目录硬编码、换机可用 |
 | **v1.2.6** | 2026-12-15 | 样本历史增量（§20）：最近成功选择的 5 个音频自动保存在本机（Web/安卓 IndexedDB `gts-samples`；桌面复制到本机历史目录），可重新载入/删除；同名同大小去重；示例与历史载入不重复保存；新增桌面 `SampleHistoryTest` 5 项，全量 293 项通过；安卓重建 APK 2.4/versionCode 6 | 用户要求“选择音乐样本时，可保存5个，并加入历史记录和删除功能” |
 | **v1.2.7** | 2026-12-19 | 环境适配与效果器细化（§21）：新增 POSIX 启动脚本 `py.sh`/`setup_deps.sh`/`start*.sh`；Web「环境」行、录音约束降级与存储降级、在线/离线刷新；桌面跨平台试听与平台提示；effects 新增 `parameters[].details` 与 `chain`（6 项顺序固定），health 新增 `platform`；前端/桌面显示置信度、依据、建议效果链与 warnings；全量 298 项通过；安卓重建 APK 2.5/versionCode 7（9,575,575 字节，SHA-256 `f7af32af...`）；旧 2.4 APK 删除 | 用户要求“优化环境适配，细化效果器显示与解析”，并遵循三端同步与旧版清理规则 |
+| **v1.3.0** | 2026-12-19 | 模式切换与 PDF 导出（§22）：三端新增木吉他/电吉他模式切换（木吉他重参数与和弦解读，电吉他重效果器参数）；新增 `backend/pdf_export.py` 与内嵌字体 `backend/pdf_font.py`、`POST /api/export/pdf`；Web/安卓/桌面导出六线 TAB 谱 PDF 与效果器参数表 PDF；Android 桥接 `saveBase64` 与新版本 2.6；全量 315 项通过；APK 2.6 10,980,657 字节，SHA-256 `2a7e68d5...`，versionCode 8，旧 2.5 删除（详见 §22.3） | 用户要求“增加切换模式功能……六线TAB谱导出为PDF格式……效果器参数增加导出参数表功能，格式也为PDF格式” |
 | 待定 | — | basic-pitch 是否作为增强引擎实现 | 本机时间盒内 TensorFlow 安装未完成，待 captain 决定是否新增任务 |
 
 **关键决策记录**
@@ -1131,3 +1141,36 @@ guitar-tab\py.cmd desktop.py assets\demo_riff.wav --screenshot artifacts\desktop
 ### 21.4 非目标
 
 - 不做真实效果器建模/音频渲染，不输出调制（合唱/镶边）估计；不在 Web 端实现服务端能力替代；不提供 HTTPS 证书/云部署（局域网 http 下录音仍受浏览器安全策略限制，只做提示与降级）。
+
+## 22. 本地增量：木吉他/电吉他模式切换与 PDF 导出（v1.3.0，向后兼容）
+
+> 本章在 v1.2.7 基础上追加。不删除或重命名既有接口字段；新增 `POST /api/export/pdf` 与三端模式切换。接口请求/响应结构与 §6.2/§6.7 同步。
+
+### 22.1 模式切换
+
+- **模式语义**：`electric`（电吉他模式）与 `acoustic`（木吉他模式）两种界面模式，与既有 `instrument` 参数（电吉他/木吉他原声）保持一致。切换模式时同步 `instrument` 下拉并触发重新分析；保留 `tuning`/`capo`/`quantize`/`bpm` 等参数。模式写入 `localStorage`（键 `gts-play-mode`，无存储时静默降级），也支持 URL `?mode=electric|acoustic`；首次进入默认 `electric`。
+- **木吉他模式**：参数与和弦解读优先——右侧结果区把 `#card-chords` 排到 `#card-effects` 之前，`#card-params` 与 `#card-chords` 加 `is-mode-focus` 高亮；效果器参数卡降级为辅助但仍完整显示。`#mode-hint` 文案：“木吉他模式 · 参数与和弦解读优先：右侧先看和弦解读，参数重点展示，效果器仅作辅助参考。”
+- **电吉他模式**：效果器参数优先——`#card-effects` 排到 `#card-chords` 之前并加 `is-mode-focus` 高亮；参数与和弦解读仍可查看。`#mode-hint` 文案：“电吉他模式 · 效果器参数优先：右侧先看效果器参数，参数与和弦解读仍可查看。”
+- **Web/安卓端**：顶栏提供两个模式按钮（`#btn-mode-electric` / `#btn-mode-acoustic`），显式 `aria-pressed`、`is-active` 与 `data-mode` 标记；卡片通过 `is-mode-focus` / `data-mode` 样式调整视觉优先级，不改内容数据。
+- **桌面端**：参数区提供「电吉他模式 / 木吉他模式」按钮（`mode_buttons`），`set_mode()` 同步 `instrument_var`、模式提示与标签页选中（木吉他默认「和弦解读」，电吉他默认「效果器参数」）；`MODE_HINTS` 与 Web 端语义一致。
+- **安卓离线版**：复用同一前端页面与模式逻辑，WebView 本地资源加载，离线可用。
+
+### 22.2 PDF 导出
+
+- **生成器**：`backend/pdf_export.py`，纯标准库（不依赖 reportlab/fpdf/weasyprint）。公开接口：`build_pdf(kind, result) -> bytes`（`kind` 仅 `tab`/`effects`）、`default_pdf_filename(kind, result) -> str`、`export_pdf_b64(kind, result, filename=None) -> dict`（失败抛 `PdfExportError`）。A4 纵向，左右 46pt、上下 42pt 边距；页脚 `GuitarTab Studio · <标题> · 第 N 页 / 共 M 页`。
+- **字体**：`backend/pdf_font.py` 内嵌 Noto Sans SC 子集（SIL OFL 1.1，GB2312 一级字库，TrueType），运行期按需解析 cmap/hmtx 并嵌入 PDF `/FontFile2` + `/ToUnicode` CMap；不完整字体回退 `?`。PDF 文件约 1.3 MB，支持中文显示、检索与复制。
+- **TAB 谱内容**：抬头 `GUITARTAB STUDIO / 导出时间 / 六线 TAB 谱 / 文件名 / 模式横幅`；曲目信息（源文件、模式、乐器、调弦、变调夹、量化、速度、时长、音符数、小节数、引擎、导出时间）；木吉他模式先「和弦解读」再 TAB（含调性/进行/逐段表格/注意），电吉他模式 TAB 优先；六线 TAB 每小节重绘 6 条线，品位数字置于对应弦上，小节超宽自动换页，页眉续页「六线 TAB（续）」；末尾分析提示（含未落位音符说明与引擎/效果器参考提示）。
+- **效果器参数表内容**：抬头 `效果器参数表`；曲目信息；模式提示；估计摘要（置信度/一句话摘要）；建议效果链表（序号/效果器/状态/参数说明，未启用项灰显）；效果器参数表（效果器/参数值/分项依据/状态）；音频特征明细；提示列表（warnings）。
+- **三端接入**：Web/安卓端导出按钮 `#btn-export-pdf`（"导出 PDF"）与 `#btn-export-effects-pdf`（"导出参数表 PDF"），在线走 `POST /api/export/pdf`，离线走 `window.GTSOffline.exportPdf()`（动态加载 `pdf_export.py`/`pdf_font.py`）；下载用 Blob；安卓 `LocalBridge.saveBase64(filename, base64, mime)` 保存到「下载/GuitarTab」；桌面端按钮「导出 PDF」/「导出参数表 PDF」，`asksaveasfilename` 选择路径并写文件。
+- **文件名**：默认 `<原文件名去扩展名>_<yyyymmdd-HHMMSS>_tab.pdf` 或 `_effects.pdf`（生成时间戳由服务端/本地当前时间决定）；自定义 `filename` 取 basename 并自动补 `.pdf`。
+
+### 22.3 测试与验收
+
+- `tests/test_pdf.py`（9 项）：真实转写结果生成两类 PDF、PDF 结构（`/FontFile2`、`/ToUnicode`、`/CIDFontType2`、A4）、最小结果、文件名、非法参数。
+- `tests/test_api.py`（新增 5 项）：`POST /api/export/pdf` 两类成功、自定义文件名与 Content-Disposition、400/415/413。
+- `tests/test_ui_static.py`：模式与 PDF 控件 DOM/CSS 契约；`tests/test_desktop_ui.py`：模式/PDF 方法与常量契约；`tests/test_frontend_contract.py`：模式/PDF/离线桥接/安卓版本契约。
+- 全量 **315 项**测试通过（含 `tests/test_pdf.py` 9 项、PDF API 5 项、桌面/前端/静态契约各 1 项）；安卓重建 `dist/GuitarTabStudio-android-2.6-offline.apk`（10,980,657 字节，SHA-256 `2a7e68d55c14c3f24d3fb5bab40d380289fc4290490bc5dbc5a304cd4b0ff1f2`，versionCode 8 / versionName 2.6，含 `pdf_export.py`/`pdf_font.py`，33 个 www 条目），旧 2.5 APK 删除；离线 Chromium 实测 `?offline=1` 下 TAB/效果器两类 PDF 均可导出（约 1.11 s）。截图见 `artifacts/desktop/`、`artifacts/mobile/`、`artifacts/acoustic/`、`artifacts/analysis/`、`artifacts/android/`。
+
+### 22.4 非目标
+
+- 不做付费 PDF 库/外部字体下载（字体随仓库分发）；不做加密/签名 PDF/可编辑表单；不做 MusicXML/GP 排版；模式切换不改变后端 DSP 与 tab/effects 算法，仅影响界面优先级与导出排版顺序。

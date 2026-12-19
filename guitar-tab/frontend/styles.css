@@ -1611,3 +1611,90 @@ input:focus-visible,
 @media (max-width: 768px) {
   .effect-chain-item { font-size: 10.5px; padding: 3px 7px; }
 }
+
+/* ---------- 演奏模式切换（电吉他 / 木吉他） ---------- */
+.mode-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  margin-bottom: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(76, 194, 255, 0.06), rgba(16, 23, 34, 0.92));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+}
+
+.mode-label {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.4px;
+  white-space: nowrap;
+}
+
+.mode-switch {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #0d141d;
+}
+
+.mode-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  padding: 5px 13px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 650;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.mode-btn:hover { color: var(--text); }
+.mode-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.mode-btn.is-active {
+  color: #04121f;
+  border-color: #6fd8ff;
+  background: linear-gradient(180deg, #65d5ff, #2fa9e0);
+  box-shadow: 0 4px 12px rgba(47, 169, 224, 0.22);
+}
+
+[data-mode="acoustic"] .mode-btn.is-active {
+  color: #052015;
+  border-color: #8af0bd;
+  background: linear-gradient(180deg, #8af0bd, #35b982);
+  box-shadow: 0 4px 12px rgba(53, 185, 130, 0.22);
+}
+
+.mode-hint {
+  flex: 1 1 280px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.card.is-mode-focus {
+  border-color: rgba(87, 201, 255, 0.42);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 0 0 1px rgba(87, 201, 255, 0.10), 0 12px 30px rgba(0, 0, 0, 0.26);
+}
+
+[data-mode="acoustic"] .card.is-mode-focus {
+  border-color: rgba(126, 231, 176, 0.38);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 0 0 1px rgba(126, 231, 176, 0.09), 0 12px 30px rgba(0, 0, 0, 0.26);
+}
+
+@media (max-width: 768px) {
+  .mode-bar { padding: 9px 11px; gap: 8px; margin-bottom: 12px; }
+  .mode-hint { flex-basis: 100%; }
+  .mode-btn { min-height: 34px; padding: 6px 12px; }
+}
