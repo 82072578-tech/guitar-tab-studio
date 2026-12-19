@@ -212,6 +212,16 @@ class ResultViewsTest(unittest.TestCase):
         # 旧版结果没有 details 时仍能渲染，不抛异常
         self.assertEqual(desktop.effect_rows(self.result["analysis"]["effects"])[0]["details"], [])
         self.assertEqual(desktop.effect_details_line(None), "")
+        mapped = desktop.effect_rows(
+            {
+                "available": True,
+                "parameters": [
+                    {"key": "drive", "label": "失真 / 过载", "percent": 12, "level": "clean", "value_text": "约 12/100"}
+                ],
+            }
+        )
+        self.assertEqual(mapped[0]["level"], "偏干净")
+        self.assertEqual(mapped[0]["label"], "失真 / 过载")
         chain = desktop.effect_chain_text(effects)
         self.assertIn("○ 噪声门", chain)
         self.assertIn("● 失真 / 过载", chain)
@@ -309,6 +319,15 @@ class SkeletonTest(unittest.TestCase):
         self.assertIsNone(args.instrument)
         self.assertEqual(parser.parse_args(["--instrument", "acoustic"]).instrument, "acoustic")
 
+    def test_normalize_play_mode_and_result_instrument(self) -> None:
+        self.assertEqual(desktop.normalize_play_mode("acoustic"), "acoustic")
+        self.assertEqual(desktop.normalize_play_mode("electric"), "electric")
+        self.assertIsNone(desktop.normalize_play_mode("ukulele"))
+        self.assertIsNone(desktop.normalize_play_mode(""))
+        self.assertEqual(desktop.result_instrument({"meta": {"instrument": "acoustic"}}), "acoustic")
+        self.assertIsNone(desktop.result_instrument({"meta": {"instrument": "banjo"}}))
+        self.assertIsNone(desktop.result_instrument(None))
+
     def test_mode_and_pdf_contract(self) -> None:
         import inspect
 
@@ -317,11 +336,22 @@ class SkeletonTest(unittest.TestCase):
         self.assertIn("木吉他", desktop.MODE_LABELS["acoustic"])
         self.assertIn("效果器", desktop.MODE_HINTS["electric"])
         self.assertIn("和弦解读", desktop.MODE_HINTS["acoustic"])
+        self.assertIn("效果器", desktop.MODE_FOCUS["electric"])
+        self.assertIn("和弦", desktop.MODE_FOCUS["acoustic"])
+        self.assertIn("重点", desktop.MODE_TAB_LABELS["electric"][1])
+        self.assertIn("效果器分析", desktop.MODE_TAB_LABELS["electric"][1])
+        self.assertIn("效果器分析", desktop.MODE_TAB_LABELS["acoustic"][1])
+        self.assertIn("重点", desktop.MODE_TAB_LABELS["acoustic"][0])
+        self.assertIn("效果器分析", desktop.MODE_BUTTON_TEXT["electric"])
         source = inspect.getsource(desktop.DesktopApp)
         for token in (
             "def set_mode(",
             "def _sync_mode_from_instrument(",
             "def _apply_mode_ui(",
+            "def _require_current_mode_result(",
+            "def _resume_mode_analysis(",
+            "_pending_mode_reanalyze",
+            "另一种模式的旧结果已清除",
             "def export_tab_pdf(",
             "def export_effects_pdf(",
             "def _export_pdf(",

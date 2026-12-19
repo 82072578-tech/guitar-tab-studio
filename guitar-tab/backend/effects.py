@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""效果器参数分析（实验性）：从单声道波形估计失真、音色、混响、延迟、压缩、调制。
+"""效果器分析（实验性）：从单声道波形读取失真、音色、混响、延迟、压缩与底噪特征。
 
 这不是吉他效果链还原：真实效果器参数（如 Tube Screamer 的 drive/tone、延迟时间、混响
-decay）取决于硬件与录音链路，单声道混音后不可逆。这里给出的是"听感特征"的启发式估计，
+decay）取决于硬件与录音链路，单声道混音后不可逆。这里给出的是"听感特征"的启发式分析，
 用于辅助判断"这个音色大概偏干净还是偏失真、偏亮还是偏暖、湿还是干"，结果附 ``warnings``。
 
 输出结构（HTTP JSON）：
@@ -10,7 +10,7 @@ decay）取决于硬件与录音链路，单声道混音后不可逆。这里给
     {
       "available": true,
       "confidence": "低-中（启发式）",
-      "summary": "失真 34% · 轻度过载；音色偏亮；混响约 28%",
+      "summary": "电吉他模式：失真约 34%（轻度过载）；音色偏亮；压缩动态足；未检出明显延迟；混响约 28%（适中）。启发式分析，仅供参考。",
       "parameters": [
         {"key": "drive", "label": "失真 / 过载", "percent": 34,
          "level": "轻度过载", "value_text": "强度约 34/100（轻度过载）",
@@ -111,7 +111,7 @@ def _reverb(env: np.ndarray, sr: int):
     """用包络低位占比估计混响量（0..1），并用峰值后衰减斜率估计 RT60（秒）。
 
     对"湿"的混音，音符之间的间隔被混响尾音填充，包络 p20 相对 p50 明显抬高；
-    干声则低很多。该指标对连奏/持续音会偏高，属启发式估计。
+    干声则低很多。该指标对连奏/持续音会偏高，属启发式分析。
     """
 
     if env.size < 8 or float(np.max(env)) < _SILENCE_PEAK:
@@ -164,7 +164,11 @@ def _reverb(env: np.ndarray, sr: int):
 
 
 def _delay(env: np.ndarray, sr: int):
-    """包络起音自相关：返回（周期秒, 相关系数, 反馈估计%）或 ``None``。"""
+    """包络起音自相关：返回（周期秒, 相关系数, 反馈比例）或 ``None``。
+
+    在局部峰值中取相关度最高的周期。反馈接近 1 时更像重复乐句而不是衰减回声，
+    此时视为未检出，避免把节奏循环误报成延迟。
+    """
 
     if env.size < 8:
         return None
@@ -172,22 +176,33 @@ def _delay(env: np.ndarray, sr: int):
     onset = np.maximum(np.diff(env), 0.0)
     if onset.size < 8 or float(np.std(onset)) < 1e-9:
         return None
-    max_lag = min(int(round(1.2 / hop_s)), onset.size - 2, 60)
+    max_lag = min(int(round(1.2 / hop_s)), onset.size - 2)
     min_lag = max(2, int(round(0.08 / hop_s)))
-    best_lag = 0
-    best_corr = 0.0
+    scored: list[tuple[int, float]] = []
     for lag in range(min_lag, max_lag + 1):
         left = onset[:-lag]
         right = onset[lag:]
         denominator = math.sqrt(float(np.dot(left, left)) * float(np.dot(right, right)))
         if denominator < 1e-12:
+            scored.append((lag, 0.0))
             continue
-        corr = float(np.dot(left, right)) / denominator
-        if corr > best_corr:
-            best_corr = corr
-            best_lag = lag
-    if best_lag == 0 or best_corr < 0.28:
+        scored.append((lag, float(np.dot(left, right)) / denominator))
+    if not scored:
         return None
+
+    peaks: list[tuple[int, float]] = []
+    for index, (lag, corr) in enumerate(scored):
+        prev_corr = scored[index - 1][1] if index > 0 else -1.0
+        next_corr = scored[index + 1][1] if index + 1 < len(scored) else -1.0
+        if corr >= prev_corr and corr >= next_corr and corr >= 0.28:
+            peaks.append((lag, corr))
+    if not peaks:
+        best_lag, best_corr = max(scored, key=lambda item: item[1])
+        if best_corr < 0.28:
+            return None
+        peaks = [(best_lag, best_corr)]
+
+    best_lag, best_corr = max(peaks, key=lambda item: item[1])
 
     window = onset.size - best_lag
     if window > 0:
@@ -196,6 +211,9 @@ def _delay(env: np.ndarray, sr: int):
         feedback = _clamp01(echo / head) if head > 1e-9 else 0.0
     else:
         feedback = 0.0
+    # 回声几乎与原音同样响：更像循环乐句，不当成延迟效果。
+    if feedback >= 0.95:
+        return None
     return _rounded(best_lag * hop_s, 3), _rounded(best_corr, 3), _rounded(feedback)
 
 
@@ -219,24 +237,45 @@ def _empty(summary: str) -> dict:
         "parameters": [],
         "chain": [],
         "features": {},
-        "warnings": ["效果器参数为单声道音频特征的启发式估计，不能还原真实硬件参数。"],
+        "warnings": ["效果器分析基于单声道音频特征，不能还原真实硬件参数。"],
     }
+
+
+def _normalize_instrument(instrument: str | None) -> str:
+    return "acoustic" if str(instrument or "").strip().lower() == "acoustic" else "electric"
 
 
 def _detail(label: str, value: str) -> dict:
     return {"label": label, "value": value}
 
 
-def analyze_effects(samples, sr: int = SR, bpm: float | None = None) -> dict:
-    """估计效果器听感参数（实验性）。"""
+def analyze_effects(
+    samples,
+    sr: int = SR,
+    bpm: float | None = None,
+    instrument: str = "electric",
+) -> dict:
+    """分析效果器听感参数（实验性）。``instrument`` 只影响摘要与提示，不改 DSP。"""
 
-    array = np.asarray(samples, dtype=np.float64)
-    sr = int(sr)
+    try:
+        return _analyze_effects(samples, sr=sr, bpm=bpm, instrument=instrument)
+    except Exception:  # noqa: BLE001 - 分析失败必须给出中文结果，不能把堆栈抛到界面
+        return _empty("效果器分析失败，请更换音频后重试。")
+
+
+def _analyze_effects(samples, sr: int, bpm: float | None, instrument: str) -> dict:
+    instrument = _normalize_instrument(instrument)
+    array = np.asarray(samples, dtype=np.float64).reshape(-1)
+    if array.size and not np.all(np.isfinite(array)):
+        array = np.nan_to_num(array, nan=0.0, posinf=0.0, neginf=0.0)
+    sr = int(sr) if sr else SR
+    if sr <= 0:
+        return _empty("采样率无效，无法进行效果器分析。")
     if array.size < int(0.12 * sr):
-        return _empty("音频过短，无法估计效果器参数。")
-    peak = float(np.max(np.abs(array)))
+        return _empty("音频过短，无法进行效果器分析。")
+    peak = float(np.max(np.abs(array))) if array.size else 0.0
     if peak < _SILENCE_PEAK:
-        return _empty("音频近似静音，无法估计效果器参数。")
+        return _empty("音频近似静音，无法进行效果器分析。")
 
     rms = math.sqrt(float(np.mean(array * array))) + 1e-12
     crest_db = _db(peak) - _db(rms)
@@ -268,16 +307,13 @@ def analyze_effects(samples, sr: int = SR, bpm: float | None = None) -> dict:
 
     if drive < 0.25:
         drive_label = "偏干净"
-        drive_level = "clean"
     elif drive < 0.55:
         drive_label = "轻度过载"
-        drive_level = "edge"
     elif drive < 0.8:
         drive_label = "明显失真"
-        drive_level = "crunch"
     else:
         drive_label = "重度失真"
-        drive_level = "heavy"
+    drive_level = drive_label
 
     if high_pct >= 30:
         tone_label = "偏亮"
@@ -332,7 +368,7 @@ def analyze_effects(samples, sr: int = SR, bpm: float | None = None) -> dict:
     reverb_details = [
         _detail("混响量", f"{reverb_pct}/100"),
         _detail(
-            "估计 RT60",
+            "衰减 RT60",
             f"{decay_seconds:.2f} s" if decay_seconds is not None else "未测出稳定衰减",
         ),
     ]
@@ -340,7 +376,7 @@ def analyze_effects(samples, sr: int = SR, bpm: float | None = None) -> dict:
         delay_details = [
             _detail("周期", f"{delay_ms} ms"),
             _detail("自相关", f"{delay[1]:.2f}"),
-            _detail("反馈估计", f"约 {delay_feedback_pct}%"),
+            _detail("反馈", f"约 {delay_feedback_pct}%"),
         ]
         if delay_beats is not None:
             delay_details.append(_detail("节拍关系", f"约 {delay_beats:.2f} 拍（{float(bpm):.0f} BPM）"))
@@ -385,7 +421,7 @@ def analyze_effects(samples, sr: int = SR, bpm: float | None = None) -> dict:
             "level": reverb_label,
             "value_text": (
                 f"约 {reverb_pct}/100（{reverb_label}）"
-                + (f"，估计衰减 {decay_seconds}s" if decay_seconds is not None else "")
+                + (f"，衰减约 {decay_seconds}s" if decay_seconds is not None else "")
             ),
             "details": reverb_details,
         },
@@ -398,9 +434,9 @@ def analyze_effects(samples, sr: int = SR, bpm: float | None = None) -> dict:
                 f"回声周期约 {delay_ms} ms（相关 {delay[1]:.2f}，反馈约 {delay_feedback_pct}%）"
                 if delay is not None
                 else (
-                    "检测到的周期性响应与节拍重合，无法区分延迟与节奏"
+                    "与节拍重合，无法区分延迟与节奏"
                     if delay_ambiguous
-                    else "未检测到明显回声（与节拍重合时可能误判）"
+                    else "未检测到明显回声"
                 )
             ),
             "details": delay_details,
@@ -419,9 +455,9 @@ def analyze_effects(samples, sr: int = SR, bpm: float | None = None) -> dict:
             "percent": None,
             "level": noise_label,
             "value_text": (
-                f"底噪约 {noise_floor:.1f} dBFS（{noise_label}，可作噪声门阈值参考）"
+                f"底噪约 {noise_floor:.1f} dBFS（可作噪声门阈值参考）"
                 if noise_floor_raw >= -96.0
-                else "底噪低于 -96 dBFS（近似静音，可作噪声门阈值参考）"
+                else "底噪低于 -96 dBFS（可作噪声门阈值参考）"
             ),
             "details": noise_details,
         },
@@ -471,11 +507,27 @@ def analyze_effects(samples, sr: int = SR, bpm: float | None = None) -> dict:
         },
     ]
 
-    summary_parts = [f"失真约 {int(round(drive * 100.0))}%（{drive_label}）", f"音色{tone_label}"]
+    summary_parts = [
+        f"失真约 {int(round(drive * 100.0))}%（{drive_label}）",
+        f"音色{tone_label}",
+        f"压缩{compression_label}",
+    ]
     if delay is not None:
         summary_parts.append(f"延迟约 {int(round(delay[0] * 1000.0))} ms")
-    summary_parts.append(f"混响约 {reverb_pct}%")
-    summary = "；".join(summary_parts) + "。启发式估计，仅供参考。"
+    elif delay_ambiguous:
+        summary_parts.append("延迟与节拍重合，无法确认")
+    else:
+        summary_parts.append("未检出明显延迟")
+    summary_parts.append(f"混响约 {reverb_pct}%（{reverb_label}）")
+    snapshot = "；".join(summary_parts)
+    if instrument == "acoustic":
+        summary = (
+            "木吉他原声模式：未做箱头/效果器建模，以下参数仅作音色参考。"
+            + snapshot
+            + "。启发式分析，仅供参考。"
+        )
+    else:
+        summary = "电吉他模式：" + snapshot + "。启发式分析，仅供参考。"
 
     features = {
         "peak": _rounded(peak, 4),
@@ -495,9 +547,11 @@ def analyze_effects(samples, sr: int = SR, bpm: float | None = None) -> dict:
     }
 
     warnings = [
-        "效果器参数为单声道音频特征的启发式估计，不能还原真实硬件参数。",
+        "效果器分析基于单声道音频特征，不能还原真实硬件参数。",
         "延迟检测与歌曲节拍重合时可能误判；混响在密集混音中区分度有限。",
     ]
+    if instrument == "acoustic":
+        warnings.append("原声模式：效果器分析为启发式参考")
     if clipped >= 0.01:
         warnings.append(
             f"检测到约 {clipped * 100.0:.1f}% 的峰值平台样本，输入可能过载削波，失真读数会偏高。"
@@ -508,15 +562,16 @@ def analyze_effects(samples, sr: int = SR, bpm: float | None = None) -> dict:
             "无法区分延迟效果与节奏。"
         )
     if array.size < sr:
-        warnings.append("音频不足 1 秒，混响与延迟估计的可靠性较低。")
+        warnings.append("音频不足 1 秒，混响与延迟分析的可靠性较低。")
     if reverb_pct >= 20 and decay_seconds is None:
         warnings.append("混响量偏高但未测出稳定衰减（RT60），混响量仅为粗略参考。")
     if noise_floor_raw < -96.0:
         warnings.append("底噪低于 -96 dBFS 显示下限，噪声门阈值参考仅作方向性提示。")
 
+    confidence = "低（启发式）" if array.size < sr else "低-中（启发式）"
     return {
         "available": True,
-        "confidence": "低-中（启发式）",
+        "confidence": confidence,
         "summary": summary,
         "parameters": parameters,
         "chain": chain,

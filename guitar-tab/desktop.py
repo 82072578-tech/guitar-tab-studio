@@ -99,9 +99,36 @@ TUNING_ITEMS = [(spec["label"], key) for key, spec in TUNINGS.items()]
 INSTRUMENT_ITEMS = [(label, key) for key, label in INSTRUMENTS.items()]
 MODE_LABELS = {"electric": "电吉他模式", "acoustic": "木吉他模式"}
 MODE_HINTS = {
-    "electric": "电吉他模式 · 效果器参数优先：分析后自动切到「效果器参数」标签页；参数与和弦解读仍可查看。",
-    "acoustic": "木吉他模式 · 参数与和弦解读优先：分析后自动切到「和弦解读」标签页；效果器仅作辅助参考。",
+    "electric": "电吉他模式 · 效果器分析优先：分析后自动切到「效果器分析」标签页；TAB、和弦与指板仍可查看。",
+    "acoustic": "木吉他模式 · 参数与和弦解读优先：分析后自动切到「和弦解读」标签页；效果器分析仅作辅助参考。",
 }
+MODE_FOCUS = {
+    "electric": "当前可做：查看失真/音色/延迟与建议效果链，导出效果器分析 PDF。",
+    "acoustic": "当前可做：查看调弦、变调夹、和弦进行与指法；效果器分析只作音色参考。",
+}
+MODE_TAB_LABELS = {
+    "electric": ("和弦解读", "效果器分析 · 重点", "指板位置"),
+    "acoustic": ("和弦解读 · 重点", "效果器分析 · 音色参考", "指板位置"),
+}
+MODE_BUTTON_TEXT = {
+    "electric": "电吉他模式\n效果器分析优先",
+    "acoustic": "木吉他模式\n和弦优先",
+}
+EFFECT_LEVEL_LABELS = {
+    "clean": "偏干净",
+    "edge": "轻度过载",
+    "crunch": "明显失真",
+    "heavy": "重度失真",
+}
+EFFECT_PARAM_LABELS = {
+    "drive": "失真 / 过载",
+    "tone": "音色（高中低频）",
+    "reverb": "混响",
+    "delay": "延迟 / 回声",
+    "compression": "压缩",
+    "noise_gate": "噪声门",
+}
+MODE_ACCENT = {"electric": ACCENT, "acoustic": "#7dcea0"}
 QUANTIZE_ITEMS = [
     ("1/16（默认）", 16),
     ("1/8", 8),
@@ -166,6 +193,24 @@ def parse_bpm(text: str | None) -> float | None:
     if not 30.0 <= value <= 300.0:
         raise ValueError("BPM 需在 30–300 之间。")
     return value
+
+
+def normalize_play_mode(value: object) -> str | None:
+    """演奏模式：仅接受 electric / acoustic；非法返回 ``None``。"""
+
+    text = str(value or "").strip().lower()
+    if text in INSTRUMENTS:
+        return text
+    return None
+
+
+def result_instrument(result: dict | None) -> str | None:
+    """读取转写结果里的乐器模式；缺失或非法返回 ``None``。"""
+
+    if not isinstance(result, dict):
+        return None
+    meta = result.get("meta") if isinstance(result.get("meta"), dict) else {}
+    return normalize_play_mode(meta.get("instrument"))
 
 
 def parse_capo(text: str | None) -> int:
@@ -278,11 +323,14 @@ def effect_rows(effects: dict | None) -> list[dict]:
             if label is None and value is None:
                 continue
             details.append({"label": str(label or ""), "value": str(value if value is not None else "")})
+        raw_level = str(entry.get("level") or "").strip()
+        level = EFFECT_LEVEL_LABELS.get(raw_level, raw_level)
+        key = str(entry.get("key") or "")
         rows.append(
             {
-                "label": str(entry.get("label") or entry.get("key") or "—"),
-                "value": str(entry.get("value_text") or entry.get("level") or "—"),
-                "level": str(entry.get("level") or ""),
+                "label": EFFECT_PARAM_LABELS.get(key) or str(entry.get("label") or key or "—"),
+                "value": str(entry.get("value_text") or level or "—"),
+                "level": level,
                 "percent": percent if isinstance(percent, (int, float)) else None,
                 "details": details,
             }
@@ -323,7 +371,7 @@ def effect_chain_text(effects: dict | None) -> str:
 
 
 def effect_warnings_text(effects: dict | None) -> str:
-    """效果器估计的上下文提示，逐行拼接。"""
+    """效果器分析的上下文提示，逐行拼接。"""
     if not effects:
         return ""
     return "\n".join(f"提示：{item}" for item in effects.get("warnings") or [] if str(item).strip())
@@ -512,6 +560,8 @@ class DesktopApp:
         self.audio_path: Path | None = None
         self.result: dict | None = None
         self.busy = False
+        self._analysis_seq = 0
+        self._pending_mode_reanalyze = False
         self.notes_expanded = False
         self.wave_samples = None
         self.wave_sr = 0
@@ -549,12 +599,12 @@ class DesktopApp:
         screen_w = self.root.winfo_screenwidth()
         screen_h = self.root.winfo_screenheight()
         width = min(self._s(1240), screen_w - self._s(32))
-        height = min(self._s(740), screen_h - self._s(56))
+        height = min(self._s(940), screen_h - self._s(56))
         width = max(width, min(self._s(1040), screen_w - self._s(20)))
-        height = max(height, min(self._s(690), screen_h - self._s(40)))
+        height = max(height, min(self._s(760), screen_h - self._s(40)))
         self.root.minsize(
             min(self._s(1040), screen_w - self._s(20)),
-            min(self._s(690), screen_h - self._s(40)),
+            min(self._s(720), screen_h - self._s(40)),
         )
         x = max(0, (screen_w - width) // 2)
         y = max(0, (screen_h - height) // 2 - self._s(8))
@@ -580,6 +630,8 @@ class DesktopApp:
         self.instrument_var = tk.StringVar(value=INSTRUMENT_ITEMS[0][0])
         self.mode_var = tk.StringVar(value="electric")
         self.mode_hint_var = tk.StringVar(value=MODE_HINTS["electric"])
+        self.mode_current_var = tk.StringVar(value="当前：电吉他模式")
+        self.mode_focus_var = tk.StringVar(value=MODE_FOCUS["electric"])
         self.tuning_var = tk.StringVar(value=TUNING_ITEMS[0][0])
         self.capo_var = tk.StringVar(value="0 品（无）")
         self.quantize_var = tk.StringVar(value=QUANTIZE_ITEMS[0][0])
@@ -591,7 +643,7 @@ class DesktopApp:
         self.chord_key_var = tk.StringVar(value="调性：—")
         self.chord_prog_var = tk.StringVar(value="进行：—")
         self.chord_palette_var = tk.StringVar(value="按法：—")
-        self.effects_summary_var = tk.StringVar(value="分析后显示效果器参数估计。")
+        self.effects_summary_var = tk.StringVar(value="分析后显示效果器分析结果。")
         self.effects_chain_var = tk.StringVar(value="")
         self.effects_warnings_var = tk.StringVar(value="")
         self.effect_percent: list[tk.IntVar] = [tk.IntVar(value=0) for _ in range(6)]
@@ -708,26 +760,50 @@ class DesktopApp:
     def set_mode(self, mode_key: str, reanalyze: bool = True) -> None:
         """切换演奏模式（电吉他 / 木吉他），可选立即按新乐器重新分析。"""
 
-        mode = "acoustic" if mode_key == "acoustic" else "electric"
+        mode = normalize_play_mode(mode_key)
+        if mode is None:
+            messagebox.showerror("模式无效", "请选择电吉他模式或木吉他模式。", parent=self.root)
+            self._apply_mode_ui()
+            return
+        previous = normalize_play_mode(self.mode_var.get()) or DEFAULT_INSTRUMENT
+        changed = previous != mode
         label = INSTRUMENTS.get(mode)
         if label and self.instrument_var.get() != label:
             self.instrument_var.set(label)
         self.mode_var.set(mode)
         self._apply_mode_ui()
-        if reanalyze and self.audio_path is not None and not self.busy:
-            self.start_analysis()
+        if not changed:
+            return
+        current_result = result_instrument(self.result)
+        if self.result is not None and current_result != mode:
+            self._clear_results()
+            self._set_status(f"已切换到{MODE_LABELS[mode]}，另一种模式的旧结果已清除。")
+        if reanalyze and self.audio_path is not None:
+            if self.busy:
+                self._pending_mode_reanalyze = True
+                self._analysis_seq += 1
+                self._set_status(f"已切换到{MODE_LABELS[mode]}，当前分析结束后将按新模式重新分析。")
+            else:
+                self._set_status(f"已切换到{MODE_LABELS[mode]}，正在按当前模式重新分析…")
+                self.start_analysis()
+        elif changed:
+            self._set_status(f"已切换到{MODE_LABELS[mode]}。")
 
     def _sync_mode_from_instrument(self) -> None:
-        key = dict(INSTRUMENT_ITEMS).get(self.instrument_var.get(), "electric")
-        if key != self.mode_var.get():
-            self.mode_var.set(key)
-        self._apply_mode_ui()
+        key = dict(INSTRUMENT_ITEMS).get(self.instrument_var.get())
+        if key is None:
+            messagebox.showerror("乐器无效", "请选择电吉他或木吉他（原声）。", parent=self.root)
+            label = INSTRUMENTS.get(normalize_play_mode(self.mode_var.get()) or DEFAULT_INSTRUMENT)
+            if label:
+                self.instrument_var.set(label)
+            return
+        self.set_mode(key, reanalyze=True)
 
     def _apply_mode_ui(self) -> None:
-        mode = "acoustic" if self.mode_var.get() == "acoustic" else "electric"
+        mode = normalize_play_mode(self.mode_var.get()) or DEFAULT_INSTRUMENT
         for key, button in getattr(self, "mode_buttons", {}).items():
             active = key == mode
-            accent = "#39c184" if key == "acoustic" else ACCENT
+            accent = MODE_ACCENT.get(key, ACCENT)
             button.configure(
                 bg=accent if active else CARD,
                 fg="#06131f" if active else MUTED,
@@ -736,9 +812,52 @@ class DesktopApp:
             )
         if hasattr(self, "mode_hint_var"):
             self.mode_hint_var.set(MODE_HINTS[mode])
+        if hasattr(self, "mode_current_var"):
+            self.mode_current_var.set("当前：" + MODE_LABELS[mode])
+        if hasattr(self, "mode_focus_var"):
+            self.mode_focus_var.set(MODE_FOCUS[mode])
+        accent = MODE_ACCENT[mode]
+        try:
+            style = ttk.Style(self.root)
+            style.configure("Accent.TButton", background=accent, foreground="#04121f")
+            style.map("Accent.TButton", background=[("active", accent), ("pressed", accent), ("disabled", "#173248")])
+            style.map("TNotebook.Tab", background=[("selected", CARD)], foreground=[("selected", accent)])
+        except tk.TclError:
+            pass
+        brand = getattr(self, "brand_mark", None)
+        if brand is not None:
+            try:
+                brand.configure(bg=accent)
+            except tk.TclError:
+                pass
+        current_label = getattr(self, "mode_current_label", None)
+        if current_label is not None:
+            try:
+                current_label.configure(fg=accent)
+            except tk.TclError:
+                pass
+        try:
+            self.root.title(f"{APP_TITLE} · {MODE_LABELS[mode]}")
+        except tk.TclError:
+            pass
         notebook = getattr(self, "notebook", None)
         if notebook is not None:
+            labels = MODE_TAB_LABELS[mode]
+            try:
+                notebook.tab(0, text=labels[0])
+                notebook.tab(1, text=labels[1])
+                notebook.tab(2, text=labels[2])
+            except tk.TclError:
+                pass
             notebook.select(0 if mode == "acoustic" else 1)
+        if hasattr(self, "wave_canvas"):
+            self._draw_waveform()
+        if hasattr(self, "fret_canvas"):
+            self._draw_fretboard()
+
+    def _mode_accent(self) -> str:
+        mode = normalize_play_mode(self.mode_var.get()) or DEFAULT_INSTRUMENT
+        return MODE_ACCENT.get(mode, ACCENT)
 
     def _apply_ui_scale(self) -> None:
         """按 DPI 缩放已构建控件的像素级选项（内存布局一次完成，避免重复缩放）。"""
@@ -845,6 +964,7 @@ class DesktopApp:
 
         brand = tk.Label(header, text="GT", bg=ACCENT, fg="#04121f", font=(FONT, 14, "bold"), padx=10, pady=4)
         brand.pack(side="left")
+        self.brand_mark = brand
         tk.Label(header, text="GuitarTab Studio", bg=PANEL, fg=TEXT, font=(FONT, 15, "bold")).pack(side="left", padx=(12, 0))
         tk.Label(header, text="桌面版 · 音频 → 电吉他 / 木吉他六线 TAB", bg=PANEL, fg=MUTED, font=(FONT, 9)).pack(
             side="left", padx=(12, 0), pady=(4, 0)
@@ -888,11 +1008,17 @@ class DesktopApp:
         mode_row = tk.Frame(body, bg=PANEL)
         mode_row.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
         tk.Label(mode_row, text="演奏模式", bg=PANEL, fg=MUTED, font=(FONT, 9)).pack(side="left")
+        self.mode_current_label = tk.Label(
+            mode_row, textvariable=self.mode_current_var, bg=PANEL, fg=ACCENT, font=(FONT, 8, "bold")
+        )
+        self.mode_current_label.pack(side="right")
+        mode_switch = tk.Frame(body, bg=PANEL)
+        mode_switch.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 6))
         self.mode_buttons: dict[str, tk.Button] = {}
         for mode_key in ("electric", "acoustic"):
             button = tk.Button(
-                mode_row,
-                text=MODE_LABELS[mode_key],
+                mode_switch,
+                text=MODE_BUTTON_TEXT[mode_key],
                 command=lambda key=mode_key: self.set_mode(key),
                 bg=CARD,
                 fg=MUTED,
@@ -902,11 +1028,12 @@ class DesktopApp:
                 bd=0,
                 font=(FONT, 8, "bold"),
                 padx=8,
-                pady=4,
+                pady=6,
                 cursor="hand2",
                 highlightthickness=0,
+                justify="center",
             )
-            button.pack(side="left", padx=(6, 0))
+            button.pack(side="left", fill="x", expand=True, padx=(0, 6) if mode_key == "electric" else (0, 0))
             self.mode_buttons[mode_key] = button
         tk.Label(
             body,
@@ -917,30 +1044,40 @@ class DesktopApp:
             anchor="w",
             wraplength=260,
             justify="left",
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 6))
+        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(0, 2))
+        tk.Label(
+            body,
+            textvariable=self.mode_focus_var,
+            bg=PANEL,
+            fg=TEXT,
+            font=(FONT, 8),
+            anchor="w",
+            wraplength=260,
+            justify="left",
+        ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(0, 6))
         rows = (
-            ("乐器", self.instrument_var, [item[0] for item in INSTRUMENT_ITEMS], 2),
-            ("调弦", self.tuning_var, [item[0] for item in TUNING_ITEMS], 3),
-            ("变调夹", self.capo_var, ["0 品（无）"] + [f"{i} 品" for i in range(1, 13)], 4),
-            ("量化", self.quantize_var, [item[0] for item in QUANTIZE_ITEMS], 5),
+            ("乐器", self.instrument_var, [item[0] for item in INSTRUMENT_ITEMS], 4),
+            ("调弦", self.tuning_var, [item[0] for item in TUNING_ITEMS], 5),
+            ("变调夹", self.capo_var, ["0 品（无）"] + [f"{i} 品" for i in range(1, 13)], 6),
+            ("量化", self.quantize_var, [item[0] for item in QUANTIZE_ITEMS], 7),
         )
         for label, variable, values, row in rows:
             ttk.Label(body, text=label, style="Muted.TLabel").grid(row=row, column=0, sticky="w", pady=3)
             box = ttk.Combobox(body, textvariable=variable, values=values, state="readonly", width=14)
             box.grid(row=row, column=1, sticky="ew", padx=(8, 0), pady=3)
-            if row == 2:
+            if label == "乐器":
                 self.instrument_box = box
-            elif row == 3:
+            elif label == "调弦":
                 self.tuning_box = box
-            elif row == 4:
+            elif label == "变调夹":
                 self.capo_box = box
             else:
                 self.quantize_box = box
         self.instrument_box.bind("<<ComboboxSelected>>", lambda _event: self._sync_mode_from_instrument())
-        ttk.Label(body, text="BPM", style="Muted.TLabel").grid(row=6, column=0, sticky="w", pady=3)
+        ttk.Label(body, text="BPM", style="Muted.TLabel").grid(row=8, column=0, sticky="w", pady=3)
         self.bpm_entry = ttk.Entry(body, textvariable=self.bpm_var, width=10)
-        self.bpm_entry.grid(row=6, column=1, sticky="ew", padx=(8, 0), pady=3)
-        tk.Label(body, text="BPM 留空=自动检测（30–300）；木吉他按原声模式，效果器参数仅供参考。", bg=PANEL, fg=MUTED, font=(FONT, 8), anchor="w", wraplength=260, justify="left").grid(row=7, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.bpm_entry.grid(row=8, column=1, sticky="ew", padx=(8, 0), pady=3)
+        tk.Label(body, text="BPM 留空=自动检测（30–300）。当前模式会决定优先看效果器分析还是和弦/调弦。", bg=PANEL, fg=MUTED, font=(FONT, 8), anchor="w", wraplength=260, justify="left").grid(row=9, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
         summary_card = self._make_card(side, "3 · 摘要")
         summary_card.grid(row=2, column=0, sticky="ew", pady=(0, 10))
@@ -979,9 +1116,9 @@ class DesktopApp:
     def _build_workspace(self) -> None:
         workspace = tk.Frame(self.root, bg=BG)
         workspace.grid(row=1, column=1, sticky="nsew", padx=(0, 16), pady=(0, 10))
-        workspace.grid_rowconfigure(0, minsize=self._s(176), weight=0)
-        workspace.grid_rowconfigure(1, minsize=self._s(202), weight=0)
-        workspace.grid_rowconfigure(2, minsize=self._s(248), weight=1)
+        workspace.grid_rowconfigure(0, minsize=self._s(160), weight=0)
+        workspace.grid_rowconfigure(1, minsize=self._s(176), weight=0)
+        workspace.grid_rowconfigure(2, minsize=self._s(320), weight=1)
         workspace.grid_columnconfigure(0, weight=1)
 
         self._build_tab_card(workspace).grid(row=0, column=0, sticky="nsew", pady=(0, 8))
@@ -1097,11 +1234,11 @@ class DesktopApp:
         effects_head = tk.Frame(effects_tab, bg=PANEL)
         effects_head.pack(fill="x")
         tk.Label(
-            effects_head, text="启发式估计，不是真实设备建模，仅供参考。", bg=PANEL, fg=MUTED, font=(FONT, 8), anchor="w"
+            effects_head, text="启发式分析，不是真实设备建模，仅供参考。", bg=PANEL, fg=MUTED, font=(FONT, 8), anchor="w"
         ).pack(side="left")
         self.export_effects_pdf_btn = ttk.Button(
             effects_head,
-            text="导出参数表 PDF",
+            text="导出效果器分析 PDF",
             style="Ghost.TButton",
             command=self.export_effects_pdf,
             state="disabled",
@@ -1130,12 +1267,27 @@ class DesktopApp:
             justify="left",
             wraplength=760,
         ).pack(fill="x", pady=(0, 6))
-        rows_frame = tk.Frame(effects_tab, bg=PANEL)
-        rows_frame.pack(fill="both", expand=True)
+        rows_wrap = tk.Frame(effects_tab, bg=PANEL)
+        rows_wrap.pack(fill="both", expand=True)
+        rows_canvas = tk.Canvas(rows_wrap, bg=PANEL, highlightthickness=0)
+        rows_scroll = ttk.Scrollbar(rows_wrap, orient="vertical", command=rows_canvas.yview)
+        rows_frame = tk.Frame(rows_canvas, bg=PANEL)
+        rows_window = rows_canvas.create_window((0, 0), window=rows_frame, anchor="nw")
+
+        def _sync_effect_rows(_event=None) -> None:
+            rows_canvas.configure(scrollregion=rows_canvas.bbox("all"))
+            rows_canvas.itemconfigure(rows_window, width=max(1, rows_canvas.winfo_width()))
+
+        rows_frame.bind("<Configure>", _sync_effect_rows)
+        rows_canvas.bind("<Configure>", _sync_effect_rows)
+        rows_canvas.configure(yscrollcommand=rows_scroll.set)
+        rows_canvas.pack(side="left", fill="both", expand=True)
+        rows_scroll.pack(side="right", fill="y")
+        self.effects_rows_canvas = rows_canvas
         self._effect_widgets: dict[int, tuple[ttk.Progressbar, tk.Label]] = {}
         for index, _ in enumerate(range(6)):
             row = tk.Frame(rows_frame, bg="#0f1722")
-            row.pack(fill="x", pady=2)
+            row.pack(fill="x", pady=1)
             top = tk.Frame(row, bg="#0f1722")
             top.pack(fill="x")
             tk.Label(
@@ -1147,7 +1299,7 @@ class DesktopApp:
                 width=13,
                 anchor="w",
                 padx=8,
-                pady=7,
+                pady=4,
             ).pack(side="left")
             bar = ttk.Progressbar(
                 top, maximum=100, variable=self.effect_percent[index], length=170, style="Effect.Horizontal.TProgressbar"
@@ -1173,7 +1325,7 @@ class DesktopApp:
                 anchor="w",
                 justify="left",
                 wraplength=740,
-            ).pack(fill="x", padx=(8, 8), pady=(0, 6))
+            ).pack(fill="x", padx=(8, 8), pady=(0, 3))
             self._effect_widgets[index] = (bar, value)
         self.effects_empty = tk.Label(
             effects_tab, text="分析后显示失真 / 音色 / 混响 / 延迟 / 压缩 / 噪声门参考。", bg=PANEL, fg=MUTED, font=(FONT, 9), anchor="w"
@@ -1190,7 +1342,7 @@ class DesktopApp:
         ).pack(fill="x", pady=(4, 0))
 
         notebook.add(chord_tab, text="和弦解读")
-        notebook.add(effects_tab, text="效果器参数")
+        notebook.add(effects_tab, text="效果器分析")
         notebook.add(fret_tab, text="指板位置")
         return notebook
 
@@ -1371,8 +1523,20 @@ class DesktopApp:
             messagebox.showerror("参数有误", str(exc), parent=self.root)
             return
         self.busy = True
+        self._analysis_seq += 1
+        seq = self._analysis_seq
         self._update_action_state()
-        self._set_status("正在分析：解码 → 起音 → 音高 → 指法 → 和弦/效果器…")
+        self._render_effects({})
+        self.effects_summary_var.set("正在重新进行效果器分析，旧结果已清除。")
+        if hasattr(self, "copy_btn"):
+            self.copy_btn.configure(state="disabled")
+        if hasattr(self, "export_btn"):
+            self.export_btn.configure(state="disabled")
+        if hasattr(self, "export_pdf_btn"):
+            self.export_pdf_btn.configure(state="disabled")
+        if hasattr(self, "export_effects_pdf_btn"):
+            self.export_effects_pdf_btn.configure(state="disabled")
+        self._set_status("正在分析：解码 → 起音 → 音高 → 指法 → 和弦/效果器分析…")
         self._set_hint("分析中…")
         self._start_progress()
         path = self.audio_path
@@ -1388,14 +1552,40 @@ class DesktopApp:
                     bpm=params["bpm"],
                     engine="auto",
                 )
-                self.root.after(0, lambda: self._on_result(result))
+                self.root.after(0, lambda r=result, s=seq: self._on_result(r, s))
             except Exception as exc:  # noqa: BLE001 - GUI 边界统一提示
-                self.root.after(0, lambda: self._on_error(exc))
+                self.root.after(0, lambda e=exc, s=seq: self._on_error(e, s))
 
         self._worker = threading.Thread(target=worker, daemon=True)
         self._worker.start()
 
-    def _on_result(self, result: dict) -> None:
+    def _resume_mode_analysis(self) -> bool:
+        if not self._pending_mode_reanalyze:
+            return False
+        self._pending_mode_reanalyze = False
+        if self.audio_path is None:
+            return False
+        self.start_analysis()
+        return True
+
+    def _on_result(self, result: dict, seq: int | None = None) -> None:
+        if seq is not None and seq != self._analysis_seq:
+            self.busy = False
+            self._stop_progress()
+            self._update_action_state()
+            self._resume_mode_analysis()
+            return
+        current = normalize_play_mode(self.mode_var.get()) or DEFAULT_INSTRUMENT
+        incoming = result_instrument(result)
+        if incoming != current:
+            self.busy = False
+            self._stop_progress()
+            self._clear_results()
+            self._update_action_state()
+            self._set_status("分析结果与当前模式不一致，已丢弃，正在按当前模式重新分析…")
+            if self.audio_path is not None:
+                self.start_analysis()
+            return
         self.busy = False
         self.result = result
         self._stop_progress()
@@ -1404,20 +1594,38 @@ class DesktopApp:
         meta = result.get("meta") or {}
         elapsed = meta.get("elapsed_ms")
         engine = (meta.get("engine") or {}).get("name", "numpy")
-        self._set_status(f"分析完成：{meta.get('note_count', 0)} 个音符 · {engine} · {elapsed} ms")
-        self._set_hint(f"完成 · {engine} · {format_duration(meta.get('duration'))}")
+        self._set_status(f"分析完成：{MODE_LABELS[current]} · {meta.get('note_count', 0)} 个音符 · {engine} · {elapsed} ms")
+        self._set_hint(f"完成 · {MODE_LABELS[current]} · {engine} · {format_duration(meta.get('duration'))}")
+        self._resume_mode_analysis()
 
-    def _on_error(self, exc: Exception) -> None:
+    def _on_error(self, exc: Exception, seq: int | None = None) -> None:
+        if seq is not None and seq != self._analysis_seq:
+            self.busy = False
+            self._stop_progress()
+            self._update_action_state()
+            self._resume_mode_analysis()
+            return
         self.busy = False
         self._stop_progress()
         self._update_action_state()
-        message = str(exc) or exc.__class__.__name__
+        if self._resume_mode_analysis():
+            return
+        message = str(exc).strip() or "分析失败，请更换音频后重试。"
+        if not any("\u4e00" <= ch <= "\u9fff" for ch in message):
+            message = "分析失败：" + message
         if isinstance(exc, AudioDecodeError):
             title = "无法解码音频"
         elif isinstance(exc, ValueError):
             title = "分析失败"
         else:
             title = "分析失败"
+        current = normalize_play_mode(self.mode_var.get()) or DEFAULT_INSTRUMENT
+        if self.result is None or result_instrument(self.result) != current:
+            self._clear_results()
+            self.effects_summary_var.set("效果器分析失败：" + message)
+        else:
+            self._render_effects((self.result.get("analysis") or {}).get("effects") or {})
+            self._update_action_state()
         self._set_status(f"失败：{message}")
         self._set_hint("分析失败，可重试或更换音频")
         messagebox.showerror(title, message, parent=self.root)
@@ -1450,7 +1658,8 @@ class DesktopApp:
         self.copy_btn.configure(state="normal")
         self.export_btn.configure(state="normal")
         self.export_pdf_btn.configure(state="normal")
-        self.export_effects_pdf_btn.configure(state="normal")
+        effects = analysis.get("effects") or {}
+        self.export_effects_pdf_btn.configure(state="normal" if effects.get("available") else "disabled")
         self._apply_mode_ui()
         self._update_play_state()
 
@@ -1526,7 +1735,8 @@ class DesktopApp:
         rows = effect_rows(effects)
         self.effects_warnings_var.set(effect_warnings_text(effects))
         if not rows:
-            self.effects_summary_var.set("分析后显示效果器参数估计。")
+            summary = str(effects.get("summary") or "").strip()
+            self.effects_summary_var.set(summary or "分析后显示效果器分析结果。")
             self.effects_chain_var.set("")
             for index in range(6):
                 self.effect_labels[index].set("—")
@@ -1538,7 +1748,7 @@ class DesktopApp:
             return
         if self.effects_empty.winfo_ismapped():
             self.effects_empty.pack_forget()
-        summary = effects.get("summary") or "启发式估计，仅供参考。"
+        summary = effects.get("summary") or "启发式分析，仅供参考。"
         confidence = effects.get("confidence")
         if confidence:
             summary = f"置信度：{confidence} · {summary}"
@@ -1589,7 +1799,7 @@ class DesktopApp:
             scale = float(np.max(trimmed)) or 1.0
             for index, value in enumerate(trimmed):
                 amplitude = (value / scale) * (height / 2 - self._s(6))
-                canvas.create_line(index, mid - amplitude, index, mid + amplitude, fill=ACCENT)
+                canvas.create_line(index, mid - amplitude, index, mid + amplitude, fill=self._mode_accent())
         except Exception:
             canvas.create_text(width / 2, mid, text="波形不可用", fill="#4b5f7a", font=(FONT, 9))
             return
@@ -1641,7 +1851,7 @@ class DesktopApp:
             else:
                 x = left + fret * step - step * 0.15
             radius = self._s(6)
-            canvas.create_oval(x - radius, y - radius, x + radius, y + radius, fill=ACCENT, outline="")
+            canvas.create_oval(x - radius, y - radius, x + radius, y + radius, fill=self._mode_accent(), outline="")
             canvas.create_text(x, y, text=str(fret), fill="#04121f", font=(FONT, 8, "bold"))
         if not points:
             canvas.create_text(width / 2, top + (bottom - top) / 2, text="分析后显示指板位置", fill="#4b5f7a", font=(FONT, 9))
@@ -1725,8 +1935,23 @@ class DesktopApp:
 
     # -- 导出 / 复制 -----------------------------------------------------
 
-    def copy_tab(self) -> None:
+    def _require_current_mode_result(self) -> bool:
         if not self.result:
+            messagebox.showerror("还没有结果", "请先分析音频，再导出或复制。", parent=self.root)
+            return False
+        current = normalize_play_mode(self.mode_var.get()) or DEFAULT_INSTRUMENT
+        if result_instrument(self.result) != current:
+            messagebox.showerror(
+                "模式不一致",
+                f"当前结果不属于{MODE_LABELS[current]}，请先按当前模式重新分析。",
+                parent=self.root,
+            )
+            self._clear_results()
+            return False
+        return True
+
+    def copy_tab(self) -> None:
+        if not self._require_current_mode_result():
             return
         text = "\n".join(((self.result.get("tab") or {}).get("ascii") or []))
         self.root.clipboard_clear()
@@ -1734,7 +1959,7 @@ class DesktopApp:
         self._set_status("TAB 已复制到剪贴板。")
 
     def export_txt(self) -> None:
-        if not self.result:
+        if not self._require_current_mode_result():
             return
         meta = self.result.get("meta") or {}
         stem = (self.audio_path.stem if self.audio_path else "guitartab") + "_tab"
@@ -1750,7 +1975,7 @@ class DesktopApp:
             f"GuitarTab Studio 桌面版 {APP_VERSION}",
             f"文件：{meta.get('filename', '—')}",
             f"时长：{format_duration(meta.get('duration'))}    采样率：{meta.get('sr', '—')} Hz",
-            f"乐器：{meta.get('instrument_label', '—')}    速度：{meta.get('tempo_bpm', '—')} BPM    调弦：{meta.get('tuning', '—')}    变调夹：{meta.get('capo', 0)} 品",
+            f"演奏模式：{MODE_LABELS.get(result_instrument(self.result) or '', '—')}    乐器：{meta.get('instrument_label', '—')}    速度：{meta.get('tempo_bpm', '—')} BPM    调弦：{meta.get('tuning', '—')}    变调夹：{meta.get('capo', 0)} 品",
             f"音符：{meta.get('note_count', '—')}",
             "",
         ]
@@ -1766,11 +1991,20 @@ class DesktopApp:
         self._export_pdf("tab", "导出六线 TAB 谱 PDF")
 
     def export_effects_pdf(self) -> None:
-        self._export_pdf("effects", "导出效果器参数表 PDF")
+        self._export_pdf("effects", "导出效果器分析 PDF")
 
     def _export_pdf(self, kind: str, title: str) -> None:
-        if self.result is None:
+        if not self._require_current_mode_result():
             return
+        if kind == "effects":
+            effects = ((self.result or {}).get("analysis") or {}).get("effects") or {}
+            if not effects.get("available"):
+                messagebox.showerror(
+                    "导出失败",
+                    str(effects.get("summary") or "当前没有可用的效果器分析结果，无法导出 PDF。"),
+                    parent=self.root,
+                )
+                return
         try:
             from backend.pdf_export import build_pdf, default_pdf_filename
 
@@ -1786,7 +2020,10 @@ class DesktopApp:
             pdf = build_pdf(kind, self.result)
             Path(path).write_bytes(pdf)
         except Exception as exc:  # noqa: BLE001 - GUI 边界统一提示
-            messagebox.showerror("导出失败", str(exc), parent=self.root)
+            detail = str(exc).strip() or "未知错误"
+            if not any("\u4e00" <= ch <= "\u9fff" for ch in detail):
+                detail = "导出失败：" + detail
+            messagebox.showerror("导出失败", "导出 PDF 失败：" + detail, parent=self.root)
             return
         self._set_status(f"已导出：{path}（{len(pdf)} 字节）")
 
@@ -1801,10 +2038,23 @@ class DesktopApp:
 
     def _update_action_state(self) -> None:
         has_audio = self.audio_path is not None
+        current = normalize_play_mode(self.mode_var.get()) or DEFAULT_INSTRUMENT
+        result_ok = self.result is not None and result_instrument(self.result) == current and not self.busy
+        effects = ((self.result or {}).get("analysis") or {}).get("effects") or {}
         self.analyze_btn.configure(state="normal" if has_audio and not self.busy else "disabled")
         self.open_btn.configure(state="disabled" if self.busy else "normal")
         self.demo_btn.configure(state="disabled" if self.busy else "normal")
-        self.play_btn.configure(state="normal" if self.result is not None and not self.busy else "disabled")
+        self.play_btn.configure(state="normal" if result_ok else "disabled")
+        if hasattr(self, "copy_btn"):
+            self.copy_btn.configure(state="normal" if result_ok else "disabled")
+        if hasattr(self, "export_btn"):
+            self.export_btn.configure(state="normal" if result_ok else "disabled")
+        if hasattr(self, "export_pdf_btn"):
+            self.export_pdf_btn.configure(state="normal" if result_ok else "disabled")
+        if hasattr(self, "export_effects_pdf_btn"):
+            self.export_effects_pdf_btn.configure(
+                state="normal" if result_ok and effects.get("available") else "disabled"
+            )
 
     def _clear_results(self) -> None:
         self.result = None

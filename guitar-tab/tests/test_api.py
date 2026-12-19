@@ -635,7 +635,7 @@ class ApiTest(unittest.TestCase):
         self.assertIn("filename*=UTF-8''%E5%8F%82%E6%95%B0%20%E8%A1%A8.pdf", disposition)
         status, _, tab_body = self._post_pdf({"kind": "tab", "result": self._pdf_result()})
         self.assertEqual(status, 200)
-        self.assertNotEqual(body, tab_body, "TAB 谱与效果器参数表应生成不同文档")
+        self.assertNotEqual(body, tab_body, "TAB 谱与效果器分析 PDF 应生成不同文档")
 
     def test_export_pdf_invalid_requests(self) -> None:
         for payload, field in (

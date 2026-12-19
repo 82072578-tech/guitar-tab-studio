@@ -54,6 +54,12 @@ REQUIRED_IDS = (
     "btn-mode-electric",
     "btn-mode-acoustic",
     "mode-hint",
+    "mode-current",
+    "mode-capabilities",
+    "stat-instrument",
+    "chords-title",
+    "effects-title",
+    "param-hint",
     "btn-jump-results",
     "btn-collapse-cards",
     "sample-history-badge",
@@ -231,12 +237,21 @@ class FrontendStaticTest(unittest.TestCase):
         self.assertIn("木吉他模式", self.index_text)
         self.assertIn("导出六线 TAB 谱 PDF 文件", self.index_text)
         self.assertIn("导出 PDF", self.index_text)
-        self.assertIn("导出参数表 PDF", self.index_text)
+        self.assertIn("导出效果器分析 PDF", self.index_text)
+        self.assertIn("效果器分析", self.index_text)
+        self.assertIn("效果器分析 · 本模式重点", self.index_text)
+        self.assertNotIn("效果器估计", self.index_text)
+        self.assertNotIn("效果器参数表", self.index_text)
         self.assertEqual(self.page.ids.count("mode-bar"), 1)
         for token in (
             "MODE_STORAGE_KEY",
+            "MODE_SESSION_KEY",
+            "sessionStorage",
             "setMode(",
             "normalizeMode(",
+            "parseMode(",
+            "requireCurrentModeResult(",
+            "discardMismatchedResults(",
             "exportTabPdf(",
             "exportEffectsPdf(",
             "API_EXPORT_PDF",
@@ -245,7 +260,20 @@ class FrontendStaticTest(unittest.TestCase):
             "data-mode",
         ):
             self.assertIn(token, self.js_text, f"app.js 缺少模式/PDF 契约：{token}")
-        for token in (".mode-switch", ".mode-btn", ".mode-bar", ".is-mode-focus", 'data-mode="acoustic"'):
+        self.assertIn("当前：电吉他模式", self.index_text)
+        self.assertIn("本模式重点", self.index_text)
+        self.assertIn("mode-capabilities", self.index_text)
+        for token in (
+            ".mode-switch",
+            ".mode-btn",
+            ".mode-bar",
+            ".mode-current",
+            ".mode-capabilities",
+            ".is-mode-focus",
+            ".is-mode-secondary",
+            'html[data-mode="acoustic"]',
+            'data-mode="acoustic"',
+        ):
             self.assertIn(token, self.css_text, f"styles.css 缺少模式样式：{token}")
         for hint in EXTERNAL_HINTS:
             self.assertNotIn(hint, self.index_text, f"index.html 引用了外部资源：{hint}")
@@ -395,6 +423,8 @@ class FrontendStaticTest(unittest.TestCase):
             "data.chain",
             "data.warnings",
             "data.confidence",
+            "effectLevelText",
+            "clean: '偏干净'",
         ):
             self.assertIn(token, self.js_text, f"app.js 缺少效果器细化实现：{token}")
         for token in (
@@ -425,6 +455,19 @@ class FrontendStaticTest(unittest.TestCase):
         self.assertIn(".sample-history-list", self.css_text)
         self.assertIn(".sample-history-delete", self.css_text)
         self.assertNotIn("url(", self.css_text, "styles.css 不应引用外部图片/字体")
+
+    def test_reanalyze_and_export_consistency_contract(self) -> None:
+        for token in (
+            "setResultActionsEnabled",
+            "restoreOrClearResultsAfterFailure",
+            "resultMatchesDisplayedParams",
+            "chineseMessage",
+            "markResultsStale",
+        ):
+            self.assertIn(token, self.js_text, f"app.js 缺少结果一致性实现：{token}")
+        self.assertIn("当前没有可用的效果器分析结果，无法导出 PDF。", self.js_text)
+        self.assertIn("html[data-mode=\"acoustic\"] .effect-row", self.css_text)
+        self.assertIn("SPEC v1.3.1", self.index_text)
 
     def test_frontend_has_no_absolute_filesystem_paths(self) -> None:
         for text, name in ((self.index_text, "index.html"), (self.css_text, "styles.css"), (self.js_text, "app.js")):

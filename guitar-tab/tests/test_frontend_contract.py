@@ -182,8 +182,13 @@ class FrontendContractTest(unittest.TestCase):
             "exportTabPdf",
             "exportEffectsPdf",
             "MODE_STORAGE_KEY",
+            "MODE_SESSION_KEY",
             "setMode",
+            "discardMismatchedResults",
+            "requireCurrentModeResult",
+            "MODE_CAPABILITIES",
             "is-mode-focus",
+            "is-mode-secondary",
         ):
             self.assertIn(token, app_js, f"app.js 缺少模式/PDF 契约：{token}")
         offline = _read_text(FRONTEND / "offline.js")
@@ -244,10 +249,15 @@ class FrontendContractTest(unittest.TestCase):
             "els.statBpm",
             "els.statTuning",
             "els.statCapo",
+            "els.statInstrument",
         ):
             self.assertIn(element, body, f"resetResults 未清空 {element}")
         self.assertIn("resetResults();", source, "失败路径必须调用 resetResults()")
         self.assertGreaterEqual(source.count("resetResults()"), 2, "handleFile 失败分支应重置结果")
+        self.assertIn("clearEffectsPanel", source)
+        self.assertIn("effects-chain", _read_text(FRONTEND / "index.html"))
+        reset_body = body
+        self.assertIn("clearEffectsPanel", reset_body)
 
     def test_debug_api_gated_by_query(self) -> None:
         source = _read_text(APP_JS)

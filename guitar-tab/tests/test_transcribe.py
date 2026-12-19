@@ -370,6 +370,14 @@ class TranscribeTest(unittest.TestCase):
         self.assertTrue(any("原声模式" in warning for warning in meta["warnings"]))
         self.assertTrue(result["analysis"]["chords"]["available"])
         self.assertGreaterEqual(len(result["analysis"]["chords"]["segments"]), 4)
+        self.assertIn("失真约", effects["summary"])
+
+    def test_acoustic_silence_keeps_chinese_unavailable_summary(self) -> None:
+        result = transcribe_file(str(self.quiet), instrument="acoustic", engine="numpy")
+        effects = result["analysis"]["effects"]
+        self.assertFalse(effects["available"])
+        self.assertIn("静音", effects["summary"])
+        self.assertNotIn("仅作音色参考", effects["summary"])
 
     def test_acoustic_mode_keeps_standard_tuning_engine(self) -> None:
         result = transcribe_file(str(self.melody_6s), instrument="acoustic", engine="numpy")
