@@ -4,7 +4,7 @@
  *   Web Audio / WAV 解析 → 单声道 22050 Hz 重采样 → Pyodide(CPython)+numpy
  *   → backend.pipeline（与桌面/HTTP 完全同一套 Python 实现）。
  *
- * 对外接口：window.GTSOffline = { preload, transcribe, version }
+ * 对外接口：window.GTSOffline = { preload, transcribe, runtime, version }
  */
 'use strict';
 
@@ -27,6 +27,7 @@
   var FLOAT32_BYTES = 4;
   var enginePromise = null;
   var audioContext = null;
+  var readyStatus = null;
 
   function loadScript(src) {
     return new Promise(function (resolve, reject) {
@@ -64,6 +65,7 @@
       var status = JSON.parse(py.runPython(
         "import backend.offline_entry as oe\noe.status()"
       ));
+      readyStatus = status;
       return { py: py, status: status };
     })();
     enginePromise.catch(function () { enginePromise = null; });
@@ -249,9 +251,14 @@
     return ensureEngine().then(function () { return true; });
   }
 
+  function runtime() {
+    return Promise.resolve(readyStatus);
+  }
+
   window.GTSOffline = {
     preload: preload,
     transcribe: transcribe,
+    runtime: runtime,
     version: 'pyodide-0.28.2+numpy-2.2.5',
   };
 })();

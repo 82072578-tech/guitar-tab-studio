@@ -435,3 +435,34 @@ ffmpeg: 已在 PATH 中
 3. 可选引擎：basic-pitch 接口 + `auto` 回退 + `meta.engine`；v1 不交付，future work。
 4. 运行期零网络不变；`start.cmd` / `run.py` / 测试均不得触发 pip 或外网。 
 
+---
+
+## B. v1.2.7 环境适配补充（2026-12-19）
+
+本章记录环境适配增量的运行约定；不改变上述 Windows 勘察事实。
+
+### B.1 启动器
+
+- **Windows（保持）**：`py.cmd`、`setup_deps.cmd`、`start.cmd`、`start-mobile.cmd`、`start-desktop.cmd`，发现顺序见 §19.1。
+- **POSIX（新增）**：
+  - `py.sh`：`GUITARTAB_PYTHON` → `GT_PYTHON` → `.venv/bin/python` → `python3` → `python`；每项都要求 `import numpy`；导出 `PYTHONPATH=<guitar-tab>`、`PYTHONUTF8=1`；找不到时提示 `setup_deps.sh` 并以 **9009** 退出。`GUITARTAB_VERBOSE=1` 时在 stderr 打印解释器与 numpy 版本。
+  - `setup_deps.sh`：创建 `.venv`（`--system-site-packages`），缺 numpy 时按 `requirements.txt` 安装；`PIP_NO_INDEX=1` 时跳过在线安装；导入 `backend`/`tests` 自检，并用 `backend.audio_io.ffmpeg_path()` 报告 ffmpeg（缺失只提示，WAV 仍可用）。
+  - `start.sh`：`py.sh run.py`；`start-mobile.sh`：`py.sh run.py --lan`；`start-desktop.sh`：`GUITARTAB_PYTHONW` → `GT_PYTHONW` → `.venv/bin/python` → `python3` → `python`，缺失则回落 `py.sh desktop.py`。
+- **ffmpeg**：POSIX 下 `audio_io.ffmpeg_path()` 已走 `GUITARTAB_FFMPEG`/`FFMPEG`/PATH 等同一套发现逻辑；提示中给出 `brew`/`apt` 安装建议。
+
+### B.2 Web / 安卓前端环境探测
+
+- `detectEnvironment()` 汇总：`protocol`、`hostname`、`isSecureContext`、`navigator.onLine`、`OFFLINE_MODE`、麦克风 API 与 `MediaRecorder` 支持、`indexedDB` 可用性、是否本机（`127.0.0.1`/`localhost`/`::1`）。
+- `#env-line` 显示：运行方式（在线后端 / 离线引擎）、Python 与 numpy 版本（在线取 `/api/health` 的 `python`/`numpy`；离线显示 `pyodide 0.28.2 + numpy 2.2.5`）、来源类型（本机 / 局域网 / 离线包）、安全上下文与录音能力（不可用时说明原因：非安全上下文、无麦克风 API、缺 MediaRecorder）。
+- 录音约束首次 `{channelCount:1, echoCancellation:false, noiseSuppression:false, autoGainControl:false}` 失败（如 `OverconstrainedError`）时改为默认约束重试；IndexedDB 不可用时历史区隐藏/空态且不影响分析；`online`/`offline`/`visibilitychange` 触发环境与健康状态刷新。
+- `/api/health` 新增 `platform` 字段（对象 `{system, release, machine}`，来自 `platform.system()/release()/machine()`），其余键集合不变。
+
+### B.3 桌面版
+
+- 底部提示显示 `platform.system()`、Python 版本与 numpy/ffmpeg 状态。
+- 试听：Windows `winsound`；macOS `afplay`；Linux 依次 `paplay`/`aplay`/`ffplay`；均不可用时弹窗提示改用网页版。
+- 效果器标签页显示置信度、逐项依据、建议效果链与风险提示；旧版结果缺 `details`/`chain` 时仍正常显示。
+
+### B.4 测试
+
+- `tests/test_portability.py` 追加 POSIX 脚本 token 与无硬编码用户目录检查；全量回归命令不变，298 项通过。

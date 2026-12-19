@@ -11,6 +11,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import desktop
 from backend.tab import MAX_FRET, TUNINGS
@@ -175,6 +176,80 @@ class ResultViewsTest(unittest.TestCase):
     def test_effect_rows_unavailable(self) -> None:
         self.assertEqual(desktop.effect_rows(None), [])
         self.assertEqual(desktop.effect_rows({"available": False}), [])
+
+    def test_effect_detail_chain_and_warning_helpers(self) -> None:
+        effects = {
+            "available": True,
+            "confidence": "低-中（启发式）",
+            "summary": "失真约 60/100（明显失真）；延迟约 350 ms。",
+            "parameters": [
+                {
+                    "key": "drive",
+                    "label": "失真 / 过载",
+                    "percent": 60,
+                    "level": "明显失真",
+                    "value_text": "约 60/100",
+                    "details": [
+                        {"label": "波峰因数", "value": "6.0 dB"},
+                        {"label": "峰值平台样本", "value": "18.0%"},
+                    ],
+                }
+            ],
+            "chain": [
+                {"key": "noise_gate", "label": "噪声门", "enabled": False, "setting": "底噪低"},
+                {"key": "drive", "label": "失真 / 过载", "enabled": True, "setting": "约 60/100"},
+            ],
+            "warnings": ["输入可能过载削波。", "延迟与节拍重合。"],
+        }
+        rows = desktop.effect_rows(effects)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(
+            rows[0]["details"],
+            [{"label": "波峰因数", "value": "6.0 dB"}, {"label": "峰值平台样本", "value": "18.0%"}],
+        )
+        self.assertEqual(desktop.effect_details_line(rows[0]), "波峰因数 6.0 dB · 峰值平台样本 18.0%")
+        self.assertEqual(desktop.effect_details_line({"details": []}), "")
+        # 旧版结果没有 details 时仍能渲染，不抛异常
+        self.assertEqual(desktop.effect_rows(self.result["analysis"]["effects"])[0]["details"], [])
+        self.assertEqual(desktop.effect_details_line(None), "")
+        chain = desktop.effect_chain_text(effects)
+        self.assertIn("○ 噪声门", chain)
+        self.assertIn("● 失真 / 过载", chain)
+        self.assertIn("→", chain)
+        self.assertEqual(desktop.effect_chain_text(None), "")
+        self.assertEqual(desktop.effect_chain_text({"available": True}), "")
+        warnings = desktop.effect_warnings_text(effects)
+        self.assertIn("提示：输入可能过载削波。", warnings)
+        self.assertIn("提示：延迟与节拍重合。", warnings)
+        self.assertEqual(desktop.effect_warnings_text(None), "")
+
+    def test_posix_audio_commands(self) -> None:
+        def which_factory(available: set[str]):
+            return lambda name: f"/usr/bin/{name}" if name in available else None
+
+        with mock.patch.object(desktop.sys, "platform", "darwin"), mock.patch.object(
+            desktop.shutil, "which", side_effect=which_factory({"afplay"})
+        ):
+            self.assertEqual(desktop._posix_audio_command("a.wav"), ["afplay", "a.wav"])
+        with mock.patch.object(desktop.sys, "platform", "darwin"), mock.patch.object(
+            desktop.shutil, "which", side_effect=which_factory(set())
+        ):
+            self.assertIsNone(desktop._posix_audio_command("a.wav"))
+        with mock.patch.object(desktop.sys, "platform", "linux"), mock.patch.object(
+            desktop.shutil, "which", side_effect=which_factory({"aplay"})
+        ):
+            self.assertEqual(desktop._posix_audio_command("a.wav"), ["aplay", "-q", "a.wav"])
+        with mock.patch.object(desktop.sys, "platform", "linux"), mock.patch.object(
+            desktop.shutil, "which", side_effect=which_factory({"ffplay"})
+        ):
+            self.assertEqual(
+                desktop._posix_audio_command("a.wav"),
+                ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", "a.wav"],
+            )
+        with mock.patch.object(desktop.sys, "platform", "linux"), mock.patch.object(
+            desktop.shutil, "which", side_effect=which_factory(set())
+        ):
+            self.assertIsNone(desktop._posix_audio_command("a.wav"))
 
     def test_fretboard_points(self) -> None:
         points = desktop.fretboard_points(self.result["tab"])

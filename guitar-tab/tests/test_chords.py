@@ -128,8 +128,24 @@ class EffectsAnalyzeTest(unittest.TestCase):
             ["drive", "tone", "reverb", "delay", "compression", "noise_gate"],
         )
         for entry in result["parameters"]:
-            self.assertEqual(set(entry), {"key", "label", "percent", "level", "value_text"})
+            self.assertEqual(
+                set(entry),
+                {"key", "label", "percent", "level", "value_text", "details"},
+            )
             self.assertTrue(entry["percent"] is None or 0 <= entry["percent"] <= 100)
+            self.assertTrue(entry["details"], entry["key"])
+            for detail in entry["details"]:
+                self.assertEqual(set(detail), {"label", "value"})
+                self.assertTrue(detail["label"] and detail["value"])
+        chain = result["chain"]
+        self.assertEqual(
+            [item["key"] for item in chain],
+            ["noise_gate", "compression", "drive", "tone", "delay", "reverb"],
+        )
+        for item in chain:
+            self.assertEqual(set(item), {"key", "label", "enabled", "setting"})
+            self.assertIsInstance(item["enabled"], bool)
+            self.assertTrue(item["label"] and item["setting"])
         low = result["features"]["eq_percent"]["low"]
         mid = result["features"]["eq_percent"]["mid"]
         high = result["features"]["eq_percent"]["high"]
@@ -177,6 +193,23 @@ class EffectsAnalyzeTest(unittest.TestCase):
         result = analyze_effects(np.zeros(22050, dtype=np.float64))
         self.assertFalse(result["available"])
         self.assertEqual(result["parameters"], [])
+        self.assertEqual(result["chain"], [])
+
+    def test_ambiguous_delay_reports_candidate(self) -> None:
+        echo = render_sequence(
+            [
+                {"start": 0.10, "duration": 0.25, "midi": 64, "velocity": 0.9},
+                {"start": 0.45, "duration": 0.25, "midi": 64, "velocity": 0.45},
+            ],
+            duration=0.95,
+        )
+        # 约 0.35 s 的回声周期与 171 BPM（拍长约 0.351 s）重合。
+        result = analyze_effects(echo, bpm=171.0)
+        delay = next(p for p in result["parameters"] if p["key"] == "delay")
+        self.assertEqual(delay["level"], "与节拍重合")
+        labels = {detail["label"] for detail in delay["details"]}
+        self.assertIn("候选周期", labels)
+        self.assertTrue(any("节拍" in warning for warning in result["warnings"]))
 
 
 if __name__ == "__main__":

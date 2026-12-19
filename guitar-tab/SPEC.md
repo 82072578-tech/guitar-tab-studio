@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 |---|---|
-| 文档版本 | **v1.2.6**（2026-12-15，样本历史增量；§15 含 v1.2.1–v1.2.6） |
+| 文档版本 | **v1.2.7**（2026-12-19，环境适配与效果器细化；§15 含 v1.2.1–v1.2.7） |
 | 状态 | **冻结（Frozen）** —— 下游实现与验收的唯一契约来源 |
 | 负责人 | architect（需求与架构负责人） |
 | 适用范围 | 本地运行的「音频 → 电吉他单声部 TAB」工具，浏览器中文界面 |
@@ -889,6 +889,7 @@ v1 完成需同时满足：
 | **v1.2.4** | 2026-12-13 | ① 新增可选乐器模式 electric/acoustic（§18），全链路 `instrument` 参数、meta 17 键（新增 `instrument`/`instrument_label`）；② 木吉他 effects 标注为纯音色参考并写 warning，和弦/TAB/DSP 复用；③ 调弦新增 dadgad/open_d/open_g（共 7 套），health/tuning 参数同步；④ 前端/桌面/安卓离线三端接入，新增 acoustic demo 与测试，全量 278 项通过 | 用户要求“也可解析木吉他”，并遵循三端同步与旧版删除规则 |
 | **v1.2.5** | 2026-12-13 | 可移植性增量（§19）：`py.cmd`/`setup_deps.cmd` 自动发现 Python 3 并按 `.exe` 探测（防本目录 `py.cmd` 自递归）；`start-desktop.cmd` 发现 pythonw；`audio_io` 统一 ffmpeg 发现；桌面字体回退；`build_apk.ps1` 支持 `GT_ANDROID_BUILD`/`ANDROID_SDK_ROOT`/`JAVA_HOME` 与版本覆盖、读取 manifest、生成 SHA256SUMS；`make_icons.py` 用仓库图标；新增 `tests/test_portability.py`，全量 288 项通过；APK 2.3/versionCode 5 | 用户要求“检查 Windows 环境移植性，并优化”；去用户目录硬编码、换机可用 |
 | **v1.2.6** | 2026-12-15 | 样本历史增量（§20）：最近成功选择的 5 个音频自动保存在本机（Web/安卓 IndexedDB `gts-samples`；桌面复制到本机历史目录），可重新载入/删除；同名同大小去重；示例与历史载入不重复保存；新增桌面 `SampleHistoryTest` 5 项，全量 293 项通过；安卓重建 APK 2.4/versionCode 6 | 用户要求“选择音乐样本时，可保存5个，并加入历史记录和删除功能” |
+| **v1.2.7** | 2026-12-19 | 环境适配与效果器细化（§21）：新增 POSIX 启动脚本 `py.sh`/`setup_deps.sh`/`start*.sh`；Web「环境」行、录音约束降级与存储降级、在线/离线刷新；桌面跨平台试听与平台提示；effects 新增 `parameters[].details` 与 `chain`（6 项顺序固定），health 新增 `platform`；前端/桌面显示置信度、依据、建议效果链与 warnings；全量 298 项通过；安卓重建 APK 2.5/versionCode 7（9,575,575 字节，SHA-256 `f7af32af...`）；旧 2.4 APK 删除 | 用户要求“优化环境适配，细化效果器显示与解析”，并遵循三端同步与旧版清理规则 |
 | 待定 | — | basic-pitch 是否作为增强引擎实现 | 本机时间盒内 TensorFlow 安装未完成，待 captain 决定是否新增任务 |
 
 **关键决策记录**
@@ -932,6 +933,12 @@ v1 完成需同时满足：
 键集合固定：`available`、`summary`(str)、`parameters`(list，固定 6 项，顺序 `drive,tone,reverb,delay,compression,noise_gate`)、`features`、`warnings`、`confidence`（中文等级字符串，如 `"低-中（启发式）"`，不是数值）。
 每个参数项：`{key,label,percent(0–100 整数或 null),level(str),value_text(str)}`；`tone` 与 `noise_gate` 的 `percent` 为 `null`（只给文字与特征值）。
 `features` 键固定：`peak`、`rms`、`crest_db`、`clip_ratio`、`eq_percent`、`eq_ratios`、`reverb_ratio`、`reverb_decay_s`、`delay_s`、`delay_corr`、`delay_ambiguous`、`dynamic_range_db`、`compression_score`、`noise_floor_dbfs`。
+
+**v1.2.7 向后兼容新增（只增不改）**：
+
+- 每个 `parameters[]` 新增 `details`（list[{label, value}]，0–3 项，`value` 为带单位的字符串）：逐项估计依据，例如 `波峰因数 6.0 dB`、`削波样本 2.1%`、`低频 38% / 中频 45% / 高频 17%`、`延迟 350 ms · 相关度 0.62`、`动态范围 14.2 dB`、`底噪 -52.3 dBFS`。不可用/静音时仍为 `[]`。
+- 顶层新增 `chain`（list[{key,label,enabled,setting}]，按信号流顺序固定 6 项：`noise_gate → compression → drive → tone → delay → reverb`）；`enabled` 为布尔，表示该效果在当前信号中是否疑似启用；`setting` 为该参数的文字设定摘要。不可用/静音时为 `[]`。
+- 原有键集合、`percent`/`level`/`value_text` 取值与 `features` 公式不变；`confidence` 说明与 `warnings` 文案更具体（如“输入可能过载削波”“延迟与节拍重合，无法区分”），测试仅断言键与取值范围，不断言具体文案。
 
 - `drive`：波峰因数 + 削波样本比例；`tone`：低频(<200 Hz)/中频(200–2000 Hz)/高频(>2000 Hz)能量百分比；`reverb`：尾部能量比（稀疏信号用峰值尾比，密集信号用分位数回退）；`delay`：包络自相关 80–1200 ms（与节拍重合时标注不可区分）；`compression`：p90/p10 动态范围；`noise_gate`：包络 p2 底噪（下限 -96 dBFS，显示“近似静音”）。
 - **不输出调制（合唱/镶边）**：单声道下与 120 BPM 节奏谐波无法可靠区分（实测颤音仅 38.7% 检出、干净拨弦 100% 误报），故 v1 明确不提供。
@@ -1046,6 +1053,7 @@ guitar-tab\py.cmd desktop.py assets\demo_riff.wav --screenshot artifacts\desktop
 - **ffmpeg 发现**：`GUITARTAB_FFMPEG`（文件或目录；目录取 `ffmpeg.exe`）→ `FFMPEG`（旧变量）→ 项目 `tools/ffmpeg` → PATH → `%LOCALAPPDATA%\Python\bin` → WinGet Links/`Gyan.FFmpeg*` 包目录 → `%ProgramFiles%` → chocolatey → scoop shims → `C:\ffmpeg\bin`。`audio_io.ffmpeg_path()` 返回首个存在候选，失败返回 `None`。
 - **桌面字体回退**：按系统已安装字体列表选（Microsoft YaHei UI → YaHei → Segoe UI → Noto Sans CJK SC → PingFang SC → Arial），全缺时用 TkDefaultFont；等宽字体类似（Consolas → Cascadia Mono → DejaVu Sans Mono → Courier New → monospace）。
 - **Android 构建参数化**：`build_apk.ps1` 支持 `GT_ANDROID_BUILD`（构建根，默认 `%LOCALAPPDATA%\AndroidBuild`）、`ANDROID_SDK_ROOT`/`ANDROID_HOME`、`JAVA_HOME`；在构建根下自动选最新 `build-tools` 与 `platforms`；默认从 `AndroidManifest.xml` 读取 `versionCode`/`versionName`（可被 `GT_ANDROID_VERSION_NAME`/`GT_ANDROID_VERSION_CODE` 覆盖）；输出文件名由版本推导；构建后写 `dist/SHA256SUMS.txt` 并清理 `android/assets/www`。图标脚本默认使用仓库 `guitar.ico`，可 `GUITARTAB_ICON` 覆盖。
+- **POSIX 启动（v1.2.7）**：`py.sh`（`GUITARTAB_PYTHON`/`GT_PYTHON` → `.venv/bin/python` → `python3` → `python`，均需 `import numpy`；退出码 9009）、`setup_deps.sh`、`start.sh`、`start-mobile.sh`、`start-desktop.sh`（`GUITARTAB_PYTHONW`/`GT_PYTHONW` → `.venv/bin/python` → `python3`/`python`，缺失回落 `py.sh`）与 Windows `.cmd` 行为对应；不得写死用户目录。
 - **文档**：README/`android/README.md` 必须列出上述环境变量与换机步骤，不得再指导用户修改脚本里的本机路径。
 
 ### 19.2 测试与验收
@@ -1061,7 +1069,7 @@ guitar-tab\py.cmd desktop.py assets\demo_riff.wav --screenshot artifacts\desktop
 
 ### 19.3 非目标
 
-- 不做 Linux/macOS 启动脚本（后端已跨平台，但本轮只优化 Windows）。
+- 不做 Linux/macOS 启动脚本（v1.2.5 时后端已跨平台但只优化 Windows；v1.2.7 已补齐 `py.sh`/`setup_deps.sh`/`start*.sh`）。
 - 不自动安装 Python/ffmpeg/JDK/Android SDK（仅发现与提示）；不改变管理员权限要求。
 - 不改变应用功能、HTTP 接口、DSP 参数与验收阈值。
 
@@ -1090,3 +1098,36 @@ guitar-tab\py.cmd desktop.py assets\demo_riff.wav --screenshot artifacts\desktop
 ### 20.3 非目标
 
 - 不做云端同步/多设备共享；不保存超过 5 个；不改变音频大小上限（64 MB）与音频格式支持范围。
+
+---
+
+## 21. 本地增量：环境适配与效果器细化（v1.2.7，向后兼容）
+
+> 本章在 v1.2.6 基础上追加。不删除或重命名既有接口字段；只新增 `analysis.effects.parameters[].details` 与 `analysis.effects.chain`，并扩展界面显示与环境适配。
+
+### 21.1 效果器解析与显示
+
+- 后端（`backend/effects.py`）为 6 个参数各输出最多 3 条 `details` 依据；按信号流顺序输出 `chain`（噪声门 → 压缩 → 失真/过载 → 音色 → 延迟 → 混响），`enabled` 阈值：`noise_gate` = 底噪等级非“底噪低”；`compression` = 压缩百分比 ≥30；`drive` = 失真百分比 ≥25；`tone` = 音色等级非“均衡”；`delay` = 检测到延迟候选；`reverb` = 混响百分比 ≥20。`setting` 为该参数的文字设定摘要。
+- `warnings` 覆盖：启发式局限说明、延迟与节拍重合不可区分、输入可能过载削波、音频不足 1 秒、混响偏高但无稳定衰减、底噪低于 -96 dBFS 显示下限、木吉他原声参考模式。
+- Web/安卓前端和桌面端统一显示：`confidence`（置信度）、6 项参数的等级/数值/依据、`chain` 建议效果链（● 启用 / ○ 未启用，灰显 = 当前信号中未启用）与 `warnings` 提示；旧版后端结果（无 `details`/`chain`）仍能渲染而不报错。
+
+### 21.2 环境适配
+
+- **Web/安卓前端**：新增顶栏下方「环境」行（`#env-line`），显示运行方式（在线后端/离线 Pyodide 引擎）、Python/numpy（离线显示内置版本，在线取 `/api/health` 的 `python`/`numpy`）、页面来源（`127.0.0.1` 本机 / 局域网 / 离线包）与安全上下文、录音能力（支持/不可用及原因，如“非安全上下文：请用 localhost 或 HTTPS”）。在线/离线事件与 `visibilitychange` 触发环境刷新。
+- **录音**：`getUserMedia` 在约束不被支持（`OverconstrainedError`）时自动降级为默认单声道约束重试；不支持 `MediaRecorder`/无麦克风/权限拒绝时给出明确的中文提示并保持文件上传可用。
+- **存储与降级**：IndexedDB 不可用（无痕/禁用）时样本历史静默降级不报错；离线网络错误给出离线模式提示。
+- **桌面端**：底部提示显示操作系统、Python 版本与 numpy/ffmpeg 状态；试听在 Windows 用 `winsound`，macOS 用 `afplay`，Linux 依次尝试 `paplay`/`aplay`/`ffplay`；相关命令缺失时给出中文错误并建议网页版。
+- **启动脚本**：新增 `py.sh`、`setup_deps.sh`、`start.sh`、`start-mobile.sh`、`start-desktop.sh`（POSIX），与既有 `.cmd` 对应；缺少 Python/numpy 时中文提示并退出 9009。
+- **/api/health 新增 `platform` 字段**（对象 `{system, release, machine}`，来自 `platform.system()/release()/machine()`，如 `{"system":"Windows","release":"11","machine":"AMD64"}`）；其余键集合不变。`tests/test_api.py` 的 health 契约同步断言该键；SPEC 此处记录变更（v1.2.7）。
+
+### 21.3 测试与验收
+
+- `tests/test_chords.py` 新增：`details` 键与非空、`chain` 固定 6 项顺序与 `enabled` 类型、不可用结果 `details`/`chain` 为空、`warnings` 可读；
+- `tests/test_api.py` 新增：effects 响应包含 `details`/`chain`（schema）、health 含 `platform`；
+- `tests/test_desktop_ui.py` 新增：`effect_details_line`、`effect_chain_text`、`effect_warnings_text` 与旧结果兼容（共 29 项）；
+- `tests/test_portability.py` 新增：POSIX 脚本 token 与无硬编码用户目录（共 11 项）；`tests/test_ui_static.py` 增加环境行/效果器细化 DOM 与 CSS 契约（共 18 项）。
+- 全量 **298 项**通过；安卓重建 `dist/GuitarTabStudio-android-2.5-offline.apk`（9,575,575 字节，SHA-256 `f7af32af...`，versionCode 7 / versionName 2.5），旧 2.4 APK 删除。截图见 `artifacts/mobile/` 与 `artifacts/desktop/`。
+
+### 21.4 非目标
+
+- 不做真实效果器建模/音频渲染，不输出调制（合唱/镶边）估计；不在 Web 端实现服务端能力替代；不提供 HTTPS 证书/云部署（局域网 http 下录音仍受浏览器安全策略限制，只做提示与降级）。

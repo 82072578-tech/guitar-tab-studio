@@ -3,14 +3,15 @@
 把一首音乐音频（`.wav` / `.mp3` / `.flac` / `.m4a` / `.ogg` / `.webm`）变成**电吉他或木吉他的六线 ASCII TAB + 指板位置**：
 服务端用 Python 3.10+（推荐 3.12）+ numpy（可选 scipy / soundfile / librosa）完成解码、起音检测、单音旋律提取、
 吉他指法动态规划与 TAB 渲染；浏览器端提供中文单页界面（波形、音符表、TAB、指板、播放高亮、TXT/JSON 导出），
-并新增可折叠结果卡片、和弦解读与效果器参数估计（实验性/启发式，仅供参考）。
+并新增可折叠结果卡片、和弦解读与效果器参数估计（实验性/启发式，仅供参考；含逐项依据、建议信号链与风险提示）。
 
 - **本地运行**：默认只监听 `127.0.0.1`；可选 `--lan` 让同一局域网的手机访问（见 §1.4），无需云服务、账号或数据库。
 - **离线运行**：启动后不访问任何 CDN / 外部网络；前端零构建（原生 HTML/CSS/JS）。
 - **手机可用**：响应式单列布局、PWA 图标/主屏幕、麦克风录音或手机录音后上传。
 - **样本历史**：最近成功选择的 5 个音频自动保存在本机（Web/安卓用浏览器 IndexedDB，桌面复制到本机历史目录），可一键重新载入或逐条删除，不上传网络。
 - **电吉他 / 木吉他**：可选乐器模式；木吉他按原声模式给出和弦、指板与音色参考（效果器参数标注为“仅作音色参考”）。
-- **安卓离线版**：`android/` 提供 WebView + Pyodide 离线 APK（`dist/GuitarTabStudio-android-2.4-offline.apk`，音频分析全部在手机上完成，见 `android/README.md`）。
+- **环境适配**：Windows（`.cmd`）与 POSIX（`.sh`：macOS/Linux）启动器自动发现 Python + numpy 与 ffmpeg；网页端显示当前环境（在线/离线引擎、安全上下文、录音能力），录音失败自动降级；桌面版在 macOS/Linux 自动选择 `afplay`/`paplay`/`aplay`/`ffplay` 试听。
+- **安卓离线版**：`android/` 提供 WebView + Pyodide 离线 APK（`dist/GuitarTabStudio-android-2.5-offline.apk`，音频分析全部在手机上完成，见 `android/README.md`）。
 - **单声部**：v1 面向“主导旋律/单音 solo”；复音混音只做最佳努力，并在 `meta.warnings` 中说明。
 
 ---
@@ -22,6 +23,8 @@
 ```bat
 guitar-tab\setup_deps.cmd
 ```
+
+macOS / Linux：在仓库根执行 `sh guitar-tab/setup_deps.sh`（或 `./guitar-tab/setup_deps.sh`，首次需先 `chmod +x`）。
 
 该脚本会：
 
@@ -37,6 +40,7 @@ guitar-tab\setup_deps.cmd
 > **换机器/换盘符**：脚本与后端不含写死的用户目录；可用 `GUITARTAB_PYTHON`、`GUITARTAB_PYTHONW`、
 > `GUITARTAB_FFMPEG`、`GT_ANDROID_BUILD`、`ANDROID_SDK_ROOT`/`ANDROID_HOME`、`JAVA_HOME` 覆盖自动发现。
 > 不装虚拟环境也可直接启动：`py.cmd` 会优先 `.venv`，否则依次尝试上述解释器（见 `docs/ENV.md`）。
+> POSIX 下对应 `py.sh` / `setup_deps.sh` / `start.sh` / `start-mobile.sh` / `start-desktop.sh`，同样支持 `GUITARTAB_PYTHON`/`GT_PYTHON` 与 `.venv`。
 
 ### 1.2 启动
 
@@ -51,6 +55,8 @@ guitar-tab\start.cmd
 ```bat
 guitar-tab\py.cmd run.py
 ```
+
+macOS / Linux：`sh guitar-tab/start.sh`（或 `./guitar-tab/start.sh`）。
 
 启动后会自动打开默认浏览器（默认地址 `http://127.0.0.1:8765/`）。
 常用参数：
@@ -69,6 +75,9 @@ guitar-tab\py.cmd run.py --port 9000           :: 指定端口
 1. 点击「选择音频」或把文件拖到虚线区域；也可以点击「载入示例」直接体验（见 §7 演示资产）。
 2. 等待分析完成：进度条依次经过“解码 → 起音 → 音高 → 指法/TAB”；成功后显示波形、音符表、六线 TAB 和指板图，
    以及新增的「和弦解读」（调性、进行、按法图）与「效果器参数」（失真/音色/混响/延迟/压缩/噪声门参考）面板。
+   效果器面板显示置信度、逐项判定等级与依据（如波峰因数、削波比例、频段占比、延迟毫秒/相关度、动态范围、底噪 dBFS）、
+   「建议效果链（按信号流顺序）」（● 启用 / ○ 未启用，灰显为当前信号中未启用）与风险提示（过载削波、节拍与延迟重合、木吉他原声参考等）。
+   页面顶部「环境」行显示运行方式（在线后端/离线引擎）、Python/numpy、安全上下文与录音可用性，便于判断手机网页录音为何不可用。
 3. 修改 **调弦 / 变调夹 / 量化 / BPM** 后会自动重新请求并刷新 TAB 与指板。
 4. 播放：点击播放按钮（或按空格）播放上传的音频，波形、当前音符行、TAB 列与指板位置同步高亮；拖动进度条可跳转。
 5. 导出：TXT（含中文头部 + 六线 TAB）与 JSON（完整接口响应，含 `analysis`）；可复制 TAB 文本。
@@ -105,13 +114,13 @@ guitar-tab\py.cmd run.py --lan
 
 **方式 C：安装安卓离线版 APK（推荐：手机上完全离线分析）**
 
-APK 位于 `guitar-tab/dist/GuitarTabStudio-android-2.4-offline.apk`（约 9.1 MiB）。安装后**不再需要电脑**：
+APK 位于 `guitar-tab/dist/GuitarTabStudio-android-2.5-offline.apk`（约 9.1 MiB）。安装后**不再需要电脑**：
 APP 内置 Python 3.13（Pyodide/WebAssembly）与 numpy，音频解码、TAB、和弦解读、效果器估计全部在手机本地完成；
 支持 wav / mp3 / flac / m4a / ogg / webm 与手机录音，TXT/JSON 导出保存到系统「下载/GuitarTab」。
 首次打开需几秒加载内置引擎；建议 Android 8+ 且「Android System WebView」可更新（需支持 WebAssembly）。
 详细安装、导出路径与限制见 `android/README.md`。
 
-> 说明：APK 使用 debug 签名（自用/内测）；旧版 APK（1.0 局域网客户端、2.0/2.1/2.2/2.3 离线版）已按清理规则删除，避免误装。
+> 说明：APK 使用 debug 签名（自用/内测）；旧版 APK（1.0 局域网客户端、2.0/2.1/2.2/2.3/2.4 离线版）已按清理规则删除，避免误装。
 
 **添加到主屏幕（PWA）**：页面提供 `manifest.webmanifest` 与 192/512/maskable/Apple Touch 图标，
 Android Chrome 菜单、iPhone Safari「分享 → 添加到主屏幕」可生成独立图标；v1 不注册 service worker，
@@ -133,10 +142,12 @@ guitar-tab\py.cmd desktop.py path\to\audio.wav
 - 原生 **Tkinter** 窗口，不启动 HTTP 服务、不依赖浏览器；与网页版共用同一后端分析代码，结果一致。
 - **高 DPI 清晰渲染**：启动即启用 DPI 感知，并按系统缩放统一放大字体、控件与画布（150% 时窗口约 1860×1110），不再被 Windows 整窗位图拉伸而发虚；100%/125%/150% 均按同一设计比例布局。
 - 顶部按钮：试听 / 打开音频 / 载入示例 / 开始分析；快捷键：`Ctrl+O` 打开、`Ctrl+Enter` 分析、`F5` 载入示例。
+- 效果器标签页显示置信度、逐项等级与依据、建议效果链（● 启用 / ○ 未启用，灰显为未启用）与风险提示；旧版分析结果（无 `details`/`chain`）仍可正常显示。
 - 右侧为六线 TAB、音符表、和弦解读 / 效果器参数 / 指板位置三个标签页；左侧为音频信息、参数、摘要与波形。
 - **音符常态折叠**：默认只展示前 5 行（标题显示总条数），点「展开全部」只加载更多行，
   列表高度固定、内部滚动——展开不会拉长窗口或推挤下方内容。
-- 试听用 Windows `winsound`（wav 直接播放；mp3 等先经 ffmpeg 转临时 wav），播放时 TAB/指板不联动（v1）。
+- 试听：Windows 用 `winsound`；macOS 用 `afplay`；Linux 依次尝试 `paplay`/`aplay`/`ffplay`（均缺失时提示改用网页版）。wav 直接播放，mp3 等先经 ffmpeg 转临时 wav；播放时 TAB/指板不联动（v1）。
+- 启动：Windows 用 `start-desktop.cmd`；macOS/Linux 用 `sh guitar-tab/start-desktop.sh`（也支持 `GUITARTAB_PYTHONW`/`GT_PYTHONW` 与 `.venv`）。
 - 截图验收（开发用）：
 
 ```bat
@@ -229,7 +240,8 @@ guitar-tab/
 guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab -p "test_*.py" -v
 ```
 
-当前全量 **293 项**（= 256 项 Web/分析基线 + 桌面版 27 项 `test_desktop_ui.py` + 移植性 10 项 `test_portability.py`）。
+当前全量 **298 项**（= 258 项 Web/分析基线 + 桌面版 29 项 `test_desktop_ui.py` + 移植性 11 项 `test_portability.py`）。
+本轮新增/扩展：效果器 `chain`/`details` 的 API 与和弦断言、桌面端效果器依据/链/提示格式化与 POSIX 试听命令、POSIX 启动器 token 与无硬编码用户目录断言。
 
 安卓离线版没有 JVM/真机单测：`build_apk.ps1` 构建后检查 APK 内资源（`assets/www`，含 `pyodide/` 与 `backend/`）、
 签名（v2/v3）、`aapt2 dump badging` 与 `dexdump`；离线前端另用 Chromium 以 `?offline=1` 跑通 demo 并与桌面 golden 对比。
@@ -316,7 +328,7 @@ http://127.0.0.1:8765/?debug=1
 - **运行期离线**：页面不引用任何 CDN/外部字体/远程脚本；只有首次 `setup_deps.cmd` 需要联网。
 - **本地安全**：默认仅绑定 `127.0.0.1`；上传限制 64 MB；临时目录响应前删除；文件名只取 basename 且仅用于展示。
 - **手机访问**：默认仍只监听本机；只有 `start-mobile.cmd` / `--lan` 才监听 `0.0.0.0`，且服务没有登录鉴权，请只在可信局域网临时使用。局域网普通 http 下浏览器会禁用麦克风（见 §1.4），文件上传不受影响。
-- **安卓离线版（2.4）**：WebView + Pyodide/CPython 3.13 + numpy，全部计算在手机本地完成；单文件 APK，无需联网/电脑；
+- **安卓离线版（2.5）**：WebView + Pyodide/CPython 3.13 + numpy，全部计算在手机本地完成；单文件 APK，无需联网/电脑；
   支持电吉他/木吉他与 7 套调弦。
   限制：WebView 必须支持 WebAssembly（旧机型需更新 Android System WebView）；首次加载约数秒；内存占用约 300 MB；
   导出 TXT/JSON 到「下载/GuitarTab」；APK 为 debug 签名（自用/内测）；本机无真机可做安装验证（详见 `android/README.md`）。
@@ -416,7 +428,7 @@ t9 评审共 15 条（F1–F15），t14 修复 F1/F2/F3/F5–F9/F15，t10 完成
 
 ## 13. 版本
 
-- 当前文档版本：SPEC v1.2.3（t10 集成收尾）；产品版本 `1.0.0`。
+- 当前文档版本：SPEC v1.2.7；产品版本 `1.0.0`。
 - 移动端增量（本次本地扩展）：`start-mobile.cmd` / `run.py --lan`、手机单列布局与录音上传、PWA manifest/图标、`.webm` 支持；
   未改动 SPEC 接口、DSP 参数与验收阈值，全量 241 项测试通过（截图见 `artifacts/mobile/`）。
 - 分析增量（本次本地扩展）：可折叠结果卡片、和弦解读（chroma 模板 + Krumhansl 调性 + 吉他按法图）、
@@ -464,6 +476,13 @@ t9 评审共 15 条（F1–F15），t14 修复 F1/F2/F3/F5–F9/F15，t10 完成
   示例音频与历史再载入不会重复保存；同一「文件名+大小」去重并按时间保留最新 5 个。新增 `SampleHistoryTest` 5 项（桌面）
   与 UI 静态断言，全量 **293 项**测试通过。安卓重建为 `dist/GuitarTabStudio-android-2.4-offline.apk`
   （versionCode 6 / versionName 2.4，9,571,479 字节，SHA-256 `004e2380…`），旧 `2.3` APK 已删除；三端同步。
+- 环境适配与效果器细化（本次，v1.2.7）：新增 POSIX 启动/依赖脚本（`py.sh`/`setup_deps.sh`/`start.sh`/`start-mobile.sh`/`start-desktop.sh`）；
+  网页端新增「环境」行（在线后端/离线引擎、Python/numpy、安全上下文、录音可用性）与录音失败自动降级、存储不可用降级、
+  在线/离线与前台切换自动刷新；桌面端试听支持 macOS `afplay` / Linux `paplay`/`aplay`/`ffplay` 并在底部显示平台；
+  效果器后端在 v1 字段上**新增** `parameters[].details`（逐项依据）与顶层 `chain`（建议信号链，`enabled` 表示当前信号是否启用），
+  前端/桌面显示置信度、依据、建议效果链与风险提示；新增/扩展测试后全量 **298 项**通过。
+  安卓重建为 `dist/GuitarTabStudio-android-2.5-offline.apk`（versionCode 7 / versionName 2.5，9,575,575 字节，
+  SHA-256 `f7af32af…`），旧 `2.4` APK 已删除；三端与安装版同步。
 - 变更历史见 `SPEC.md` §15；环境勘察见 `docs/ENV.md`。
 
 ---

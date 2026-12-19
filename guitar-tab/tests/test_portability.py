@@ -53,6 +53,30 @@ class LauncherScriptsTest(unittest.TestCase):
             self.assertIn(token, text, token)
         self.assertNotIn("pyw -3", text)
 
+    def test_posix_scripts_support_environment_and_fallbacks(self) -> None:
+        py_sh = (ROOT / "py.sh").read_text(encoding="utf-8")
+        for token in (
+            "GUITARTAB_PYTHON",
+            "GT_PYTHON",
+            ".venv/bin/python",
+            "python3",
+            "import numpy",
+            "setup_deps.sh",
+            "PYTHONPATH",
+        ):
+            self.assertIn(token, py_sh, token)
+        for name in ("start.sh", "start-mobile.sh"):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            self.assertIn("py.sh", text, name)
+            self.assertIn("run.py", text, name)
+        self.assertIn("--lan", (ROOT / "start-mobile.sh").read_text(encoding="utf-8"))
+        desktop_sh = (ROOT / "start-desktop.sh").read_text(encoding="utf-8")
+        for token in ("GUITARTAB_PYTHONW", "GT_PYTHONW", ".venv/bin/python", "python3", "desktop.py"):
+            self.assertIn(token, desktop_sh, token)
+        setup_sh = (ROOT / "setup_deps.sh").read_text(encoding="utf-8")
+        for token in ("GUITARTAB_PYTHON", "python3", "venv", "requirements.txt", "ffmpeg", "backend.audio_io", "GUITARTAB_FFMPEG"):
+            self.assertIn(token, setup_sh, token)
+
     def test_code_has_no_hardcoded_user_profile_paths(self) -> None:
         candidates = [
             ROOT / "py.cmd",
@@ -60,6 +84,11 @@ class LauncherScriptsTest(unittest.TestCase):
             ROOT / "start-desktop.cmd",
             ROOT / "start.cmd",
             ROOT / "start-mobile.cmd",
+            ROOT / "py.sh",
+            ROOT / "setup_deps.sh",
+            ROOT / "start-desktop.sh",
+            ROOT / "start.sh",
+            ROOT / "start-mobile.sh",
             ROOT / "backend" / "audio_io.py",
             ROOT / "desktop.py",
             ROOT / "android" / "build_apk.ps1",

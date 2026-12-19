@@ -1,12 +1,12 @@
-# GuitarTab Studio · 安卓离线版（APK 2.4）
+# GuitarTab Studio · 安卓离线版（APK 2.5）
 
 本目录是安卓安装包的源码与构建脚本。产物：
 
 ```
-guitar-tab/dist/GuitarTabStudio-android-2.4-offline.apk
+guitar-tab/dist/GuitarTabStudio-android-2.5-offline.apk
 ```
 
-- 包名：`com.guitartab.studio`；versionCode 6 / versionName 2.4
+- 包名：`com.guitartab.studio`；versionCode 7 / versionName 2.5
 - minSdk 24（Android 7.0）/ targetSdk 34；debug 签名（APK Signature Scheme v2/v3）
 - 大小 9,571,479 字节；SHA-256 见 `guitar-tab/dist/SHA256SUMS.txt`
 
@@ -22,12 +22,12 @@ guitar-tab/dist/GuitarTabStudio-android-2.4-offline.apk
 
 ## 2. 安装
 
-1. 把 `GuitarTabStudio-android-2.4-offline.apk` 传到手机（数据线、微信文件传输、网盘均可）。
+1. 把 `GuitarTabStudio-android-2.5-offline.apk` 传到手机（数据线、微信文件传输、网盘均可）。
 2. 在手机上点开 APK，按提示允许「安装未知应用」。
    - APK 使用 **debug 签名**（仅自用/内测）。Play Protect 若提示未知来源，请选择仍要安装。
 3. 安装后桌面出现「GuitarTab Studio」图标，首次打开会花几秒加载内置 Python 引擎（界面会显示「离线引擎 · 本机运行 · 无需电脑」）。
 
-> 旧版 1.0/2.0/2.1/2.2/2.3 已从 `dist/` 删除；包名相同，安装 2.4 会覆盖旧版。
+> 旧版 1.0/2.0/2.1/2.2/2.3/2.4 已从 `dist/` 删除；包名相同，安装 2.5 会覆盖旧版。
 
 ## 3. 使用
 
@@ -73,7 +73,7 @@ powershell -ExecutionPolicy Bypass -File guitar-tab\android\build_apk.ps1
 1. `stage_www.ps1`：先清空 `android/assets/www/`，再把 `frontend/`（index.html、styles.css、app.js、offline.js、manifest、图标、demo.wav）、
    `backend/`（含 `constants.py`、`frames.py`、`pipeline.py`、`offline_entry.py`）与 `assets/demo_riff.wav`、`assets/demo_acoustic.wav`
    复制到 `android/assets/www/`，并复制 `pyodide/` 运行时（见下）。
-2. `aapt2 compile/link`（资源 + Manifest，版本从 `AndroidManifest.xml` 读取：versionCode 6 / versionName 2.4；
+2. `aapt2 compile/link`（资源 + Manifest，版本从 `AndroidManifest.xml` 读取：versionCode 7 / versionName 2.5；
    可用 `GT_ANDROID_VERSION_CODE` / `GT_ANDROID_VERSION_NAME` 覆盖）。
 3. `javac`（android.jar）→ `d8` → 写入 `classes.dex`。
 4. 以正斜杠路径把 `assets/www/**` 写入 APK（避免 Windows 下 aapt2 生成反斜杠资源名）。
@@ -103,9 +103,9 @@ powershell -ExecutionPolicy Bypass -File guitar-tab\android\build_apk.ps1
 
 ```powershell
 # 签名
-& "...\build-tools\34.0.0\apksigner.bat" verify --verbose dist\GuitarTabStudio-android-2.4-offline.apk
+& "...\build-tools\34.0.0\apksigner.bat" verify --verbose dist\GuitarTabStudio-android-2.5-offline.apk
 # 清单/版本/权限
-& "...\build-tools\34.0.0\aapt2.exe" dump badging dist\GuitarTabStudio-android-2.4-offline.apk
+& "...\build-tools\34.0.0\aapt2.exe" dump badging dist\GuitarTabStudio-android-2.5-offline.apk
 # 类
 & "...\build-tools\34.0.0\dexdump.exe" classes.dex | findstr "MainActivity AssetServer LocalBridge"
 ```
@@ -126,6 +126,10 @@ powershell -ExecutionPolicy Bypass -File guitar-tab\android\build_apk.ps1
 
 ## 7. 版本记录
 
+- **2.5 环境适配与效果器细化（2026-12-19）**：同步 Web 前端「环境」行（离线引擎/安全上下文/录音能力）、录音约束降级与存储降级、
+  效果器置信度/逐项依据/建议效果链/warnings 显示；APK `dist/GuitarTabStudio-android-2.5-offline.apk`，9,575,575 字节，
+  SHA-256 `F7AF32AFA7F161A1C93F812436693B56DCC5F43CA9AD25A6D502053A8F6ED67B`；versionCode 7 / versionName 2.5，
+  签名 v2/v3 验证通过；全量 298 项测试通过；旧 `2.4` APK 已删除。
 - **2.4 样本历史（2026-12-15）**：同步 Web 前端新增「最近 5 个样本」自动保存、历史列表载入与删除（IndexedDB `gts-samples`）；
   APK `dist/GuitarTabStudio-android-2.4-offline.apk`，9,571,479 字节，
   SHA-256 `004E23808B288A2EFAC14D802B849F33973728F49B85D5C95ED5FA8A9DD59834`；versionCode 6 / versionName 2.4，

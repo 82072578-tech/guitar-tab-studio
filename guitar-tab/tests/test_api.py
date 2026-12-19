@@ -15,6 +15,7 @@ import http.client
 import io
 import json
 import os
+import platform
 import socket
 import subprocess
 import tempfile
@@ -342,6 +343,7 @@ class ApiTest(unittest.TestCase):
                 "status",
                 "version",
                 "python",
+                "platform",
                 "numpy",
                 "ffmpeg",
                 "ffmpeg_ok",
@@ -356,6 +358,10 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(payload["status"], "ok")
         self.assertEqual(payload["version"], "1.0.0")
         self.assertTrue(payload["python"].startswith("3."))
+        self.assertEqual(
+            set(payload["platform"]), {"system", "release", "machine"}
+        )
+        self.assertEqual(payload["platform"]["system"], platform.system())
         self.assertEqual(payload["numpy"], np.__version__)
         self.assertEqual(payload["sample_rate"], 22050)
         self.assertIsInstance(payload["uptime_s"], float)
@@ -747,7 +753,7 @@ class ApiTest(unittest.TestCase):
         effects = analysis["effects"]
         self.assertEqual(
             set(effects),
-            {"available", "confidence", "summary", "parameters", "features", "warnings"},
+            {"available", "confidence", "summary", "parameters", "chain", "features", "warnings"},
         )
         self.assertIsInstance(effects["summary"], str)
         parameter_keys = {entry["key"] for entry in effects["parameters"]}
@@ -757,11 +763,18 @@ class ApiTest(unittest.TestCase):
             )
         )
         for entry in effects["parameters"]:
-            self.assertEqual(set(entry), {"key", "label", "percent", "level", "value_text"})
+            self.assertEqual(
+                set(entry),
+                {"key", "label", "percent", "level", "value_text", "details"},
+            )
             self.assertTrue(
                 entry["percent"] is None or 0 <= entry["percent"] <= 100,
                 "percent 必须为 null 或 0–100 整数",
             )
+        self.assertEqual(
+            [item["key"] for item in effects["chain"]],
+            ["noise_gate", "compression", "drive", "tone", "delay", "reverb"],
+        )
 
     def test_transcribe_30s_under_15s(self) -> None:
         before = _temp_dirs()

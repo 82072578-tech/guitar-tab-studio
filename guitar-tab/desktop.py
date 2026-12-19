@@ -17,7 +17,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -256,21 +258,85 @@ def chord_view(chords: dict | None) -> dict:
 
 
 def effect_rows(effects: dict | None) -> list[dict]:
-    """效果器结果 → 行列表 ``{label, value, percent, level}``。"""
+    """效果器结果 → 行列表 ``{label, value, percent, level, details}``。"""
     if not effects or not effects.get("available"):
         return []
     rows: list[dict] = []
     for entry in effects.get("parameters") or []:
         percent = entry.get("percent")
+        details: list[dict[str, str]] = []
+        for item in entry.get("details") or []:
+            if not isinstance(item, dict):
+                continue
+            label = item.get("label")
+            value = item.get("value")
+            if label is None and value is None:
+                continue
+            details.append({"label": str(label or ""), "value": str(value if value is not None else "")})
         rows.append(
             {
                 "label": str(entry.get("label") or entry.get("key") or "—"),
                 "value": str(entry.get("value_text") or entry.get("level") or "—"),
                 "level": str(entry.get("level") or ""),
                 "percent": percent if isinstance(percent, (int, float)) else None,
+                "details": details,
             }
         )
     return rows
+
+
+def effect_details_line(entry: dict | None) -> str:
+    """单行展示一条参数的细项：``波峰因数 14.1 dB · 峰值平台样本 0.0%``。"""
+    if not entry:
+        return ""
+    parts: list[str] = []
+    for item in entry.get("details") or []:
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("label") or "").strip()
+        value = str(item.get("value") if item.get("value") is not None else "").strip()
+        if label and value:
+            parts.append(f"{label} {value}")
+        elif label or value:
+            parts.append(label or value)
+    return " · ".join(parts)
+
+
+def effect_chain_text(effects: dict | None) -> str:
+    """按信号流顺序的建议效果链，启用项用 ●、未启用项用 ○ 标记。"""
+    if not effects:
+        return ""
+    parts: list[str] = []
+    for item in effects.get("chain") or []:
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("label") or item.get("key") or "—")
+        setting = str(item.get("setting") or "")
+        mark = "●" if item.get("enabled") else "○"
+        parts.append(f"{mark} {label}" + (f"：{setting}" if setting else ""))
+    return " → ".join(parts)
+
+
+def effect_warnings_text(effects: dict | None) -> str:
+    """效果器估计的上下文提示，逐行拼接。"""
+    if not effects:
+        return ""
+    return "\n".join(f"提示：{item}" for item in effects.get("warnings") or [] if str(item).strip())
+
+
+def _posix_audio_command(path: str) -> list[str] | None:
+    """非 Windows 平台选择本机可用的试听命令（macOS: afplay；Linux: paplay/aplay/ffplay）。"""
+    if sys.platform == "darwin":
+        return ["afplay", path] if shutil.which("afplay") else None
+    candidates = (
+        ("paplay", [path]),
+        ("aplay", ["-q", path]),
+        ("ffplay", ["-nodisp", "-autoexit", "-loglevel", "quiet", path]),
+    )
+    for exe, args in candidates:
+        if shutil.which(exe):
+            return [exe, *args]
+    return None
 
 
 def fretboard_points(tab: dict | None) -> list[tuple[int, int]]:
@@ -447,6 +513,7 @@ class DesktopApp:
         self.wave_duration = 0.0
         self._temp_playback: str | None = None
         self._play_after: str | None = None
+        self._play_proc: subprocess.Popen | None = None
         self._worker: threading.Thread | None = None
 
         self._full_note_rows: list[tuple[str, ...]] = []
@@ -518,12 +585,15 @@ class DesktopApp:
         self.chord_prog_var = tk.StringVar(value="进行：—")
         self.chord_palette_var = tk.StringVar(value="按法：—")
         self.effects_summary_var = tk.StringVar(value="分析后显示效果器参数估计。")
+        self.effects_chain_var = tk.StringVar(value="")
+        self.effects_warnings_var = tk.StringVar(value="")
         self.effect_percent: list[tk.IntVar] = [tk.IntVar(value=0) for _ in range(6)]
         self.effect_labels: list[tk.StringVar] = [tk.StringVar(value="—") for _ in range(6)]
         self.effect_values: list[tk.StringVar] = [tk.StringVar(value="—") for _ in range(6)]
+        self.effect_detail_vars: list[tk.StringVar] = [tk.StringVar(value="") for _ in range(6)]
         self.stat_vars = {key: tk.StringVar(value="—") for key in ("notes", "measures", "duration", "bpm", "instrument", "tuning", "capo", "engine", "elapsed")}
         self.hint_var = tk.StringVar(
-            value=f"Python {sys.version_info.major}.{sys.version_info.minor} · numpy · ffmpeg · 本地离线"
+            value=f"{platform.system()} {platform.release()} · Python {sys.version_info.major}.{sys.version_info.minor} · numpy · ffmpeg · 本地离线"
         )
 
     def _init_style(self) -> None:
@@ -947,14 +1017,36 @@ class DesktopApp:
         tk.Label(
             effects_tab, textvariable=self.effects_summary_var, bg=PANEL, fg=TEXT, font=(FONT, 9), anchor="w", justify="left", wraplength=760
         ).pack(fill="x", pady=(4, 8))
+        tk.Label(
+            effects_tab,
+            textvariable=self.effects_chain_var,
+            bg=PANEL,
+            fg="#b9c7d8",
+            font=(FONT, 8),
+            anchor="w",
+            justify="left",
+            wraplength=760,
+        ).pack(fill="x", pady=(0, 4))
+        tk.Label(
+            effects_tab,
+            textvariable=self.effects_warnings_var,
+            bg=PANEL,
+            fg=WARN,
+            font=(FONT, 8),
+            anchor="w",
+            justify="left",
+            wraplength=760,
+        ).pack(fill="x", pady=(0, 6))
         rows_frame = tk.Frame(effects_tab, bg=PANEL)
         rows_frame.pack(fill="both", expand=True)
         self._effect_widgets: dict[int, tuple[ttk.Progressbar, tk.Label]] = {}
         for index, _ in enumerate(range(6)):
             row = tk.Frame(rows_frame, bg="#0f1722")
             row.pack(fill="x", pady=2)
+            top = tk.Frame(row, bg="#0f1722")
+            top.pack(fill="x")
             tk.Label(
-                row,
+                top,
                 textvariable=self.effect_labels[index],
                 bg="#0f1722",
                 fg="#a9b8ca",
@@ -965,11 +1057,11 @@ class DesktopApp:
                 pady=7,
             ).pack(side="left")
             bar = ttk.Progressbar(
-                row, maximum=100, variable=self.effect_percent[index], length=170, style="Effect.Horizontal.TProgressbar"
+                top, maximum=100, variable=self.effect_percent[index], length=170, style="Effect.Horizontal.TProgressbar"
             )
             bar.pack(side="left", padx=(6, 12))
             value = tk.Label(
-                row,
+                top,
                 textvariable=self.effect_values[index],
                 bg="#0f1722",
                 fg=TEXT,
@@ -979,6 +1071,16 @@ class DesktopApp:
                 padx=4,
             )
             value.pack(side="left", fill="x", expand=True)
+            tk.Label(
+                row,
+                textvariable=self.effect_detail_vars[index],
+                bg="#0f1722",
+                fg="#7d8fa8",
+                font=(FONT, 8),
+                anchor="w",
+                justify="left",
+                wraplength=740,
+            ).pack(fill="x", padx=(8, 8), pady=(0, 6))
             self._effect_widgets[index] = (bar, value)
         self.effects_empty = tk.Label(
             effects_tab, text="分析后显示失真 / 音色 / 混响 / 延迟 / 压缩 / 噪声门参考。", bg=PANEL, fg=MUTED, font=(FONT, 9), anchor="w"
@@ -1324,12 +1426,16 @@ class DesktopApp:
             self.chord_tree.insert("", "end", values=row)
 
     def _render_effects(self, effects: dict) -> None:
+        effects = effects or {}
         rows = effect_rows(effects)
+        self.effects_warnings_var.set(effect_warnings_text(effects))
         if not rows:
             self.effects_summary_var.set("分析后显示效果器参数估计。")
+            self.effects_chain_var.set("")
             for index in range(6):
                 self.effect_labels[index].set("—")
                 self.effect_values[index].set("—")
+                self.effect_detail_vars[index].set("")
                 self.effect_percent[index].set(0)
             if not self.effects_empty.winfo_ismapped():
                 self.effects_empty.pack(fill="x")
@@ -1337,17 +1443,26 @@ class DesktopApp:
         if self.effects_empty.winfo_ismapped():
             self.effects_empty.pack_forget()
         summary = effects.get("summary") or "启发式估计，仅供参考。"
+        confidence = effects.get("confidence")
+        if confidence:
+            summary = f"置信度：{confidence} · {summary}"
         self.effects_summary_var.set(summary)
+        chain = effect_chain_text(effects)
+        self.effects_chain_var.set(
+            "建议效果链（按信号流顺序；● 启用 / ○ 未启用）：" + chain if chain else ""
+        )
         for index in range(6):
             if index < len(rows):
                 row = rows[index]
                 self.effect_labels[index].set(row["label"])
                 self.effect_values[index].set(row["value"])
+                self.effect_detail_vars[index].set(effect_details_line(row))
                 percent = row["percent"]
                 self.effect_percent[index].set(int(percent) if percent is not None else 0)
             else:
                 self.effect_labels[index].set("—")
                 self.effect_values[index].set("—")
+                self.effect_detail_vars[index].set("")
                 self.effect_percent[index].set(0)
 
     # -- 绘制 ------------------------------------------------------------
@@ -1444,15 +1559,8 @@ class DesktopApp:
     def toggle_playback(self) -> None:
         if self.audio_path is None:
             return
-        try:
-            import winsound
-        except ImportError:
-            messagebox.showinfo("试听不可用", "当前系统不支持 winsound，请使用网页版播放。", parent=self.root)
-            return
         if getattr(self, "_playing", False):
-            winsound.PlaySound(None, winsound.SND_PURGE)
-            self._playing = False
-            self.play_btn.configure(text="▶ 试听")
+            self._stop_playback()
             self._set_status("已停止试听。")
             return
         path = self.audio_path
@@ -1464,7 +1572,7 @@ class DesktopApp:
                 converted = decode_to_wav(str(path), temp_dir)
                 self._temp_playback = converted
                 path = Path(converted)
-            winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+            self._start_playback(path)
         except Exception as exc:  # noqa: BLE001
             messagebox.showerror("试听失败", str(exc), parent=self.root)
             return
@@ -1479,8 +1587,44 @@ class DesktopApp:
                 pass
         self._play_after = self.root.after(int((duration + 0.5) * 1000), self._playback_finished)
 
+    def _start_playback(self, path: Path) -> None:
+        if sys.platform.startswith("win"):
+            import winsound
+
+            winsound.PlaySound(
+                str(path), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT
+            )
+            return
+        command = _posix_audio_command(str(path))
+        if not command:
+            raise RuntimeError("未找到可用的音频播放器（afplay / paplay / aplay / ffplay），请使用网页版播放。")
+        self._play_proc = subprocess.Popen(
+            command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+
+    def _stop_playback(self) -> None:
+        self._playing = False
+        proc = getattr(self, "_play_proc", None)
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+            except OSError:
+                pass
+            self._play_proc = None
+        if sys.platform.startswith("win"):
+            try:
+                import winsound
+
+                winsound.PlaySound(None, winsound.SND_PURGE)
+            except Exception:  # noqa: BLE001
+                pass
+        if hasattr(self, "play_btn"):
+            self.play_btn.configure(text="▶ 试听")
+
     def _playback_finished(self) -> None:
         self._playing = False
+        self._play_proc = None
         self.play_btn.configure(text="▶ 试听")
 
     # -- 导出 / 复制 -----------------------------------------------------
@@ -1529,7 +1673,7 @@ class DesktopApp:
 
     def _set_hint(self, text: str) -> None:
         python_hint = f"Python {sys.version_info.major}.{sys.version_info.minor}"
-        self.hint_var.set(f"{python_hint} · {text}")
+        self.hint_var.set(f"{platform.system()} · {python_hint} · {text}")
 
     def _update_action_state(self) -> None:
         has_audio = self.audio_path is not None
@@ -1563,12 +1707,7 @@ class DesktopApp:
             self.play_btn.configure(text="▶ 试听")
 
     def on_close(self) -> None:
-        try:
-            import winsound
-
-            winsound.PlaySound(None, winsound.SND_PURGE)
-        except Exception:
-            pass
+        self._stop_playback()
         if self._temp_playback:
             try:
                 os.unlink(self._temp_playback)

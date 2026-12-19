@@ -78,6 +78,7 @@
         </div>
         <p class="hint record-status" id="record-status" aria-live="polite" hidden></p>
         <p class="hint" id="upload-hint">选择文件后会自动分析一次；修改下方参数会重新分析，旧结果保留到新结果返回。手机可用「录音」直接弹奏后上传（浏览器需允许麦克风）。电吉他可选拾音/效果器音频，木吉他会按原声模式给出音色参考。</p>
+        <p class="hint env-line" id="env-line" role="status" aria-live="polite">正在检测运行环境…</p>
       </section>
 
       <section class="card" id="card-params" data-collapsible="true">
@@ -257,7 +258,9 @@ E|------------------------------------------------|-----------------------------
           <span class="badge" id="effects-badge">启发式估计</span>
         </div>
         <p class="hint" id="effects-summary">分析后显示音色、失真、混响、延迟等参数的启发式估计；百分比仅供参考。</p>
+        <div id="effects-chain" class="effects-chain" aria-label="建议效果链（按信号流顺序）" hidden></div>
         <div id="effects-list" class="effects-list"></div>
+        <div id="effects-warnings" class="effects-warnings" aria-label="效果器估计提示" hidden></div>
         <p class="empty-inline" id="effects-empty">上传音频并分析后显示效果器参数估计。</p>
       </section>
 

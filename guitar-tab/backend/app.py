@@ -349,6 +349,11 @@ def _health_payload() -> dict:
         "status": "ok",
         "version": __version__,
         "python": platform.python_version(),
+        "platform": {
+            "system": platform.system(),
+            "release": platform.release(),
+            "machine": platform.machine(),
+        },
         "numpy": np.__version__,
         "ffmpeg": ffmpeg_version,
         "ffmpeg_ok": ffmpeg_version is not None,

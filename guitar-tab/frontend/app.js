@@ -103,6 +103,7 @@
     recordSession: null,
     recordTimer: 0,
     history: [],
+    environment: null,
   };
 
   let els = {};
@@ -171,6 +172,85 @@
 
   function stepEl(name) {
     return document.querySelector('.step[data-step="' + name + '"]');
+  }
+
+  /* ------------------------------------------------------------ 运行环境适配 */
+
+  function detectEnvironment() {
+    const ua = String(navigator.userAgent || '');
+    const platformHint = String(
+      (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || ''
+    );
+    let os = '未知系统';
+    if (/Android/i.test(ua)) os = 'Android';
+    else if (/iPhone|iPad|iPod/i.test(ua)) os = 'iOS';
+    else if (/Windows/i.test(ua) || /Win/i.test(platformHint)) os = 'Windows';
+    else if (/Mac OS X|Macintosh/i.test(ua) || /Mac/i.test(platformHint)) os = 'macOS';
+    else if (/Linux/i.test(ua) || /Linux/i.test(platformHint)) os = 'Linux';
+    let browser = '浏览器';
+    if (/Edg\//.test(ua)) browser = 'Edge';
+    else if (/OPR\//.test(ua)) browser = 'Opera';
+    else if (/Firefox\//.test(ua)) browser = 'Firefox';
+    else if (/Chrome\//.test(ua)) browser = 'Chrome';
+    else if (/Safari\//.test(ua)) browser = 'Safari';
+    const recordReason = recordSupportError();
+    const hostName = String(window.location.hostname || '');
+    const localHost = hostName === 'localhost' || hostName === '127.0.0.1' || hostName === '::1' || hostName === '';
+    return {
+      mode: OFFLINE_MODE ? 'offline' : 'server',
+      os: os,
+      browser: browser,
+      online: navigator.onLine !== false,
+      secure: window.isSecureContext !== false,
+      localHost: localHost,
+      touch: 'ontouchstart' in window || (navigator.maxTouchPoints || 0) > 0,
+      standalone: (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true,
+      recording: !recordReason,
+      recordingReason: recordReason,
+      storage: 'indexedDB' in window,
+    };
+  }
+
+  function environmentLabel(env) {
+    if (!env) return '正在检测运行环境…';
+    const mode = env.mode === 'offline'
+      ? '离线版（本机完成）'
+      : (env.localHost ? '本机服务' : '局域网服务');
+    let text = '运行环境：' + mode + ' · ' + env.os + ' · ' + env.browser;
+    if (!env.online) text += ' · 网络已断开';
+    text += env.recording ? ' · 麦克风可用' : ' · 麦克风不可用';
+    if (!env.storage) text += ' · 历史样本不可用';
+    return text;
+  }
+
+  function updateUploadHint(env) {
+    if (!els.uploadHint || !env) return;
+    if (env.mode === 'offline') {
+      els.uploadHint.textContent = '离线版：全部分析在本机完成，无需电脑；支持 wav / mp3 / flac / m4a / ogg / webm。';
+    } else if (window.isSecureContext === false && !env.localHost) {
+      els.uploadHint.textContent = '手机访问提示：当前通过局域网 http 打开，浏览器会禁用麦克风；请用手机系统录音机录好后上传，或在本机用 localhost 打开页面录音。';
+    } else {
+      els.uploadHint.textContent = '选择文件后会自动分析一次；修改下方参数会重新分析，旧结果保留到新结果返回。手机可用「录音」直接弹奏后上传（浏览器需允许麦克风）。电吉他可选拾音/效果器音频，木吉他会按原声模式给出音色参考。';
+    }
+  }
+
+  function renderEnvironment() {
+    const env = detectEnvironment();
+    state.environment = env;
+    if (els.envLine) {
+      els.envLine.textContent = environmentLabel(env);
+      els.envLine.classList.toggle('is-warn', !env.online || !env.recording);
+      els.envLine.title = env.recording
+        ? '麦克风录音可用（HTTPS 或 localhost 安全上下文）'
+        : env.recordingReason;
+    }
+    if (els.btnRecord) {
+      els.btnRecord.title = env.recording
+        ? '使用麦克风录音并分析'
+        : env.recordingReason;
+    }
+    updateUploadHint(env);
+    return env;
   }
 
   /* -------------------------------------------------------------- 界面状态 */
@@ -1157,21 +1237,115 @@
     return svg;
   }
 
+  function renderEffectDetails(param) {
+    const details = Array.isArray(param.details) ? param.details : [];
+    if (!details.length) return null;
+    const wrap = document.createElement('div');
+    wrap.className = 'effect-details';
+    details.forEach(function (detail) {
+      if (!detail || detail.label == null || detail.value == null) return;
+      const item = document.createElement('span');
+      item.className = 'effect-detail';
+      const label = document.createElement('span');
+      label.className = 'effect-detail-label';
+      label.textContent = String(detail.label) + ' ';
+      const value = document.createElement('span');
+      value.className = 'effect-detail-value';
+      value.textContent = String(detail.value);
+      item.appendChild(label);
+      item.appendChild(value);
+      wrap.appendChild(item);
+    });
+    return wrap.childNodes.length ? wrap : null;
+  }
+
+  function renderEffectChain(chain) {
+    if (!els.effectsChain) return;
+    els.effectsChain.textContent = '';
+    const items = (Array.isArray(chain) ? chain : []).filter(function (item) {
+      return item && item.key;
+    });
+    if (!items.length) {
+      els.effectsChain.hidden = true;
+      return;
+    }
+    els.effectsChain.hidden = false;
+    const label = document.createElement('p');
+    label.className = 'effects-subhead';
+    label.textContent = '建议效果链（按信号流顺序；灰显 = 当前信号中未启用）';
+    els.effectsChain.appendChild(label);
+    const row = document.createElement('div');
+    row.className = 'effect-chain-row';
+    items.forEach(function (item, index) {
+      const chip = document.createElement('span');
+      chip.className = 'effect-chain-item' + (item.enabled ? ' is-active' : ' is-idle');
+      chip.dataset.key = item.key;
+      const order = document.createElement('span');
+      order.className = 'effect-chain-order';
+      order.textContent = String(index + 1);
+      const name = document.createElement('strong');
+      name.textContent = item.label || EFFECT_PARAM_LABELS[item.key] || item.key;
+      const setting = document.createElement('span');
+      setting.className = 'effect-chain-setting';
+      setting.textContent = item.setting || '';
+      chip.appendChild(order);
+      chip.appendChild(name);
+      chip.appendChild(setting);
+      if (item.setting) chip.title = String(item.setting);
+      row.appendChild(chip);
+    });
+    els.effectsChain.appendChild(row);
+  }
+
+  function renderEffectWarnings(warnings) {
+    if (!els.effectsWarnings) return;
+    els.effectsWarnings.textContent = '';
+    const list = (Array.isArray(warnings) ? warnings : []).filter(Boolean);
+    if (!list.length) {
+      els.effectsWarnings.hidden = true;
+      return;
+    }
+    els.effectsWarnings.hidden = false;
+    list.forEach(function (warning) {
+      const line = document.createElement('p');
+      line.className = 'effects-warning';
+      line.textContent = String(warning);
+      els.effectsWarnings.appendChild(line);
+    });
+  }
+
   function renderEffects(effects) {
     const data = effects && typeof effects === 'object' ? effects : null;
     if (els.effectsList) els.effectsList.textContent = '';
+    renderEffectWarnings(data ? data.warnings : []);
     if (!data || data.available !== true) {
+      renderEffectChain([]);
       if (els.effectsBadge) els.effectsBadge.textContent = '不可用';
-      if (els.effectsSummary) els.effectsSummary.textContent = '音频过短或过轻，无法估计效果器参数。';
-      if (els.effectsEmpty) els.effectsEmpty.hidden = false;
+      if (els.effectsSummary) {
+        els.effectsSummary.textContent = data && data.summary
+          ? data.summary
+          : '音频过短或过轻，无法估计效果器参数。';
+      }
+      if (els.effectsEmpty) {
+        els.effectsEmpty.hidden = false;
+        els.effectsEmpty.textContent = '暂无可用的参数估计。';
+      }
       return;
     }
     if (els.effectsEmpty) els.effectsEmpty.hidden = true;
-    const confidence = Number(data.confidence);
     if (els.effectsBadge) {
-      els.effectsBadge.textContent = Number.isFinite(confidence) ? Math.round(confidence * 100) + '% 置信' : '启发式估计';
+      const confidence = data.confidence;
+      let badge = '启发式估计';
+      if (typeof confidence === 'number' && Number.isFinite(confidence)) {
+        badge = Math.round(confidence * 100) + '% 置信';
+      } else if (typeof confidence === 'string' && confidence.trim()) {
+        badge = confidence.trim();
+      }
+      els.effectsBadge.textContent = badge;
+      els.effectsBadge.title = '置信度为启发式等级，不是统计概率';
     }
     if (els.effectsSummary) els.effectsSummary.textContent = data.summary || '启发式估计，仅供参考。';
+    renderEffectChain(data.chain);
     (Array.isArray(data.parameters) ? data.parameters : []).forEach(function (param) {
       if (!param) return;
       const row = document.createElement('div');
@@ -1181,7 +1355,7 @@
       head.className = 'effect-head';
       const name = document.createElement('span');
       name.className = 'effect-name';
-      name.textContent = EFFECT_PARAM_LABELS[param.key] || param.key || '—';
+      name.textContent = param.label || EFFECT_PARAM_LABELS[param.key] || param.key || '—';
       const value = document.createElement('span');
       value.className = 'effect-value';
       value.textContent = param.value_text || '—';
@@ -1207,6 +1381,8 @@
         level.textContent = param.level;
         row.appendChild(level);
       }
+      const details = renderEffectDetails(param);
+      if (details) row.appendChild(details);
       if (els.effectsList) els.effectsList.appendChild(row);
     });
   }
@@ -1637,6 +1813,15 @@
     });
   }
 
+  function applyStorageAvailability() {
+    if ('indexedDB' in window) return;
+    if (els.sampleHistoryEmpty) {
+      els.sampleHistoryEmpty.textContent = '当前浏览器不支持 IndexedDB，样本历史不可用；仍可直接上传音频分析。';
+      els.sampleHistoryEmpty.hidden = false;
+    }
+    if (els.sampleHistoryBadge) els.sampleHistoryBadge.textContent = '不可用';
+  }
+
   function loadHistorySample(id) {
     if (state.busy) {
       setStatus('正在分析中，请稍候再载入历史样本…');
@@ -1891,6 +2076,32 @@
     setStatus('录音失败');
   }
 
+  function requestMicrophone() {
+    const media = navigator.mediaDevices;
+    const preferred = {
+      audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    };
+    return media.getUserMedia(preferred).catch(function (error) {
+      const name = error && error.name;
+      // 约束过严或设备不支持时退回最简 {audio:true}，避免部分手机/WebView 直接无法录音。
+      if (name === 'OverconstrainedError' || name === 'NotSupportedError' || name === 'TypeError') {
+        return media.getUserMedia({ audio: true });
+      }
+      throw error;
+    });
+  }
+
+  function createMediaRecorder(stream, mime) {
+    if (mime) {
+      try {
+        return new MediaRecorder(stream, { mimeType: mime });
+      } catch (error) {
+        // 某些 WebView 声明支持该 MIME，但构造器会拒绝：退回浏览器默认编码。
+      }
+    }
+    return new MediaRecorder(stream);
+  }
+
   function startRecording() {
     if (state.recordSession) {
       stopRecording();
@@ -1909,13 +2120,11 @@
     }
     setStatus('正在请求麦克风权限…');
     setRecordStatus('正在请求麦克风权限…');
-    navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-    }).then(function (stream) {
+    requestMicrophone().then(function (stream) {
       const mime = pickRecordMime();
       let recorder = null;
       try {
-        recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+        recorder = createMediaRecorder(stream, mime);
       } catch (error) {
         stopRecordTracks({ stream: stream });
         handleRecordError(error);
@@ -1926,7 +2135,7 @@
         stream: stream,
         chunks: [],
         startedAt: Date.now(),
-        mime: mime || recorder.mimeType || '',
+        mime: recorder.mimeType || mime || '',
       };
       state.recordSession = session;
       recorder.addEventListener('dataavailable', function (event) {
@@ -1954,20 +2163,43 @@
 
   function refreshHealth() {
     if (OFFLINE_MODE) {
-      state.health = {
-        ok: true,
-        offline: true,
-        version: VERSION,
-        sample_rate: 22050,
-        engine: { name: 'numpy（离线）' },
+      const applyOffline = function (runtime) {
+        const pyodide = runtime && runtime.pyodide ? runtime.pyodide : '0.28.2';
+        const python = runtime && runtime.python ? runtime.python : '';
+        const numpy = runtime && runtime.numpy ? runtime.numpy : '2.2.5';
+        const sampleRate = runtime && runtime.sr ? runtime.sr : 22050;
+        state.health = {
+          ok: true,
+          offline: true,
+          version: VERSION,
+          sample_rate: sampleRate,
+          python: python,
+          pyodide: pyodide,
+          numpy: numpy,
+          engine: { name: 'numpy（离线）' },
+        };
+        if (els.healthDot) els.healthDot.className = 'health-dot is-ok';
+        if (els.healthText) {
+          els.healthText.textContent = runtime
+            ? '离线引擎已就绪 · 本机运行'
+            : '离线引擎 · 本机运行 · 无需电脑';
+        }
+        if (els.health) {
+          els.health.title = 'Pyodide ' + pyodide + (python ? ' · Python ' + python : '') +
+            ' · numpy ' + numpy + ' · ' + sampleRate + ' Hz · 全部计算在本机完成';
+        }
+        renderEnvironment();
+        return state.health;
       };
-      if (els.healthDot) els.healthDot.className = 'health-dot is-ok';
-      if (els.healthText) els.healthText.textContent = '离线引擎 · 本机运行 · 无需电脑';
-      if (els.health) {
-        els.health.title = 'Pyodide 0.28.2 · numpy 2.2.5 · 22050 Hz · 全部计算在本机完成';
+      const offlineEngine = window.GTSOffline;
+      if (offlineEngine && typeof offlineEngine.runtime === 'function') {
+        return offlineEngine.runtime().then(applyOffline).catch(function () {
+          return applyOffline(null);
+        });
       }
-      return Promise.resolve(state.health);
+      return Promise.resolve(applyOffline(null));
     }
+    if (document.hidden) return Promise.resolve(state.health);
     let timer = 0;
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     const fetchOptions = { cache: 'no-store' };
@@ -1988,7 +2220,8 @@
         }
         if (els.health) {
           els.health.title = 'Python ' + (data.python || '—') + ' · numpy ' + (data.numpy || '—') +
-            ' · 采样率 ' + (data.sample_rate || '—') + ' Hz';
+            ' · 采样率 ' + (data.sample_rate || '—') + ' Hz' +
+            (data.platform && data.platform.system ? ' · ' + data.platform.system : '');
         }
         return data;
       });
@@ -1996,7 +2229,9 @@
       clearTimeout(timer);
       state.health = null;
       if (els.healthDot) els.healthDot.className = 'health-dot is-bad';
-      if (els.healthText) els.healthText.textContent = '后端未连接（请运行 guitar-tab\\start.cmd）';
+      if (els.healthText) {
+        els.healthText.textContent = '后端未连接（请运行 guitar-tab\\start.cmd，macOS/Linux 用 start.sh）';
+      }
       return null;
     });
   }
@@ -2119,6 +2354,18 @@
     if (els.btnExportJson) els.btnExportJson.addEventListener('click', exportJson);
     if (els.btnErrorClose) els.btnErrorClose.addEventListener('click', hideError);
     window.addEventListener('resize', debounce(drawWaveform, 150));
+    window.addEventListener('online', function () {
+      renderEnvironment();
+      refreshHealth();
+    });
+    window.addEventListener('offline', function () {
+      renderEnvironment();
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) return;
+      renderEnvironment();
+      refreshHealth();
+    });
     document.addEventListener('keydown', function (event) {
       if (event.code !== 'Space' && event.key !== ' ' && event.key !== 'Spacebar') return;
       if (event.defaultPrevented) return;
@@ -2161,6 +2408,7 @@
       playing: els.audio ? !els.audio.paused : false,
       noteRows: state.noteRows.length,
       tabCells: state.tabCells.size,
+      environment: state.environment,
       downloads: state.downloads.map(function (item) {
         return { filename: item.filename, length: item.text.length };
       }),
@@ -2211,6 +2459,8 @@
       copy: copyTabText,
       hideError: hideError,
       refreshHealth: refreshHealth,
+      environment: function () { return state.environment || detectEnvironment(); },
+      renderEnvironment: renderEnvironment,
       history: function () {
         return state.history.map(function (item) {
           return { id: item.id, name: item.name, size: item.size, savedAt: item.savedAt };
@@ -2241,6 +2491,7 @@
       btnSample: $('btn-sample'),
       btnRecord: $('btn-record'),
       recordStatus: $('record-status'),
+      envLine: $('env-line'),
       sampleHistory: $('sample-history'),
       sampleHistoryBadge: $('sample-history-badge'),
       sampleHistoryList: $('sample-history-list'),
@@ -2304,7 +2555,9 @@
       chordEmpty: $('chord-empty'),
       effectsBadge: $('effects-badge'),
       effectsSummary: $('effects-summary'),
+      effectsChain: $('effects-chain'),
       effectsList: $('effects-list'),
+      effectsWarnings: $('effects-warnings'),
       effectsEmpty: $('effects-empty'),
       toast: $('toast'),
     };
@@ -2312,22 +2565,18 @@
     bindEvents();
     initCollapsibleCards();
     refreshSampleHistory();
-    if (window.isSecureContext === false) {
-      const hostName = window.location.hostname;
-      if (hostName && hostName !== 'localhost' && hostName !== '127.0.0.1' && els.uploadHint) {
-        els.uploadHint.textContent = '手机访问提示：当前通过局域网 http 打开，浏览器会禁用麦克风；请用手机系统录音机录好后上传，或在本机用 localhost 打开页面录音。';
-      }
-    }
-    if (OFFLINE_MODE && els.uploadHint) {
-      els.uploadHint.textContent = '离线版：全部分析在本机完成，无需电脑；支持 wav / mp3 / flac / m4a / ogg / webm。';
-    }
+    renderEnvironment();
+    applyStorageAvailability();
     renderFretboard(null);
     drawWaveform();
     refreshHealth();
     if (OFFLINE_MODE) {
       loadOfflineEngine().then(function (engine) {
         refreshHealth();
-        if (engine && typeof engine.preload === 'function') engine.preload();
+        if (engine && typeof engine.preload === 'function') {
+          return engine.preload().then(function () { refreshHealth(); });
+        }
+        return null;
       }).catch(function (error) {
         const message = '离线引擎加载失败：' + ((error && error.message) || '未知错误');
         if (els.healthDot) els.healthDot.className = 'health-dot is-bad';

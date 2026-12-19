@@ -13,12 +13,21 @@ decay）取决于硬件与录音链路，单声道混音后不可逆。这里给
       "summary": "失真 34% · 轻度过载；音色偏亮；混响约 28%",
       "parameters": [
         {"key": "drive", "label": "失真 / 过载", "percent": 34,
-         "level": "轻度过载", "value_text": "强度约 34/100（轻度过载）"},
+         "level": "轻度过载", "value_text": "强度约 34/100（轻度过载）",
+         "details": [{"label": "波峰因数", "value": "10.2 dB"}]},
+        ...
+      ],
+      "chain": [
+        {"key": "noise_gate", "label": "噪声门", "enabled": false,
+         "setting": "阈值参考 ≈ -90.0 dBFS"},
         ...
       ],
       "features": {"crest_db": 12.4, "clip_ratio": 0.012, ...},
       "warnings": [...]
     }
+
+``chain`` 是按其信号流顺序（噪声门 → 压缩 → 失真 → 音色/EQ → 延迟 → 混响）给出的
+建议链，仅描述“建议启用哪些效果参考”，不是真实设备参数或音频渲染。
 
 全部计算确定性（无随机数），数值保留 3 位小数；输入 22050 Hz mono float64。
 """
@@ -208,9 +217,14 @@ def _empty(summary: str) -> dict:
         "confidence": "低",
         "summary": summary,
         "parameters": [],
+        "chain": [],
         "features": {},
         "warnings": ["效果器参数为单声道音频特征的启发式估计，不能还原真实硬件参数。"],
     }
+
+
+def _detail(label: str, value: str) -> dict:
+    return {"label": label, "value": value}
 
 
 def analyze_effects(samples, sr: int = SR, bpm: float | None = None) -> dict:
@@ -226,7 +240,9 @@ def analyze_effects(samples, sr: int = SR, bpm: float | None = None) -> dict:
 
     rms = math.sqrt(float(np.mean(array * array))) + 1e-12
     crest_db = _db(peak) - _db(rms)
-    clipped = float(np.mean(np.abs(array) > 0.90 * peak))
+    # 相对峰值 99% 的“平台样本”更接近硬削波的平顶特征；旧实现用 0.90*peak
+    # 会把干净音符的自然波峰也计为削波（干净的合成拨弦约 0.1%）。
+    clipped = float(np.mean(np.abs(array) >= 0.99 * peak))
     crest_score = _clamp01((10.0 - crest_db) / 7.0)
     clip_score = _clamp01(clipped * 40.0)
     drive = _clamp01(0.6 * crest_score + 0.4 * clip_score)
@@ -236,9 +252,13 @@ def analyze_effects(samples, sr: int = SR, bpm: float | None = None) -> dict:
     reverb, decay_seconds = _reverb(env, sr)
     delay = _delay(env, sr)
     delay_ambiguous = False
+    delay_candidate = delay
+    beat = None
+    delay_beats = None
     if delay is not None and bpm is not None and 30.0 <= float(bpm) <= 300.0:
         beat = 60.0 / float(bpm)
         nearest = round(delay[0] / beat) * beat
+        delay_beats = delay[0] / beat
         if abs(delay[0] - nearest) <= max(0.06 * beat, 0.03):
             delay_ambiguous = True
             delay = None
@@ -289,13 +309,66 @@ def analyze_effects(samples, sr: int = SR, bpm: float | None = None) -> dict:
     else:
         noise_label = "底噪偏高"
 
+    drive_pct = int(round(drive * 100.0))
+    delay_ms = int(round(delay[0] * 1000.0)) if delay is not None else None
+    delay_feedback_pct = int(round(delay[2] * 100.0)) if delay is not None else None
+    candidate_ms = (
+        int(round(delay_candidate[0] * 1000.0)) if delay_candidate is not None else None
+    )
+    gate_reference = noise_floor + 6.0
+    noise_floor_text = (
+        f"{noise_floor:.1f} dBFS" if noise_floor_raw >= -96.0 else "低于 -96 dBFS"
+    )
+
+    drive_details = [
+        _detail("波峰因数", f"{crest_db:.1f} dB"),
+        _detail("峰值平台样本", f"{clipped * 100.0:.1f}%"),
+    ]
+    tone_details = [
+        _detail("低频 <200 Hz", f"{low_pct}%"),
+        _detail("中频 200–2000 Hz", f"{mid_pct}%"),
+        _detail("高频 >2000 Hz", f"{high_pct}%"),
+    ]
+    reverb_details = [
+        _detail("混响量", f"{reverb_pct}/100"),
+        _detail(
+            "估计 RT60",
+            f"{decay_seconds:.2f} s" if decay_seconds is not None else "未测出稳定衰减",
+        ),
+    ]
+    if delay is not None:
+        delay_details = [
+            _detail("周期", f"{delay_ms} ms"),
+            _detail("自相关", f"{delay[1]:.2f}"),
+            _detail("反馈估计", f"约 {delay_feedback_pct}%"),
+        ]
+        if delay_beats is not None:
+            delay_details.append(_detail("节拍关系", f"约 {delay_beats:.2f} 拍（{float(bpm):.0f} BPM）"))
+    elif delay_ambiguous and delay_candidate is not None:
+        delay_details = [
+            _detail("候选周期", f"{candidate_ms} ms"),
+            _detail("自相关", f"{delay_candidate[1]:.2f}"),
+            _detail("判定", f"落在 {float(bpm):.0f} BPM 的节拍格内，无法确认"),
+        ]
+    else:
+        delay_details = [_detail("搜索范围", "80–1200 ms 包络自相关")]
+    compression_details = [
+        _detail("动态范围 p90/p10", f"{dynamic_db:.1f} dB"),
+        _detail("压缩量", f"{compression_pct}/100"),
+    ]
+    noise_details = [
+        _detail("底噪 p2", noise_floor_text),
+        _detail("噪声门阈值参考", f"≈ {gate_reference:.1f} dBFS（底噪上 6 dB）"),
+    ]
+
     parameters = [
         {
             "key": "drive",
             "label": "失真 / 过载",
-            "percent": int(round(drive * 100.0)),
+            "percent": drive_pct,
             "level": drive_level,
-            "value_text": f"强度约 {int(round(drive * 100.0))}/100（{drive_label}）",
+            "value_text": f"强度约 {drive_pct}/100（{drive_label}）",
+            "details": drive_details,
         },
         {
             "key": "tone",
@@ -303,6 +376,7 @@ def analyze_effects(samples, sr: int = SR, bpm: float | None = None) -> dict:
             "percent": None,
             "level": tone_label,
             "value_text": f"低 {low_pct}% · 中 {mid_pct}% · 高 {high_pct}%（{tone_label}）",
+            "details": tone_details,
         },
         {
             "key": "reverb",
@@ -313,14 +387,15 @@ def analyze_effects(samples, sr: int = SR, bpm: float | None = None) -> dict:
                 f"约 {reverb_pct}/100（{reverb_label}）"
                 + (f"，估计衰减 {decay_seconds}s" if decay_seconds is not None else "")
             ),
+            "details": reverb_details,
         },
         {
             "key": "delay",
             "label": "延迟 / 回声",
-            "percent": int(round(delay[2] * 100.0)) if delay is not None else 0,
+            "percent": delay_feedback_pct if delay is not None else 0,
             "level": "检测到" if delay is not None else ("与节拍重合" if delay_ambiguous else "未检测到"),
             "value_text": (
-                f"回声周期约 {int(round(delay[0] * 1000.0))} ms（相关 {delay[1]:.2f}，反馈约 {int(round(delay[2] * 100.0))}%）"
+                f"回声周期约 {delay_ms} ms（相关 {delay[1]:.2f}，反馈约 {delay_feedback_pct}%）"
                 if delay is not None
                 else (
                     "检测到的周期性响应与节拍重合，无法区分延迟与节奏"
@@ -328,6 +403,7 @@ def analyze_effects(samples, sr: int = SR, bpm: float | None = None) -> dict:
                     else "未检测到明显回声（与节拍重合时可能误判）"
                 )
             ),
+            "details": delay_details,
         },
         {
             "key": "compression",
@@ -335,6 +411,7 @@ def analyze_effects(samples, sr: int = SR, bpm: float | None = None) -> dict:
             "percent": compression_pct,
             "level": compression_label,
             "value_text": f"动态范围约 {dynamic_db:.1f} dB（{compression_label}）",
+            "details": compression_details,
         },
         {
             "key": "noise_gate",
@@ -346,6 +423,51 @@ def analyze_effects(samples, sr: int = SR, bpm: float | None = None) -> dict:
                 if noise_floor_raw >= -96.0
                 else "底噪低于 -96 dBFS（近似静音，可作噪声门阈值参考）"
             ),
+            "details": noise_details,
+        },
+    ]
+
+    tone_advice = {"偏亮": "可略减高频", "偏暖": "可略提高频"}.get(tone_label, "保持均衡")
+    chain = [
+        {
+            "key": "noise_gate",
+            "label": "噪声门",
+            "enabled": noise_label != "底噪低",
+            "setting": f"阈值参考 ≈ {gate_reference:.1f} dBFS",
+        },
+        {
+            "key": "compression",
+            "label": "压缩",
+            "enabled": compression_pct >= 30,
+            "setting": f"约 {compression_pct}/100（{compression_label}）",
+        },
+        {
+            "key": "drive",
+            "label": "失真 / 过载",
+            "enabled": drive_pct >= 25,
+            "setting": f"约 {drive_pct}/100（{drive_label}）",
+        },
+        {
+            "key": "tone",
+            "label": "音色 / EQ",
+            "enabled": tone_label != "均衡",
+            "setting": tone_advice,
+        },
+        {
+            "key": "delay",
+            "label": "延迟 / 回声",
+            "enabled": delay is not None,
+            "setting": (
+                f"约 {delay_ms} ms，反馈约 {delay_feedback_pct}%"
+                if delay is not None
+                else ("与节拍重合，无法确认" if delay_ambiguous else "未检出")
+            ),
+        },
+        {
+            "key": "reverb",
+            "label": "混响",
+            "enabled": reverb_pct >= 20,
+            "setting": f"约 {reverb_pct}/100（{reverb_label}）",
         },
     ]
 
@@ -372,14 +494,32 @@ def analyze_effects(samples, sr: int = SR, bpm: float | None = None) -> dict:
         "noise_floor_dbfs": _rounded(noise_floor, 1),
     }
 
+    warnings = [
+        "效果器参数为单声道音频特征的启发式估计，不能还原真实硬件参数。",
+        "延迟检测与歌曲节拍重合时可能误判；混响在密集混音中区分度有限。",
+    ]
+    if clipped >= 0.01:
+        warnings.append(
+            f"检测到约 {clipped * 100.0:.1f}% 的峰值平台样本，输入可能过载削波，失真读数会偏高。"
+        )
+    if delay_ambiguous and delay_candidate is not None:
+        warnings.append(
+            f"延迟候选约 {candidate_ms} ms，落在 {float(bpm):.0f} BPM 的节拍格内，"
+            "无法区分延迟效果与节奏。"
+        )
+    if array.size < sr:
+        warnings.append("音频不足 1 秒，混响与延迟估计的可靠性较低。")
+    if reverb_pct >= 20 and decay_seconds is None:
+        warnings.append("混响量偏高但未测出稳定衰减（RT60），混响量仅为粗略参考。")
+    if noise_floor_raw < -96.0:
+        warnings.append("底噪低于 -96 dBFS 显示下限，噪声门阈值参考仅作方向性提示。")
+
     return {
         "available": True,
         "confidence": "低-中（启发式）",
         "summary": summary,
         "parameters": parameters,
+        "chain": chain,
         "features": features,
-        "warnings": [
-            "效果器参数为单声道音频特征的启发式估计，不能还原真实硬件参数。",
-            "延迟检测与歌曲节拍重合时可能误判；混响在密集混音中区分度有限。",
-        ],
+        "warnings": warnings,
     }

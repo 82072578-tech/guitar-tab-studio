@@ -33,6 +33,7 @@ REQUIRED_IDS = (
     "btn-sample",
     "btn-record",
     "record-status",
+    "env-line",
     "btn-transcribe",
     "status",
     "progress",
@@ -63,7 +64,9 @@ REQUIRED_IDS = (
     "chord-empty",
     "effects-badge",
     "effects-summary",
+    "effects-chain",
     "effects-list",
+    "effects-warnings",
     "effects-empty",
 )
 
@@ -326,10 +329,59 @@ class FrontendStaticTest(unittest.TestCase):
             "loadHistorySample",
             "removeHistorySample",
             "SAMPLE_HISTORY_LIMIT = 5",
+            "detectEnvironment",
+            "renderEnvironment",
+            "applyStorageAvailability",
+            "requestMicrophone",
+            "createMediaRecorder",
+            "renderEffectChain",
+            "renderEffectWarnings",
+            "visibilitychange",
         ):
             self.assertIn(token, self.js_text, f"app.js 缺少关键实现：{token}")
         self.assertIn("64 * 1024 * 1024", self.js_text)
         self.assertIn("guitar-tab\\\\start.cmd", self.js_text)
+        self.assertIn("start.sh", self.js_text, "后端未连接提示应给出 macOS/Linux 启动方式")
+
+    def test_environment_and_effect_detail_contract(self) -> None:
+        for token in (
+            "detectEnvironment",
+            "environmentLabel",
+            "updateUploadHint",
+            "OFFLINE_MODE",
+            "isSecureContext",
+            "navigator.onLine",
+            "recordSupportError",
+            "indexedDB",
+        ):
+            self.assertIn(token, self.js_text, f"app.js 缺少环境适配实现：{token}")
+        for token in (
+            "renderEffectDetails",
+            "renderEffectChain",
+            "renderEffectWarnings",
+            "effect-detail",
+            "effect-chain-item",
+            "effects-warning",
+            "param.details",
+            "data.chain",
+            "data.warnings",
+            "data.confidence",
+        ):
+            self.assertIn(token, self.js_text, f"app.js 缺少效果器细化实现：{token}")
+        for token in (
+            ".env-line",
+            ".effects-chain",
+            ".effect-chain-item",
+            ".effect-details",
+            ".effect-detail",
+            ".effects-warnings",
+            ".effects-warning",
+        ):
+            self.assertIn(token, self.css_text, f"styles.css 缺少新增样式：{token}")
+        self.assertIn("环境", self.js_text)
+        self.assertIn("建议效果链（按信号流顺序", self.js_text)
+        self.assertIn("灰显 = 当前信号中未启用", self.js_text)
+        self.assertIn("离线引擎已就绪", self.js_text)
 
     def test_styles_css_responsive_and_tab_monospace(self) -> None:
         self.assertIn("@media (min-width: 1024px)", self.css_text)
