@@ -212,6 +212,16 @@ class ResultViewsTest(unittest.TestCase):
         # 旧版结果没有 details 时仍能渲染，不抛异常
         self.assertEqual(desktop.effect_rows(self.result["analysis"]["effects"])[0]["details"], [])
         self.assertEqual(desktop.effect_details_line(None), "")
+        mapped = desktop.effect_rows(
+            {
+                "available": True,
+                "parameters": [
+                    {"key": "drive", "label": "失真 / 过载", "percent": 12, "level": "clean", "value_text": "约 12/100"}
+                ],
+            }
+        )
+        self.assertEqual(mapped[0]["level"], "偏干净")
+        self.assertEqual(mapped[0]["label"], "失真 / 过载")
         chain = desktop.effect_chain_text(effects)
         self.assertIn("○ 噪声门", chain)
         self.assertIn("● 失真 / 过载", chain)
@@ -329,7 +339,10 @@ class SkeletonTest(unittest.TestCase):
         self.assertIn("效果器", desktop.MODE_FOCUS["electric"])
         self.assertIn("和弦", desktop.MODE_FOCUS["acoustic"])
         self.assertIn("重点", desktop.MODE_TAB_LABELS["electric"][1])
+        self.assertIn("效果器分析", desktop.MODE_TAB_LABELS["electric"][1])
+        self.assertIn("效果器分析", desktop.MODE_TAB_LABELS["acoustic"][1])
         self.assertIn("重点", desktop.MODE_TAB_LABELS["acoustic"][0])
+        self.assertIn("效果器分析", desktop.MODE_BUTTON_TEXT["electric"])
         source = inspect.getsource(desktop.DesktopApp)
         for token in (
             "def set_mode(",

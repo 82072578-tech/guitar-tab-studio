@@ -434,9 +434,9 @@ def _analyze_effects(samples, sr: int, bpm: float | None, instrument: str) -> di
                 f"回声周期约 {delay_ms} ms（相关 {delay[1]:.2f}，反馈约 {delay_feedback_pct}%）"
                 if delay is not None
                 else (
-                    "检测到的周期性响应与节拍重合，无法区分延迟与节奏"
+                    "与节拍重合，无法区分延迟与节奏"
                     if delay_ambiguous
-                    else "未检测到明显回声（与节拍重合时可能误判）"
+                    else "未检测到明显回声"
                 )
             ),
             "details": delay_details,
@@ -455,9 +455,9 @@ def _analyze_effects(samples, sr: int, bpm: float | None, instrument: str) -> di
             "percent": None,
             "level": noise_label,
             "value_text": (
-                f"底噪约 {noise_floor:.1f} dBFS（{noise_label}，可作噪声门阈值参考）"
+                f"底噪约 {noise_floor:.1f} dBFS（可作噪声门阈值参考）"
                 if noise_floor_raw >= -96.0
-                else "底噪低于 -96 dBFS（近似静音，可作噪声门阈值参考）"
+                else "底噪低于 -96 dBFS（可作噪声门阈值参考）"
             ),
             "details": noise_details,
         },
@@ -551,7 +551,7 @@ def _analyze_effects(samples, sr: int, bpm: float | None, instrument: str) -> di
         "延迟检测与歌曲节拍重合时可能误判；混响在密集混音中区分度有限。",
     ]
     if instrument == "acoustic":
-        warnings.append("原声模式：效果器参数为启发式参考")
+        warnings.append("原声模式：效果器分析为启发式参考")
     if clipped >= 0.01:
         warnings.append(
             f"检测到约 {clipped * 100.0:.1f}% 的峰值平台样本，输入可能过载削波，失真读数会偏高。"

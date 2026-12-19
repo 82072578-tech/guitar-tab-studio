@@ -80,7 +80,7 @@
   const MODE_LABELS = { electric: '电吉他模式', acoustic: '木吉他模式' };
   const MODE_HINTS = {
     electric: '电吉他模式 · 效果器分析优先：先看失真、音色、延迟和建议效果链；TAB、和弦与指板仍可查看。',
-    acoustic: '木吉他模式 · 参数与和弦解读优先：先看调弦、变调夹、和弦进行和指法；效果器只作音色参考。',
+    acoustic: '木吉他模式 · 参数与和弦解读优先：先看调弦、变调夹、和弦进行和指法；效果器分析只作音色参考。',
   };
   const MODE_CAPABILITIES = {
     electric: [
@@ -95,7 +95,7 @@
     ],
   };
   const MODE_BRAND = {
-    electric: '电吉他模式 · 效果器与六线 TAB · 本地离线运行',
+    electric: '电吉他模式 · 效果器分析与六线 TAB · 本地离线运行',
     acoustic: '木吉他模式 · 和弦解读与原声参数 · 本地离线运行',
   };
   const MODE_PARAM_BADGE = {
@@ -275,7 +275,7 @@
   function updateUploadHint(env) {
     if (!els.uploadHint || !env) return;
     if (env.mode === 'offline') {
-      els.uploadHint.textContent = '离线版：全部分析在本机完成，无需电脑；支持 wav / mp3 / flac / m4a / ogg / webm。';
+      els.uploadHint.textContent = '离线版：全部分析在本机完成，无需电脑；支持 wav / mp3 / flac / m4a / ogg / webm。切换模式会清空旧结果并按当前模式重算。';
     } else if (window.isSecureContext === false && !env.localHost) {
       els.uploadHint.textContent = '手机访问提示：当前通过局域网 http 打开，浏览器会禁用麦克风；请用手机系统录音机录好后上传，或在本机用 localhost 打开页面录音。';
     } else {
@@ -377,7 +377,56 @@
     });
   }
 
-  function setBusy(busy, message) {
+  function chineseMessage(message, fallback) {
+    const text = String(message || '').trim();
+    if (!text) return fallback;
+    if (/[\u4e00-\u9fff]/.test(text)) return text;
+    return fallback + text;
+  }
+
+  function resultMatchesDisplayedParams(result) {
+    const parsed = readParams();
+    if (!parsed.ok || !result || !result.meta) return false;
+    const meta = result.meta;
+    if (parseMode(meta.instrument) !== parsed.params.instrument) return false;
+    if (String(meta.tuning || '') !== parsed.params.tuning) return false;
+    if (Number(meta.capo) !== Number(parsed.params.capo)) return false;
+    if (Number(meta.quantize) !== Number(parsed.params.quantize)) return false;
+    if (parsed.params.bpm !== null && Math.abs(Number(meta.tempo_bpm) - parsed.params.bpm) > 0.05) return false;
+    return true;
+  }
+
+  function setResultActionsEnabled(enabled) {
+    const on = !!enabled && !!state.result && resultMatchesCurrentMode(state.result);
+    const tabReady = on && state.result.tab && Array.isArray(state.result.tab.ascii) && state.result.tab.ascii.length;
+    const effects = on && state.result.analysis && state.result.analysis.effects;
+    const effectsReady = !!(effects && effects.available === true);
+    if (els.btnCopy) els.btnCopy.disabled = !tabReady;
+    if (els.btnExportTxt) els.btnExportTxt.disabled = !on;
+    if (els.btnExportJson) els.btnExportJson.disabled = !on;
+    if (els.btnExportPdf) els.btnExportPdf.disabled = !on;
+    if (els.btnExportEffectsPdf) els.btnExportEffectsPdf.disabled = !effectsReady;
+    if (els.btnPlay) els.btnPlay.disabled = !on;
+    if (els.seek) els.seek.disabled = !on;
+  }
+
+  function markResultsStale(stale) {
+    if (els.results) els.results.classList.toggle('is-stale', !!stale);
+    const summary = document.getElementById('card-summary');
+    if (summary) summary.classList.toggle('is-stale', !!stale);
+  }
+
+  function restoreOrClearResultsAfterFailure() {
+    if (state.result && resultMatchesCurrentMode(state.result) && resultMatchesDisplayedParams(state.result)) {
+      renderEffects(state.result.analysis && state.result.analysis.effects);
+      setResultActionsEnabled(true);
+      markResultsStale(false);
+      return;
+    }
+    resetResults();
+  }
+
+  function setBusy(busy, message, failed) {
     state.busy = !!busy;
     if (els.app) {
       els.app.classList.toggle('is-busy', state.busy);
@@ -387,10 +436,13 @@
     if (els.loadingText) els.loadingText.textContent = message || '正在分析…';
     if (els.btnSample) els.btnSample.disabled = state.busy;
     if (els.btnTranscribe) els.btnTranscribe.disabled = state.busy || !state.file;
-    if (els.results) els.results.classList.toggle('is-stale', state.busy && !!state.result);
+    markResultsStale(state.busy && !!state.result);
     if (state.busy) {
+      setResultActionsEnabled(false);
       resetSteps();
       startStepProgress();
+    } else if (failed) {
+      failSteps();
     } else {
       finishSteps();
     }
@@ -641,6 +693,8 @@
     state.params = parsed.params;
     state.requestSeq += 1;
     const seq = state.requestSeq;
+    setResultActionsEnabled(false);
+    markResultsStale(!!state.result);
     clearEffectsPanel('正在重新进行效果器分析，旧结果已清除。');
     if (OFFLINE_MODE) {
       return transcribeOffline(seq, opts);
@@ -678,8 +732,8 @@
           showError(message);
           setStatus('分析失败：' + message);
           clearEffectsPanel('效果器分析失败：' + message);
-          setBusy(false);
-          failSteps();
+          setBusy(false, undefined, true);
+          restoreOrClearResultsAfterFailure();
           return { ok: false, status: response.status, message: message };
         }
         if (!payload || payload.ok !== true) {
@@ -687,8 +741,8 @@
           showError(message);
           setStatus('分析失败：' + message);
           clearEffectsPanel('效果器分析失败：' + message);
-          setBusy(false);
-          failSteps();
+          setBusy(false, undefined, true);
+          restoreOrClearResultsAfterFailure();
           return { ok: false, message: message };
         }
         setBusy(false);
@@ -699,13 +753,13 @@
     }).catch(function (error) {
       if (seq !== state.requestSeq) return { ok: false, stale: true };
       if (error && error.name === 'AbortError') return { ok: false, stale: true };
-      const detail = (error && error.message) || '网络错误';
+      const detail = chineseMessage((error && error.message) || '', '网络错误：');
       const message = '无法连接后端服务（' + detail + '）。请确认已运行 guitar-tab\\start.cmd，并从 http://127.0.0.1:8765 打开页面。';
       showError(message);
       setStatus('分析失败：网络错误');
       clearEffectsPanel('效果器分析失败：' + message);
-      setBusy(false);
-      failSteps();
+      setBusy(false, undefined, true);
+      restoreOrClearResultsAfterFailure();
       return { ok: false, message: message };
     });
   }
@@ -754,13 +808,13 @@
       });
     }).catch(function (error) {
       if (seq !== state.requestSeq) return { ok: false, stale: true };
-      const detail = (error && error.message) || '未知错误';
+      const detail = chineseMessage((error && error.message) || '', '分析失败：');
       const message = '离线分析失败：' + detail;
       showError(message);
       setStatus(message);
       clearEffectsPanel('效果器分析失败：' + message);
-      setBusy(false);
-      failSteps();
+      setBusy(false, undefined, true);
+      restoreOrClearResultsAfterFailure();
       return { ok: false, message: message };
     });
   }
@@ -1099,12 +1153,8 @@
     renderFretboard(tab);
     renderChords(payload.analysis && payload.analysis.chords);
     renderEffects(payload.analysis && payload.analysis.effects);
-    if (els.btnCopy) els.btnCopy.disabled = !(tab.ascii && tab.ascii.length);
-    if (els.btnExportTxt) els.btnExportTxt.disabled = false;
-    if (els.btnExportJson) els.btnExportJson.disabled = false;
-    if (els.btnExportPdf) els.btnExportPdf.disabled = false;
-    if (els.btnExportEffectsPdf) els.btnExportEffectsPdf.disabled = false;
-    if (els.btnPlay) els.btnPlay.disabled = false;
+    setResultActionsEnabled(true);
+    markResultsStale(false);
     if (els.seek) {
       els.seek.disabled = false;
       els.seek.min = '0';
@@ -1593,6 +1643,7 @@
         els.effectsEmpty.hidden = false;
         els.effectsEmpty.textContent = '暂无可用的效果器分析结果。';
       }
+      if (els.btnExportEffectsPdf) els.btnExportEffectsPdf.disabled = true;
       return;
     }
     if (els.effectsEmpty) els.effectsEmpty.hidden = true;
@@ -1618,7 +1669,7 @@
       head.className = 'effect-head';
       const name = document.createElement('span');
       name.className = 'effect-name';
-      name.textContent = param.label || EFFECT_PARAM_LABELS[param.key] || param.key || '—';
+      name.textContent = EFFECT_PARAM_LABELS[param.key] || param.label || param.key || '—';
       const value = document.createElement('span');
       value.className = 'effect-value';
       value.textContent = param.value_text || '—';
@@ -1781,8 +1832,11 @@
   }
 
   function togglePlay() {
-    if (!state.result || !state.fileUrl) {
+    if (!state.fileUrl) {
       showError('请先选择音频并完成分析，然后再播放。');
+      return;
+    }
+    if (!requireCurrentModeResult('请先选择音频并完成分析，然后再播放。')) {
       return;
     }
     if (els.audio.paused) {
@@ -1940,6 +1994,14 @@
     const exportKind = kind === 'effects' ? 'effects' : 'tab';
     if (!requireCurrentModeResult(exportKind === 'effects' ? '还没有可导出的效果器分析结果，请先分析音频。' : '还没有可导出的结果，请先分析音频。')) {
       return Promise.resolve(null);
+    }
+    if (exportKind === 'effects') {
+      const effects = state.result && state.result.analysis && state.result.analysis.effects;
+      if (!effects || effects.available !== true) {
+        const reason = (effects && effects.summary) || '当前没有可用的效果器分析结果，无法导出 PDF。';
+        showError(reason);
+        return Promise.resolve(null);
+      }
     }
     const stamp = formatDateStamp(new Date());
     const filename = exportBaseName() + '_' + stamp + (exportKind === 'effects' ? '_effects' : '_tab') + '.pdf';
@@ -2282,7 +2344,7 @@
       return Promise.resolve({ ok: false, message: 'recording' });
     }
     setStatus('正在载入示例音频…');
-    const instrument = els.instrument ? els.instrument.value : 'electric';
+    const instrument = parseMode(state.mode) || (els.instrument ? els.instrument.value : 'electric');
     const demoUrls = DEMO_URLS_BY_INSTRUMENT[instrument] || DEMO_URLS;
     const demoName = instrument === 'acoustic' ? 'demo_acoustic.wav' : 'demo_riff.wav';
     let index = 0;

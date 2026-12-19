@@ -1410,7 +1410,7 @@ input:focus-visible,
 
 .effect-head { font-size: 12.5px; }
 .effect-name { color: #a9b8ca; }
-.effect-value { color: #eef5fd; font-weight: 600; }
+.effect-value { color: #eef5fd; font-weight: 600; text-align: right; overflow-wrap: anywhere; }
 .effect-meter {
   height: 7px;
   margin-top: 8px;
@@ -1481,7 +1481,7 @@ input:focus-visible,
 /* 移动端卡片头与和弦图优化 */
 @media (max-width: 480px) {
   .card-head { flex-wrap: wrap; align-items: center; gap: 8px; }
-  .card-head h2 { flex: 0 0 auto; white-space: nowrap; }
+  .card-head h2 { flex: 1 1 auto; white-space: normal; }
   .card-head .card-toggle { order: 2; }
   .card-head .card-actions { order: 3; flex-basis: 100%; }
   .chord-grid { grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); }
@@ -1548,7 +1548,7 @@ input:focus-visible,
   padding: 9px 10px;
   border: 1px dashed var(--border-soft);
   border-radius: 10px;
-  background: rgba(87, 201, 255, 0.03);
+  background: var(--accent-soft);
 }
 .effects-chain[hidden] { display: none; }
 .effects-subhead { margin: 0 0 7px; font-size: 11px; color: var(--faint); line-height: 1.5; }
@@ -1564,7 +1564,7 @@ input:focus-visible,
   font-size: 11px;
   color: var(--muted);
 }
-.effect-chain-item.is-active { border-color: rgba(87, 201, 255, 0.45); color: #e6f1fd; }
+.effect-chain-item.is-active { border-color: var(--accent); color: var(--text); }
 .effect-chain-item.is-idle { opacity: 0.58; }
 .effect-chain-order {
   display: inline-flex;
@@ -1690,6 +1690,19 @@ html[data-mode="acoustic"] .btn-jump-results {
 html[data-mode="acoustic"] .wave-wrap {
   background: linear-gradient(180deg, #101812, #0b110d);
 }
+
+html[data-mode="acoustic"] .effect-row {
+  border-left-color: rgba(125, 206, 160, 0.55);
+  background: linear-gradient(90deg, rgba(125, 206, 160, 0.07), transparent 42%), #121a16;
+}
+
+html[data-mode="acoustic"] .effect-bar {
+  background: linear-gradient(90deg, #7dcea0, #e0b070);
+  box-shadow: 0 0 10px rgba(125, 206, 160, 0.28);
+}
+
+html[data-mode="acoustic"] .chord-dot { fill: #7dcea0; }
+html[data-mode="acoustic"] .badge.engine { color: var(--accent); border-color: rgba(125, 206, 160, 0.40); }
 
 .mode-bar {
   display: flex;
@@ -1832,8 +1845,14 @@ html[data-mode="acoustic"] .wave-wrap {
 }
 
 #results.is-stale,
-.summary-card.is-stale {
+.summary-card.is-stale,
+#card-summary.is-stale {
   opacity: 0.55;
+}
+
+#card-effects .card-head h2,
+#card-chords .card-head h2 {
+  white-space: normal;
 }
 
 .card.is-mode-focus {

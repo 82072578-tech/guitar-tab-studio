@@ -106,6 +106,7 @@ class PdfExportTest(unittest.TestCase):
         self.assertRegex(source, r'PDF_KINDS\s*=\s*\("tab",\s*"effects"\)')
         self.assertIn("效果器分析", source)
         self.assertNotIn("效果器参数表", source)
+        self.assertIn('["效果器", "参数值", "分项依据", "状态"]', source)
 
     def test_pdf_mode_label_marks_acoustic_or_electric(self) -> None:
         self.assertEqual(_mode_label(self.result), "当前模式：木吉他")

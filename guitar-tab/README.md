@@ -252,8 +252,8 @@ guitar-tab/
 guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab -p "test_*.py" -v
 ```
 
-当前全量 **317 项**（= 258 项 Web/分析基线 + 桌面版 31 项 `test_desktop_ui.py` + 移植性 11 项 `test_portability.py` + PDF 10 项 + PDF API 5 项 + 模式/PDF 静态与契约 2 项）。
-本轮新增/扩展：模式切换与 PDF 导出（`tests/test_pdf.py`、API 导出契约、UI/桌面/前端/安卓桥接契约断言）。
+当前全量 **323 项**测试覆盖 Web/分析、桌面、移植性、PDF、模式切换与效果器分析契约。
+本轮合入模式切换与效果器分析后，继续做结果一致性、导出与界面优化。
 
 安卓离线版没有 JVM/真机单测：`build_apk.ps1` 构建后检查 APK 内资源（`assets/www`，含 `pyodide/` 与 `backend/`）、
 签名（v2/v3）、`aapt2 dump badging` 与 `dexdump`；离线前端另用 Chromium 以 `?offline=1` 跑通 demo 并与桌面 golden 对比。

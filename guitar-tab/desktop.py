@@ -111,8 +111,22 @@ MODE_TAB_LABELS = {
     "acoustic": ("和弦解读 · 重点", "效果器分析 · 音色参考", "指板位置"),
 }
 MODE_BUTTON_TEXT = {
-    "electric": "电吉他模式\n效果器优先",
+    "electric": "电吉他模式\n效果器分析优先",
     "acoustic": "木吉他模式\n和弦优先",
+}
+EFFECT_LEVEL_LABELS = {
+    "clean": "偏干净",
+    "edge": "轻度过载",
+    "crunch": "明显失真",
+    "heavy": "重度失真",
+}
+EFFECT_PARAM_LABELS = {
+    "drive": "失真 / 过载",
+    "tone": "音色（高中低频）",
+    "reverb": "混响",
+    "delay": "延迟 / 回声",
+    "compression": "压缩",
+    "noise_gate": "噪声门",
 }
 MODE_ACCENT = {"electric": ACCENT, "acoustic": "#7dcea0"}
 QUANTIZE_ITEMS = [
@@ -309,11 +323,14 @@ def effect_rows(effects: dict | None) -> list[dict]:
             if label is None and value is None:
                 continue
             details.append({"label": str(label or ""), "value": str(value if value is not None else "")})
+        raw_level = str(entry.get("level") or "").strip()
+        level = EFFECT_LEVEL_LABELS.get(raw_level, raw_level)
+        key = str(entry.get("key") or "")
         rows.append(
             {
-                "label": str(entry.get("label") or entry.get("key") or "—"),
-                "value": str(entry.get("value_text") or entry.get("level") or "—"),
-                "level": str(entry.get("level") or ""),
+                "label": EFFECT_PARAM_LABELS.get(key) or str(entry.get("label") or key or "—"),
+                "value": str(entry.get("value_text") or level or "—"),
+                "level": level,
                 "percent": percent if isinstance(percent, (int, float)) else None,
                 "details": details,
             }
@@ -582,12 +599,12 @@ class DesktopApp:
         screen_w = self.root.winfo_screenwidth()
         screen_h = self.root.winfo_screenheight()
         width = min(self._s(1240), screen_w - self._s(32))
-        height = min(self._s(740), screen_h - self._s(56))
+        height = min(self._s(940), screen_h - self._s(56))
         width = max(width, min(self._s(1040), screen_w - self._s(20)))
-        height = max(height, min(self._s(690), screen_h - self._s(40)))
+        height = max(height, min(self._s(760), screen_h - self._s(40)))
         self.root.minsize(
             min(self._s(1040), screen_w - self._s(20)),
-            min(self._s(690), screen_h - self._s(40)),
+            min(self._s(720), screen_h - self._s(40)),
         )
         x = max(0, (screen_w - width) // 2)
         y = max(0, (screen_h - height) // 2 - self._s(8))
@@ -1060,7 +1077,7 @@ class DesktopApp:
         ttk.Label(body, text="BPM", style="Muted.TLabel").grid(row=8, column=0, sticky="w", pady=3)
         self.bpm_entry = ttk.Entry(body, textvariable=self.bpm_var, width=10)
         self.bpm_entry.grid(row=8, column=1, sticky="ew", padx=(8, 0), pady=3)
-        tk.Label(body, text="BPM 留空=自动检测（30–300）。当前模式会决定优先看效果器还是和弦/调弦。", bg=PANEL, fg=MUTED, font=(FONT, 8), anchor="w", wraplength=260, justify="left").grid(row=9, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        tk.Label(body, text="BPM 留空=自动检测（30–300）。当前模式会决定优先看效果器分析还是和弦/调弦。", bg=PANEL, fg=MUTED, font=(FONT, 8), anchor="w", wraplength=260, justify="left").grid(row=9, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
         summary_card = self._make_card(side, "3 · 摘要")
         summary_card.grid(row=2, column=0, sticky="ew", pady=(0, 10))
@@ -1099,9 +1116,9 @@ class DesktopApp:
     def _build_workspace(self) -> None:
         workspace = tk.Frame(self.root, bg=BG)
         workspace.grid(row=1, column=1, sticky="nsew", padx=(0, 16), pady=(0, 10))
-        workspace.grid_rowconfigure(0, minsize=self._s(176), weight=0)
-        workspace.grid_rowconfigure(1, minsize=self._s(202), weight=0)
-        workspace.grid_rowconfigure(2, minsize=self._s(248), weight=1)
+        workspace.grid_rowconfigure(0, minsize=self._s(160), weight=0)
+        workspace.grid_rowconfigure(1, minsize=self._s(176), weight=0)
+        workspace.grid_rowconfigure(2, minsize=self._s(320), weight=1)
         workspace.grid_columnconfigure(0, weight=1)
 
         self._build_tab_card(workspace).grid(row=0, column=0, sticky="nsew", pady=(0, 8))
@@ -1250,12 +1267,27 @@ class DesktopApp:
             justify="left",
             wraplength=760,
         ).pack(fill="x", pady=(0, 6))
-        rows_frame = tk.Frame(effects_tab, bg=PANEL)
-        rows_frame.pack(fill="both", expand=True)
+        rows_wrap = tk.Frame(effects_tab, bg=PANEL)
+        rows_wrap.pack(fill="both", expand=True)
+        rows_canvas = tk.Canvas(rows_wrap, bg=PANEL, highlightthickness=0)
+        rows_scroll = ttk.Scrollbar(rows_wrap, orient="vertical", command=rows_canvas.yview)
+        rows_frame = tk.Frame(rows_canvas, bg=PANEL)
+        rows_window = rows_canvas.create_window((0, 0), window=rows_frame, anchor="nw")
+
+        def _sync_effect_rows(_event=None) -> None:
+            rows_canvas.configure(scrollregion=rows_canvas.bbox("all"))
+            rows_canvas.itemconfigure(rows_window, width=max(1, rows_canvas.winfo_width()))
+
+        rows_frame.bind("<Configure>", _sync_effect_rows)
+        rows_canvas.bind("<Configure>", _sync_effect_rows)
+        rows_canvas.configure(yscrollcommand=rows_scroll.set)
+        rows_canvas.pack(side="left", fill="both", expand=True)
+        rows_scroll.pack(side="right", fill="y")
+        self.effects_rows_canvas = rows_canvas
         self._effect_widgets: dict[int, tuple[ttk.Progressbar, tk.Label]] = {}
         for index, _ in enumerate(range(6)):
             row = tk.Frame(rows_frame, bg="#0f1722")
-            row.pack(fill="x", pady=2)
+            row.pack(fill="x", pady=1)
             top = tk.Frame(row, bg="#0f1722")
             top.pack(fill="x")
             tk.Label(
@@ -1267,7 +1299,7 @@ class DesktopApp:
                 width=13,
                 anchor="w",
                 padx=8,
-                pady=7,
+                pady=4,
             ).pack(side="left")
             bar = ttk.Progressbar(
                 top, maximum=100, variable=self.effect_percent[index], length=170, style="Effect.Horizontal.TProgressbar"
@@ -1293,7 +1325,7 @@ class DesktopApp:
                 anchor="w",
                 justify="left",
                 wraplength=740,
-            ).pack(fill="x", padx=(8, 8), pady=(0, 6))
+            ).pack(fill="x", padx=(8, 8), pady=(0, 3))
             self._effect_widgets[index] = (bar, value)
         self.effects_empty = tk.Label(
             effects_tab, text="分析后显示失真 / 音色 / 混响 / 延迟 / 压缩 / 噪声门参考。", bg=PANEL, fg=MUTED, font=(FONT, 9), anchor="w"
@@ -1496,6 +1528,12 @@ class DesktopApp:
         self._update_action_state()
         self._render_effects({})
         self.effects_summary_var.set("正在重新进行效果器分析，旧结果已清除。")
+        if hasattr(self, "copy_btn"):
+            self.copy_btn.configure(state="disabled")
+        if hasattr(self, "export_btn"):
+            self.export_btn.configure(state="disabled")
+        if hasattr(self, "export_pdf_btn"):
+            self.export_pdf_btn.configure(state="disabled")
         if hasattr(self, "export_effects_pdf_btn"):
             self.export_effects_pdf_btn.configure(state="disabled")
         self._set_status("正在分析：解码 → 起音 → 音高 → 指法 → 和弦/效果器分析…")
@@ -1581,8 +1619,13 @@ class DesktopApp:
             title = "分析失败"
         else:
             title = "分析失败"
-        self._render_effects({})
-        self.effects_summary_var.set("效果器分析失败：" + message)
+        current = normalize_play_mode(self.mode_var.get()) or DEFAULT_INSTRUMENT
+        if self.result is None or result_instrument(self.result) != current:
+            self._clear_results()
+            self.effects_summary_var.set("效果器分析失败：" + message)
+        else:
+            self._render_effects((self.result.get("analysis") or {}).get("effects") or {})
+            self._update_action_state()
         self._set_status(f"失败：{message}")
         self._set_hint("分析失败，可重试或更换音频")
         messagebox.showerror(title, message, parent=self.root)
@@ -1615,7 +1658,8 @@ class DesktopApp:
         self.copy_btn.configure(state="normal")
         self.export_btn.configure(state="normal")
         self.export_pdf_btn.configure(state="normal")
-        self.export_effects_pdf_btn.configure(state="normal")
+        effects = analysis.get("effects") or {}
+        self.export_effects_pdf_btn.configure(state="normal" if effects.get("available") else "disabled")
         self._apply_mode_ui()
         self._update_play_state()
 
@@ -1952,6 +1996,15 @@ class DesktopApp:
     def _export_pdf(self, kind: str, title: str) -> None:
         if not self._require_current_mode_result():
             return
+        if kind == "effects":
+            effects = ((self.result or {}).get("analysis") or {}).get("effects") or {}
+            if not effects.get("available"):
+                messagebox.showerror(
+                    "导出失败",
+                    str(effects.get("summary") or "当前没有可用的效果器分析结果，无法导出 PDF。"),
+                    parent=self.root,
+                )
+                return
         try:
             from backend.pdf_export import build_pdf, default_pdf_filename
 
@@ -1968,6 +2021,8 @@ class DesktopApp:
             Path(path).write_bytes(pdf)
         except Exception as exc:  # noqa: BLE001 - GUI 边界统一提示
             detail = str(exc).strip() or "未知错误"
+            if not any("\u4e00" <= ch <= "\u9fff" for ch in detail):
+                detail = "导出失败：" + detail
             messagebox.showerror("导出失败", "导出 PDF 失败：" + detail, parent=self.root)
             return
         self._set_status(f"已导出：{path}（{len(pdf)} 字节）")
@@ -1983,10 +2038,23 @@ class DesktopApp:
 
     def _update_action_state(self) -> None:
         has_audio = self.audio_path is not None
+        current = normalize_play_mode(self.mode_var.get()) or DEFAULT_INSTRUMENT
+        result_ok = self.result is not None and result_instrument(self.result) == current and not self.busy
+        effects = ((self.result or {}).get("analysis") or {}).get("effects") or {}
         self.analyze_btn.configure(state="normal" if has_audio and not self.busy else "disabled")
         self.open_btn.configure(state="disabled" if self.busy else "normal")
         self.demo_btn.configure(state="disabled" if self.busy else "normal")
-        self.play_btn.configure(state="normal" if self.result is not None and not self.busy else "disabled")
+        self.play_btn.configure(state="normal" if result_ok else "disabled")
+        if hasattr(self, "copy_btn"):
+            self.copy_btn.configure(state="normal" if result_ok else "disabled")
+        if hasattr(self, "export_btn"):
+            self.export_btn.configure(state="normal" if result_ok else "disabled")
+        if hasattr(self, "export_pdf_btn"):
+            self.export_pdf_btn.configure(state="normal" if result_ok else "disabled")
+        if hasattr(self, "export_effects_pdf_btn"):
+            self.export_effects_pdf_btn.configure(
+                state="normal" if result_ok and effects.get("available") else "disabled"
+            )
 
     def _clear_results(self) -> None:
         self.result = None

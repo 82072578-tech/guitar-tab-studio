@@ -1125,19 +1125,22 @@ def _build_effects_document(doc: _PdfDocument, result: dict) -> None:
         value_text = str(parameter.get("value_text") or "—")
         if parameter.get("percent") is not None:
             value_text += "（" + str(parameter.get("percent")) + "/100）"
+        level = str(parameter.get("level") or "—").strip() or "—"
+        level = {"clean": "偏干净", "edge": "轻度过载", "crunch": "明显失真", "heavy": "重度失真"}.get(level, level)
         param_rows.append(
             [
                 str(parameter.get("label") or parameter.get("key") or "—"),
                 value_text,
                 detail_text or "—",
+                level,
             ]
         )
     doc.section_title("效果器分析", note="百分比为启发式分析结果")
     doc.table(
-        ["效果器", "参数值", "分项依据"],
+        ["效果器", "参数值", "分项依据", "状态"],
         param_rows,
-        [95, 200, _CONTENT_W - 295],
-        font_size=9.0,
+        [78, 168, _CONTENT_W - 318, 72],
+        font_size=8.6,
         empty_text="无效果器分析结果。",
     )
 

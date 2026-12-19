@@ -239,7 +239,9 @@ class FrontendStaticTest(unittest.TestCase):
         self.assertIn("导出 PDF", self.index_text)
         self.assertIn("导出效果器分析 PDF", self.index_text)
         self.assertIn("效果器分析", self.index_text)
+        self.assertIn("效果器分析 · 本模式重点", self.index_text)
         self.assertNotIn("效果器估计", self.index_text)
+        self.assertNotIn("效果器参数表", self.index_text)
         self.assertEqual(self.page.ids.count("mode-bar"), 1)
         for token in (
             "MODE_STORAGE_KEY",
@@ -453,6 +455,19 @@ class FrontendStaticTest(unittest.TestCase):
         self.assertIn(".sample-history-list", self.css_text)
         self.assertIn(".sample-history-delete", self.css_text)
         self.assertNotIn("url(", self.css_text, "styles.css 不应引用外部图片/字体")
+
+    def test_reanalyze_and_export_consistency_contract(self) -> None:
+        for token in (
+            "setResultActionsEnabled",
+            "restoreOrClearResultsAfterFailure",
+            "resultMatchesDisplayedParams",
+            "chineseMessage",
+            "markResultsStale",
+        ):
+            self.assertIn(token, self.js_text, f"app.js 缺少结果一致性实现：{token}")
+        self.assertIn("当前没有可用的效果器分析结果，无法导出 PDF。", self.js_text)
+        self.assertIn("html[data-mode=\"acoustic\"] .effect-row", self.css_text)
+        self.assertIn("SPEC v1.3.1", self.index_text)
 
     def test_frontend_has_no_absolute_filesystem_paths(self) -> None:
         for text, name in ((self.index_text, "index.html"), (self.css_text, "styles.css"), (self.js_text, "app.js")):

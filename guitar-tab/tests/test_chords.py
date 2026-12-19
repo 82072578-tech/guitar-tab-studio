@@ -226,6 +226,9 @@ class EffectsAnalyzeTest(unittest.TestCase):
         self.assertIn("木吉他原声模式", result["summary"])
         self.assertIn("失真约", result["summary"])
         self.assertTrue(any("原声模式" in warning for warning in result["warnings"]))
+        self.assertTrue(any("效果器分析" in warning for warning in result["warnings"]))
+        delay = next(p for p in result["parameters"] if p["key"] == "delay")
+        self.assertNotIn("可能误判", delay["value_text"])
 
     def test_repeating_phrase_is_not_reported_as_delay(self) -> None:
         from pathlib import Path
