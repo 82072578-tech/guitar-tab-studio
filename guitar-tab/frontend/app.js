@@ -1000,6 +1000,26 @@
 
   /* --------------------------------------------------------------- 结果渲染 */
 
+  function updateJumpResultsButton() {
+    if (!els.btnJumpResults) return;
+    if (!state.result) {
+      els.btnJumpResults.hidden = true;
+      return;
+    }
+    const mobile = window.matchMedia('(max-width: 1023px)').matches;
+    if (!mobile) {
+      els.btnJumpResults.hidden = true;
+      return;
+    }
+    function cardInView(card) {
+      if (!card || typeof card.getBoundingClientRect !== 'function') return false;
+      const rect = card.getBoundingClientRect();
+      return rect.top < window.innerHeight - 24 && rect.bottom > 72;
+    }
+    const blocked = cardInView(els.results) || cardInView(els.cardEffects) || cardInView(els.cardChords) || cardInView(els.cardNotes) || cardInView(els.cardUpload) || cardInView(els.cardPlayback) || cardInView(els.cardParams) || cardInView(els.cardWaveform);
+    els.btnJumpResults.hidden = window.scrollY < 160 || blocked;
+  }
+
   function resetResults() {
     state.result = null;
     state.activeIndex = -1;
@@ -1008,6 +1028,7 @@
     state.noteRows = [];
     state.fretCells = new Map();
     if (els.btnJumpResults) els.btnJumpResults.hidden = true;
+    updateJumpResultsButton();
     if (els.emptyState) els.emptyState.hidden = false;
     if (els.emptyResult) els.emptyResult.hidden = true;
     if (els.noteList) els.noteList.textContent = '';
@@ -1092,6 +1113,7 @@
     }
     if (els.emptyState) els.emptyState.hidden = true;
     if (els.btnJumpResults) els.btnJumpResults.hidden = false;
+    updateJumpResultsButton();
     if (els.statNotes) els.statNotes.textContent = String(meta.note_count != null ? meta.note_count : notes.length);
     if (els.statMeasures) els.statMeasures.textContent = String(measures.length);
     if (els.statDuration) els.statDuration.textContent = Number(meta.duration || 0).toFixed(2) + ' s';
@@ -2801,6 +2823,8 @@
     if (els.btnExportEffectsPdf) els.btnExportEffectsPdf.addEventListener('click', function () { exportEffectsPdf(); });
     if (els.btnErrorClose) els.btnErrorClose.addEventListener('click', hideError);
     window.addEventListener('resize', debounce(drawWaveform, 150));
+    window.addEventListener('resize', updateJumpResultsButton);
+    window.addEventListener('scroll', updateJumpResultsButton, { passive: true });
     window.addEventListener('online', function () {
       renderEnvironment();
       refreshHealth();
@@ -3015,9 +3039,13 @@
       effectsTitle: $('effects-title'),
       btnModeElectric: $('btn-mode-electric'),
       btnModeAcoustic: $('btn-mode-acoustic'),
+      cardUpload: $('card-upload'),
+      cardPlayback: $('card-playback'),
       cardParams: $('card-params'),
+      cardNotes: $('card-notes'),
       cardChords: $('card-chords'),
       cardEffects: $('card-effects'),
+      cardWaveform: $('card-waveform'),
       tabAscii: $('tab-ascii'),
       tabScroll: $('tab-scroll'),
       emptyResult: $('empty-result'),
