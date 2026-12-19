@@ -14,6 +14,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.pdf_export import (  # noqa: E402
+    _mode_label,
     build_pdf,
     default_pdf_filename,
     export_pdf,
@@ -103,6 +104,15 @@ class PdfExportTest(unittest.TestCase):
     def test_pdf_uses_pdf_kind_names(self) -> None:
         source = (PROJECT_ROOT / "backend" / "pdf_export.py").read_text(encoding="utf-8")
         self.assertRegex(source, r'PDF_KINDS\s*=\s*\("tab",\s*"effects"\)')
+
+    def test_pdf_mode_label_marks_acoustic_or_electric(self) -> None:
+        self.assertEqual(_mode_label(self.result), "当前模式：木吉他")
+        electric = {"meta": {"instrument": "electric", "instrument_label": "电吉他"}}
+        self.assertEqual(_mode_label(electric), "当前模式：电吉他")
+        self.assertEqual(_mode_label({"meta": {}}), "当前模式：电吉他")
+        source = (PROJECT_ROOT / "backend" / "pdf_export.py").read_text(encoding="utf-8")
+        self.assertIn("当前模式：木吉他", source)
+        self.assertIn("当前模式：电吉他", source)
 
 
 if __name__ == "__main__":

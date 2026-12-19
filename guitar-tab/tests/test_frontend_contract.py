@@ -182,8 +182,13 @@ class FrontendContractTest(unittest.TestCase):
             "exportTabPdf",
             "exportEffectsPdf",
             "MODE_STORAGE_KEY",
+            "MODE_SESSION_KEY",
             "setMode",
+            "discardMismatchedResults",
+            "requireCurrentModeResult",
+            "MODE_CAPABILITIES",
             "is-mode-focus",
+            "is-mode-secondary",
         ):
             self.assertIn(token, app_js, f"app.js 缺少模式/PDF 契约：{token}")
         offline = _read_text(FRONTEND / "offline.js")
@@ -244,6 +249,7 @@ class FrontendContractTest(unittest.TestCase):
             "els.statBpm",
             "els.statTuning",
             "els.statCapo",
+            "els.statInstrument",
         ):
             self.assertIn(element, body, f"resetResults 未清空 {element}")
         self.assertIn("resetResults();", source, "失败路径必须调用 resetResults()")

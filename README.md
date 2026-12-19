@@ -30,7 +30,7 @@ guitar-tab\start-desktop.cmd    :: Windows 桌面版
 
 - 音频格式：wav / mp3 / flac / m4a / ogg / webm；手机麦克风录音（安全上下文）
 - 电吉他 / 木吉他（原声）模式；标准、Drop D、降半音、D 标准、DADGAD、Open D、Open G 共 7 套调弦
-- 演奏模式切换（电吉他模式 / 木吉他模式）：木吉他模式优先展示参数与和弦解读、效果器降级为辅助；电吉他模式优先展示效果器参数（Web/安卓记忆本机模式，桌面端按钮切换）
+- 演奏模式切换：电吉他为冷蓝界面、效果器优先；木吉他为暖绿界面、和弦与参数优先。界面标明当前模式和可做事项；切换后清除另一种模式的旧结果并按当前模式重新分析；同一会话记住当前模式；PDF 标明木吉他或电吉他
 - 起音检测、单声部音高追踪（YIN）、节奏估计、吉他指法 DP、六线 ASCII TAB
 - 和弦解读（启发式，实验性）、效果器参数估计（启发式，仅供参考；含逐项依据、建议效果链与风险提示）
 - 环境适配：Web 顶部「环境」行显示运行方式、Python/numpy、安全上下文与录音能力；录音/存储不可用时自动降级；桌面版试听在 macOS/Linux 自动选择 `afplay`/`paplay`/`aplay`/`ffplay`
@@ -61,7 +61,7 @@ guitar-tab\start-desktop.cmd    :: Windows 桌面版
 guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab
 ```
 
-当前 **315 项**测试通过（Windows，Python 3.12.14 + numpy 2.3.5；含 PDF 生成/API 与三端模式契约测试）。Android 侧无真机/模拟器，交付前完成构建、签名、APK 资源检查与桌面 Chromium 离线同构验证。
+当前 **317 项**测试通过（本机 Linux，Python 3.12.3 + numpy 1.26.4；含 PDF 生成/API 与三端模式契约测试）。Android 侧无真机/模拟器，交付前完成构建、签名、APK 资源检查与桌面 Chromium 离线同构验证。
 
 ## 许可
 

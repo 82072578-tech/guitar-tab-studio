@@ -765,8 +765,8 @@ def _mode_key(result: dict) -> str:
 
 def _mode_label(result: dict) -> str:
     if _mode_key(result) == "acoustic":
-        return "木吉他模式 · 参数与和弦解读优先"
-    return "电吉他模式 · 效果器参数优先"
+        return "当前模式：木吉他"
+    return "当前模式：电吉他"
 
 
 def _meta(result: dict) -> dict:
@@ -1071,7 +1071,9 @@ def _build_effects_document(doc: _PdfDocument, result: dict) -> None:
 
     acoustic = _mode_key(result) == "acoustic"
     if acoustic:
-        doc.callout("木吉他模式：效果器参数仅作辅助参考；木吉他请优先查看参数表与和弦解读。")
+        doc.callout("当前模式：木吉他。效果器参数仅作辅助参考；请优先查看参数与和弦解读。")
+    else:
+        doc.callout("当前模式：电吉他。效果器参数为当前模式的重点结果。")
     if not effects or not effects.get("available"):
         doc.section_title("效果器参数")
         doc.callout("未检测到可用的效果器参数（音频过短或结果不包含 effects）。")

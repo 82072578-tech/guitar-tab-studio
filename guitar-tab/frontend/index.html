@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-mode="electric">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -22,7 +22,7 @@
       <div class="brand-mark" aria-hidden="true">GT</div>
       <div class="brand-text">
         <h1>GuitarTab Studio</h1>
-        <p>音频 → 电吉他 / 木吉他六线 TAB · 本地离线运行</p>
+        <p id="brand-sub">电吉他模式 · 效果器与六线 TAB · 本地离线运行</p>
       </div>
     </div>
     <div class="health" id="health" role="status" aria-live="polite">
@@ -42,14 +42,30 @@
   </div>
 
   <div id="mode-bar" class="mode-bar" role="group" aria-label="演奏模式切换">
-    <span class="mode-label">演奏模式</span>
+    <div class="mode-bar-head">
+      <span class="mode-label">演奏模式</span>
+      <span class="mode-current" id="mode-current" role="status" aria-live="polite">当前：电吉他模式</span>
+    </div>
     <div class="mode-switch" id="mode-switch">
       <button id="btn-mode-electric" type="button" class="mode-btn is-active" data-mode="electric" aria-pressed="true"
-              aria-label="切换到电吉他模式（效果器参数优先）">电吉他模式</button>
+              aria-label="切换到电吉他模式（效果器参数优先）">
+        <span class="mode-btn-kicker">电声 · 效果优先</span>
+        <span class="mode-btn-name">电吉他模式</span>
+        <span class="mode-btn-focus">失真、音色、延迟、效果链、六线 TAB</span>
+      </button>
       <button id="btn-mode-acoustic" type="button" class="mode-btn" data-mode="acoustic" aria-pressed="false"
-              aria-label="切换到木吉他模式（参数与和弦解读优先）">木吉他模式</button>
+              aria-label="切换到木吉他模式（参数与和弦解读优先）">
+        <span class="mode-btn-kicker">原声 · 和弦优先</span>
+        <span class="mode-btn-name">木吉他模式</span>
+        <span class="mode-btn-focus">调弦、变调夹、和弦进行、指法按法</span>
+      </button>
     </div>
-    <p class="mode-hint" id="mode-hint">电吉他模式 · 效果器参数优先：右侧先看效果器，参数与和弦仍可展开查看。</p>
+    <p class="mode-hint" id="mode-hint">电吉他模式 · 效果器参数优先：右侧先看效果器参数，参数与和弦解读仍可查看。</p>
+    <ul class="mode-capabilities" id="mode-capabilities" aria-label="当前模式可做的事">
+      <li>查看失真、音色、混响、延迟等效果器估计</li>
+      <li>查看建议效果链，并导出效果器参数表 PDF</li>
+      <li>查看六线 TAB、指板，和弦解读仍可展开</li>
+    </ul>
   </div>
 
   <main class="layout">
@@ -95,7 +111,7 @@
       <section class="card" id="card-params" data-collapsible="true">
         <div class="card-head">
           <h2>2 · 参数</h2>
-          <span class="badge" id="param-badge">乐器 / 调弦 / 变调夹 / 量化 / BPM</span>
+          <span class="badge" id="param-badge">效果器音频 · 标准调弦常用</span>
         </div>
         <div class="controls">
           <label class="field" for="instrument">
@@ -137,7 +153,7 @@
                    placeholder="自动" aria-label="手动输入 BPM，留空则自动检测" />
           </label>
         </div>
-        <p class="hint">BPM 留空 = 自动检测（30–300）；量化只影响 TAB 渲染列，音符时间保持原始值。木吉他建议选原声与开放调弦，效果器参数仅作音色参考。</p>
+        <p class="hint" id="param-hint">BPM 留空 = 自动检测（30–300）；量化只影响 TAB 渲染列。电吉他模式优先看效果器参数，标准 / Drop D 调弦最常用。</p>
       </section>
 
       <section class="card" id="card-status" data-collapsible="true">
@@ -208,6 +224,7 @@
           <div class="stat"><span class="stat-label">速度</span><span class="stat-value" id="stat-bpm">—</span></div>
           <div class="stat"><span class="stat-label">调弦</span><span class="stat-value" id="stat-tuning">—</span></div>
           <div class="stat"><span class="stat-label">变调夹</span><span class="stat-value" id="stat-capo">—</span></div>
+          <div class="stat"><span class="stat-label">模式</span><span class="stat-value" id="stat-instrument">—</span></div>
         </div>
         <p id="engine-note" class="hint" hidden></p>
         <div id="warning-list" class="warnings" hidden></div>
@@ -223,7 +240,7 @@
           <div class="playhead" id="playhead" hidden></div>
           <p class="wave-empty" id="wave-empty">选择音频后显示波形</p>
         </div>
-        <p class="hint">蓝色柱为振幅包络，竖线为播放位置；点击任意位置跳转。</p>
+        <p class="hint" id="wave-hint">彩色柱为振幅包络，竖线为播放位置；点击任意位置跳转。</p>
       </section>
 
       <section class="card" id="results" data-collapsible="true">
@@ -255,7 +272,7 @@ E|------------------------------------------------|-----------------------------
 
       <section class="card" id="card-chords" data-collapsible="true">
         <div class="card-head">
-          <h2>和弦解读</h2>
+          <h2 id="chords-title">和弦解读</h2>
           <span class="badge" id="chord-badge">实验性</span>
         </div>
         <p class="hint" id="chord-key-line">分析后显示调性与和弦进行（每 2 个八分音符聚合）。</p>
@@ -266,7 +283,7 @@ E|------------------------------------------------|-----------------------------
 
       <section class="card" id="card-effects" data-collapsible="true">
         <div class="card-head">
-          <h2>效果器参数</h2>
+          <h2 id="effects-title">效果器参数 · 本模式重点</h2>
           <div class="card-actions">
             <span class="badge" id="effects-badge">启发式估计</span>
             <button id="btn-export-effects-pdf" type="button" class="btn btn-ghost btn-small"

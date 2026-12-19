@@ -1148,19 +1148,20 @@ guitar-tab\py.cmd desktop.py assets\demo_riff.wav --screenshot artifacts\desktop
 
 ### 22.1 模式切换
 
-- **模式语义**：`electric`（电吉他模式）与 `acoustic`（木吉他模式）两种界面模式，与既有 `instrument` 参数（电吉他/木吉他原声）保持一致。切换模式时同步 `instrument` 下拉并触发重新分析；保留 `tuning`/`capo`/`quantize`/`bpm` 等参数。模式写入 `localStorage`（键 `gts-play-mode`，无存储时静默降级），也支持 URL `?mode=electric|acoustic`；首次进入默认 `electric`。
-- **木吉他模式**：参数与和弦解读优先——右侧结果区把 `#card-chords` 排到 `#card-effects` 之前，`#card-params` 与 `#card-chords` 加 `is-mode-focus` 高亮；效果器参数卡降级为辅助但仍完整显示。`#mode-hint` 文案：“木吉他模式 · 参数与和弦解读优先：右侧先看和弦解读，参数重点展示，效果器仅作辅助参考。”
-- **电吉他模式**：效果器参数优先——`#card-effects` 排到 `#card-chords` 之前并加 `is-mode-focus` 高亮；参数与和弦解读仍可查看。`#mode-hint` 文案：“电吉他模式 · 效果器参数优先：右侧先看效果器参数，参数与和弦解读仍可查看。”
-- **Web/安卓端**：顶栏提供两个模式按钮（`#btn-mode-electric` / `#btn-mode-acoustic`），显式 `aria-pressed`、`is-active` 与 `data-mode` 标记；卡片通过 `is-mode-focus` / `data-mode` 样式调整视觉优先级，不改内容数据。
-- **桌面端**：参数区提供「电吉他模式 / 木吉他模式」按钮（`mode_buttons`），`set_mode()` 同步 `instrument_var`、模式提示与标签页选中（木吉他默认「和弦解读」，电吉他默认「效果器参数」）；`MODE_HINTS` 与 Web 端语义一致。
+- **模式语义**：`electric`（电吉他模式）与 `acoustic`（木吉他模式）两种界面模式，与既有 `instrument` 参数（电吉他/木吉他原声）保持一致。切换模式时同步 `instrument` 下拉并触发重新分析；保留 `tuning`/`capo`/`quantize`/`bpm` 等参数。模式写入 `sessionStorage` 与 `localStorage`（键均为 `gts-play-mode`，无存储时静默降级），同一会话优先读 `sessionStorage`；也支持 URL `?mode=electric|acoustic`；首次进入默认 `electric`。非法模式用中文提示，不静默当成另一种模式。
+- **切换后结果**：模式一旦改变，立即丢弃与当前模式不一致的分析/TAB/和弦/效果器结果，并禁用导出；新结果返回前不得继续展示或导出另一种模式的旧结果。分析结果 `meta.instrument` 必须与当前模式一致，否则丢弃并提示重新分析。导出（含 PDF）只接受当前模式的结果。
+- **木吉他模式**：界面改为暖绿/木色强调。参数与和弦解读优先——右侧结果区把 `#card-chords` 排到 `#card-effects` 之前，`#card-params` 与 `#card-chords` 加 `is-mode-focus` 高亮；效果器参数卡加 `is-mode-secondary`，标题为「效果器参数 · 音色参考」，但仍完整显示。`#mode-hint` 说明先看调弦、变调夹、和弦进行和指法。`#mode-capabilities` 列出当前可做：调整原声调弦与变调夹、查看和弦与指板、效果器仅作音色参考。
+- **电吉他模式**：界面改为冷蓝强调。效果器参数优先——`#card-effects` 排到 `#card-chords` 之前并加 `is-mode-focus` 高亮，标题为「效果器参数 · 本模式重点」；和弦解读加 `is-mode-secondary` 但仍可查看。`#mode-hint` 说明先看失真、音色、延迟和建议效果链。`#mode-capabilities` 列出当前可做：查看效果器估计、导出效果器参数表 PDF、查看 TAB 与指板。
+- **Web/安卓端**：模式条提供两块模式卡片（`#btn-mode-electric` / `#btn-mode-acoustic`），写出各自风格与侧重点；`#mode-current` 显示「当前：电吉他模式」或「当前：木吉他模式」。显式 `aria-pressed`、`is-active` 与 `data-mode` 标记；页面 `html[data-mode]` 切换整页强调色。卡片通过 `is-mode-focus` / `is-mode-secondary` 调整视觉优先级，不改后端算法，也不隐藏 TAB / 和弦 / 效果器结果。
+- **桌面端**：参数区提供两块模式按钮（`mode_buttons`），文案区分「效果器优先 / 和弦优先」；`set_mode()` 同步 `instrument_var`、当前模式、可做事项与标签页标题（木吉他默认「和弦解读 · 重点」，电吉他默认「效果器参数 · 重点」）；`MODE_HINTS` 与 Web 端语义一致。
 - **安卓离线版**：复用同一前端页面与模式逻辑，WebView 本地资源加载，离线可用。
 
 ### 22.2 PDF 导出
 
 - **生成器**：`backend/pdf_export.py`，纯标准库（不依赖 reportlab/fpdf/weasyprint）。公开接口：`build_pdf(kind, result) -> bytes`（`kind` 仅 `tab`/`effects`）、`default_pdf_filename(kind, result) -> str`、`export_pdf_b64(kind, result, filename=None) -> dict`（失败抛 `PdfExportError`）。A4 纵向，左右 46pt、上下 42pt 边距；页脚 `GuitarTab Studio · <标题> · 第 N 页 / 共 M 页`。
 - **字体**：`backend/pdf_font.py` 内嵌 Noto Sans SC 子集（SIL OFL 1.1，GB2312 一级字库，TrueType），运行期按需解析 cmap/hmtx 并嵌入 PDF `/FontFile2` + `/ToUnicode` CMap；不完整字体回退 `?`。PDF 文件约 1.3 MB，支持中文显示、检索与复制。
-- **TAB 谱内容**：抬头 `GUITARTAB STUDIO / 导出时间 / 六线 TAB 谱 / 文件名 / 模式横幅`；曲目信息（源文件、模式、乐器、调弦、变调夹、量化、速度、时长、音符数、小节数、引擎、导出时间）；木吉他模式先「和弦解读」再 TAB（含调性/进行/逐段表格/注意），电吉他模式 TAB 优先；六线 TAB 每小节重绘 6 条线，品位数字置于对应弦上，小节超宽自动换页，页眉续页「六线 TAB（续）」；末尾分析提示（含未落位音符说明与引擎/效果器参考提示）。
-- **效果器参数表内容**：抬头 `效果器参数表`；曲目信息；模式提示；估计摘要（置信度/一句话摘要）；建议效果链表（序号/效果器/状态/参数说明，未启用项灰显）；效果器参数表（效果器/参数值/分项依据/状态）；音频特征明细；提示列表（warnings）。
+- **TAB 谱内容**：抬头 `GUITARTAB STUDIO / 导出时间 / 六线 TAB 谱 / 文件名 / 模式横幅`；模式横幅与曲目信息必须写明「当前模式：木吉他」或「当前模式：电吉他」；曲目信息（源文件、模式、乐器、调弦、变调夹、量化、速度、时长、音符数、小节数、引擎、导出时间）；木吉他模式先「和弦解读」再 TAB（含调性/进行/逐段表格/注意），电吉他模式 TAB 优先；六线 TAB 每小节重绘 6 条线，品位数字置于对应弦上，小节超宽自动换页，页眉续页「六线 TAB（续）」；末尾分析提示（含未落位音符说明与引擎/效果器参考提示）。
+- **效果器参数表内容**：抬头 `效果器参数表`；曲目信息与模式提示必须写明当前是木吉他还是电吉他；估计摘要（置信度/一句话摘要）；建议效果链表（序号/效果器/状态/参数说明，未启用项灰显）；效果器参数表（效果器/参数值/分项依据/状态）；音频特征明细；提示列表（warnings）。
 - **三端接入**：Web/安卓端导出按钮 `#btn-export-pdf`（"导出 PDF"）与 `#btn-export-effects-pdf`（"导出参数表 PDF"），在线走 `POST /api/export/pdf`，离线走 `window.GTSOffline.exportPdf()`（动态加载 `pdf_export.py`/`pdf_font.py`）；下载用 Blob；安卓 `LocalBridge.saveBase64(filename, base64, mime)` 保存到「下载/GuitarTab」；桌面端按钮「导出 PDF」/「导出参数表 PDF」，`asksaveasfilename` 选择路径并写文件。
 - **文件名**：默认 `<原文件名去扩展名>_<yyyymmdd-HHMMSS>_tab.pdf` 或 `_effects.pdf`（生成时间戳由服务端/本地当前时间决定）；自定义 `filename` 取 basename 并自动补 `.pdf`。
 
@@ -1169,7 +1170,7 @@ guitar-tab\py.cmd desktop.py assets\demo_riff.wav --screenshot artifacts\desktop
 - `tests/test_pdf.py`（9 项）：真实转写结果生成两类 PDF、PDF 结构（`/FontFile2`、`/ToUnicode`、`/CIDFontType2`、A4）、最小结果、文件名、非法参数。
 - `tests/test_api.py`（新增 5 项）：`POST /api/export/pdf` 两类成功、自定义文件名与 Content-Disposition、400/415/413。
 - `tests/test_ui_static.py`：模式与 PDF 控件 DOM/CSS 契约；`tests/test_desktop_ui.py`：模式/PDF 方法与常量契约；`tests/test_frontend_contract.py`：模式/PDF/离线桥接/安卓版本契约。
-- 全量 **315 项**测试通过（含 `tests/test_pdf.py` 9 项、PDF API 5 项、桌面/前端/静态契约各 1 项）；安卓重建 `dist/GuitarTabStudio-android-2.6-offline.apk`（10,980,657 字节，SHA-256 `2a7e68d55c14c3f24d3fb5bab40d380289fc4290490bc5dbc5a304cd4b0ff1f2`，versionCode 8 / versionName 2.6，含 `pdf_export.py`/`pdf_font.py`，33 个 www 条目），旧 2.5 APK 删除；离线 Chromium 实测 `?offline=1` 下 TAB/效果器两类 PDF 均可导出（约 1.11 s）。截图见 `artifacts/desktop/`、`artifacts/mobile/`、`artifacts/acoustic/`、`artifacts/analysis/`、`artifacts/android/`。
+- 全量 **317 项**测试通过（含 `tests/test_pdf.py` 10 项、PDF API 5 项、桌面/前端/静态契约）；安卓重建 `dist/GuitarTabStudio-android-2.6-offline.apk`（10,980,657 字节，SHA-256 `2a7e68d55c14c3f24d3fb5bab40d380289fc4290490bc5dbc5a304cd4b0ff1f2`，versionCode 8 / versionName 2.6，含 `pdf_export.py`/`pdf_font.py`，33 个 www 条目），旧 2.5 APK 删除；离线 Chromium 实测 `?offline=1` 下 TAB/效果器两类 PDF 均可导出（约 1.11 s）。截图见 `artifacts/desktop/`、`artifacts/mobile/`、`artifacts/acoustic/`、`artifacts/analysis/`、`artifacts/android/`。
 
 ### 22.4 非目标
 
