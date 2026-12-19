@@ -228,7 +228,7 @@ public class MainActivity extends Activity {
         if (item.getItemId() == 2) {
             new AlertDialog.Builder(this)
                     .setTitle("GuitarTab Studio 离线版 2.6")
-                    .setMessage("完全离线：内置 Python（Pyodide）、numpy 与前端页面，音频分析与 TAB/和弦/效果器计算全部在本机完成，不需要电脑。\n\n首次打开音频时加载离线引擎需要数秒；较长音频的分析耗时取决于手机性能。\n\n支持 wav / mp3 / flac / m4a / ogg / webm；可切换木吉他 / 电吉他模式，六线 TAB 谱与效果器参数表可导出 PDF，TXT/JSON/PDF 导出保存到「下载/GuitarTab」。")
+                    .setMessage("完全离线：内置 Python（Pyodide）、numpy 与前端页面，音频分析与 TAB/和弦/效果器计算全部在本机完成，不需要电脑。\n\n首次打开音频时加载离线引擎需要数秒；较长音频的分析耗时取决于手机性能。\n\n支持 wav / mp3 / flac / m4a / ogg / webm；可切换木吉他 / 电吉他模式，六线 TAB 谱与效果器分析可导出 PDF，TXT/JSON/PDF 导出保存到「下载/GuitarTab」。")
                     .setPositiveButton("知道了", null)
                     .show();
             return true;

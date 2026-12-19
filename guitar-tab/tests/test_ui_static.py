@@ -231,7 +231,9 @@ class FrontendStaticTest(unittest.TestCase):
         self.assertIn("木吉他模式", self.index_text)
         self.assertIn("导出六线 TAB 谱 PDF 文件", self.index_text)
         self.assertIn("导出 PDF", self.index_text)
-        self.assertIn("导出参数表 PDF", self.index_text)
+        self.assertIn("导出效果器分析 PDF", self.index_text)
+        self.assertIn("效果器分析", self.index_text)
+        self.assertNotIn("效果器估计", self.index_text)
         self.assertEqual(self.page.ids.count("mode-bar"), 1)
         for token in (
             "MODE_STORAGE_KEY",
@@ -395,6 +397,8 @@ class FrontendStaticTest(unittest.TestCase):
             "data.chain",
             "data.warnings",
             "data.confidence",
+            "effectLevelText",
+            "clean: '偏干净'",
         ):
             self.assertIn(token, self.js_text, f"app.js 缺少效果器细化实现：{token}")
         for token in (

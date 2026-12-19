@@ -63,6 +63,17 @@
     compression: '压缩',
     noise_gate: '噪声门',
   };
+  const EFFECT_LEVEL_LABELS = {
+    clean: '偏干净',
+    edge: '轻度过载',
+    crunch: '明显失真',
+    heavy: '重度失真',
+  };
+
+  function effectLevelText(level) {
+    const text = String(level || '').trim();
+    return EFFECT_LEVEL_LABELS[text] || text;
+  }
   const COLLAPSE_STORAGE_KEY = 'gts-collapsed-cards';
   const MODE_STORAGE_KEY = 'gts-play-mode';
   const MODE_LABELS = { electric: '电吉他模式', acoustic: '木吉他模式' };
@@ -238,7 +249,7 @@
     } else if (window.isSecureContext === false && !env.localHost) {
       els.uploadHint.textContent = '手机访问提示：当前通过局域网 http 打开，浏览器会禁用麦克风；请用手机系统录音机录好后上传，或在本机用 localhost 打开页面录音。';
     } else {
-      els.uploadHint.textContent = '选择文件后会自动分析一次；修改下方参数会重新分析，旧结果保留到新结果返回。手机可用「录音」直接弹奏后上传（浏览器需允许麦克风）。电吉他可选拾音/效果器音频，木吉他会按原声模式给出音色参考。';
+      els.uploadHint.textContent = '选择文件后会自动分析一次；修改下方参数或切换模式会重新分析，并先清空旧的效果器分析结果。手机可用「录音」直接弹奏后上传（浏览器需允许麦克风）。电吉他可选拾音/效果器音频，木吉他会按原声模式给出音色参考。';
     }
   }
 
@@ -596,6 +607,7 @@
     state.params = parsed.params;
     state.requestSeq += 1;
     const seq = state.requestSeq;
+    clearEffectsPanel('正在重新进行效果器分析，旧结果已清除。');
     if (OFFLINE_MODE) {
       return transcribeOffline(seq, opts);
     }
@@ -631,6 +643,7 @@
           const message = errorMessageFor(response.status, payload);
           showError(message);
           setStatus('分析失败：' + message);
+          clearEffectsPanel('效果器分析失败：' + message);
           setBusy(false);
           failSteps();
           return { ok: false, status: response.status, message: message };
@@ -639,6 +652,7 @@
           const message = '服务返回了无法识别的响应（缺少 ok/meta/tab 字段）。';
           showError(message);
           setStatus('分析失败：' + message);
+          clearEffectsPanel('效果器分析失败：' + message);
           setBusy(false);
           failSteps();
           return { ok: false, message: message };
@@ -655,6 +669,7 @@
       const message = '无法连接后端服务（' + detail + '）。请确认已运行 guitar-tab\\start.cmd，并从 http://127.0.0.1:8765 打开页面。';
       showError(message);
       setStatus('分析失败：网络错误');
+      clearEffectsPanel('效果器分析失败：' + message);
       setBusy(false);
       failSteps();
       return { ok: false, message: message };
@@ -709,14 +724,16 @@
       const message = '离线分析失败：' + detail;
       showError(message);
       setStatus(message);
+      clearEffectsPanel('效果器分析失败：' + message);
       setBusy(false);
       failSteps();
       return { ok: false, message: message };
     });
   }
 
-  function scheduleReanalyze(delay) {
+  function scheduleReanalyze(delay, pendingText) {
     if (!state.file) return;
+    clearEffectsPanel(pendingText || '参数已更改，正在重新进行效果器分析。');
     clearTimeout(state.paramTimer);
     state.paramTimer = window.setTimeout(function () {
       state.paramTimer = 0;
@@ -776,7 +793,9 @@
       try { window.localStorage.setItem(MODE_STORAGE_KEY, next); } catch (error) { /* 隐私模式忽略 */ }
     }
     applyModeUi(next);
-    if (changed && state.file && opts.reanalyze !== false) scheduleReanalyze(340);
+    if (changed && state.file && opts.reanalyze !== false) {
+      scheduleReanalyze(340, '已切换模式，正在重新进行效果器分析。');
+    }
     return next;
   }
 
@@ -839,11 +858,23 @@
     if (els.chordBadge) els.chordBadge.textContent = '实验性';
     if (els.chordKeyLine) els.chordKeyLine.textContent = '分析后显示调性与和弦进行（每 2 个八分音符聚合）。';
     if (els.chordEmpty) els.chordEmpty.hidden = false;
-    if (els.effectsList) els.effectsList.textContent = '';
-    if (els.effectsBadge) els.effectsBadge.textContent = '启发式估计';
-    if (els.effectsSummary) els.effectsSummary.textContent = '分析后显示音色、失真、混响、延迟等参数的启发式估计；百分比仅供参考。';
-    if (els.effectsEmpty) els.effectsEmpty.hidden = false;
+    clearEffectsPanel('分析后显示音色、失真、混响、延迟等效果器分析结果；百分比仅供参考。');
     renderFretboard(null);
+  }
+
+  function clearEffectsPanel(summaryText) {
+    if (els.effectsList) els.effectsList.textContent = '';
+    renderEffectChain([]);
+    renderEffectWarnings([]);
+    if (els.effectsBadge) els.effectsBadge.textContent = '启发式分析';
+    if (els.effectsSummary) {
+      els.effectsSummary.textContent = summaryText || '分析后显示音色、失真、混响、延迟等效果器分析结果；百分比仅供参考。';
+    }
+    if (els.effectsEmpty) {
+      els.effectsEmpty.hidden = false;
+      els.effectsEmpty.textContent = '上传音频并分析后显示效果器分析结果。';
+    }
+    if (els.btnExportEffectsPdf) els.btnExportEffectsPdf.disabled = true;
   }
 
   function renderResult(payload, wallMs) {
@@ -1404,18 +1435,18 @@
       if (els.effectsSummary) {
         els.effectsSummary.textContent = data && data.summary
           ? data.summary
-          : '音频过短或过轻，无法估计效果器参数。';
+          : '音频过短或过轻，无法进行效果器分析。';
       }
       if (els.effectsEmpty) {
         els.effectsEmpty.hidden = false;
-        els.effectsEmpty.textContent = '暂无可用的参数估计。';
+        els.effectsEmpty.textContent = '暂无可用的效果器分析结果。';
       }
       return;
     }
     if (els.effectsEmpty) els.effectsEmpty.hidden = true;
     if (els.effectsBadge) {
       const confidence = data.confidence;
-      let badge = '启发式估计';
+      let badge = '启发式分析';
       if (typeof confidence === 'number' && Number.isFinite(confidence)) {
         badge = Math.round(confidence * 100) + '% 置信';
       } else if (typeof confidence === 'string' && confidence.trim()) {
@@ -1424,7 +1455,7 @@
       els.effectsBadge.textContent = badge;
       els.effectsBadge.title = '置信度为启发式等级，不是统计概率';
     }
-    if (els.effectsSummary) els.effectsSummary.textContent = data.summary || '启发式估计，仅供参考。';
+    if (els.effectsSummary) els.effectsSummary.textContent = data.summary || '启发式分析，仅供参考。';
     renderEffectChain(data.chain);
     (Array.isArray(data.parameters) ? data.parameters : []).forEach(function (param) {
       if (!param) return;
@@ -1458,7 +1489,7 @@
       if (param.level) {
         const level = document.createElement('span');
         level.className = 'effect-level';
-        level.textContent = param.level;
+        level.textContent = effectLevelText(param.level);
         row.appendChild(level);
       }
       const details = renderEffectDetails(param);
@@ -1749,19 +1780,19 @@
     let payload = null;
     try { payload = text ? JSON.parse(text) : null; } catch (error) { payload = null; }
     const detail = payload && payload.error && payload.error.message;
-    return detail || ('PDF 服务返回 HTTP ' + status);
+    return detail || ('PDF 导出失败（HTTP ' + status + '）。');
   }
 
   function exportPdf(kind) {
     const exportKind = kind === 'effects' ? 'effects' : 'tab';
     if (!state.result) {
-      showError('还没有可导出的结果，请先分析音频。');
+      showError(exportKind === 'effects' ? '还没有可导出的效果器分析结果，请先分析音频。' : '还没有可导出的结果，请先分析音频。');
       return Promise.resolve(null);
     }
     const stamp = formatDateStamp(new Date());
     const filename = exportBaseName() + '_' + stamp + (exportKind === 'effects' ? '_effects' : '_tab') + '.pdf';
     const fail = function (message) {
-      showError('导出 PDF 失败：' + message);
+      showError((exportKind === 'effects' ? '导出效果器分析 PDF 失败：' : '导出 PDF 失败：') + message);
       return null;
     };
     if (OFFLINE_MODE) {

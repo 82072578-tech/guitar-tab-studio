@@ -3,7 +3,7 @@
 
 对外接口：
 
-- :func:`build_pdf`：``kind`` 为 ``"tab"``（六线 TAB 谱）或 ``"effects"``（效果器参数表），
+- :func:`build_pdf`：``kind`` 为 ``"tab"``（六线 TAB 谱）或 ``"effects"``（效果器分析），
   返回完整 PDF 字节；
 - :func:`default_pdf_filename`：基于结果 ``meta.filename`` 的默认文件名；
 - :func:`export_pdf` / :func:`export_pdf_b64`：供 HTTP 与 Pyodide 离线入口调用。
@@ -766,7 +766,7 @@ def _mode_key(result: dict) -> str:
 def _mode_label(result: dict) -> str:
     if _mode_key(result) == "acoustic":
         return "木吉他模式 · 参数与和弦解读优先"
-    return "电吉他模式 · 效果器参数优先"
+    return "电吉他模式 · 效果器分析优先"
 
 
 def _meta(result: dict) -> dict:
@@ -1039,7 +1039,7 @@ def _build_features_rows(effects: dict) -> list[list[str]]:
         value = float(features.get("reverb_ratio") or 0) * 100.0
         add("混响能量占比", _format_number(value, 1) + "%")
     if features.get("reverb_decay_s") is not None:
-        add("估计混响衰减 RT60", _format_number(features.get("reverb_decay_s"), 2) + " s")
+        add("混响衰减 RT60", _format_number(features.get("reverb_decay_s"), 2) + " s")
     if features.get("delay_s") is not None:
         add("候选延迟周期", _format_number(float(features.get("delay_s") or 0) * 1000.0, 0) + " ms")
     if features.get("delay_corr") is not None:
@@ -1059,10 +1059,10 @@ def _build_effects_document(doc: _PdfDocument, result: dict) -> None:
     effects = _effects_data(result)
     generated = doc.generated_at.strftime("%Y-%m-%d %H:%M")
     doc.header(
-        "效果器参数表",
+        "效果器分析",
         _filename(result),
         "导出时间 " + generated,
-        _mode_label(result) + " · 单声道音频特征启发式估计，不是真实硬件参数",
+        _mode_label(result) + " · 单声道音频特征启发式分析，不是真实硬件参数",
     )
     items = _common_meta_rows(result)
     items[-1] = ("导出时间", generated)
@@ -1071,13 +1071,14 @@ def _build_effects_document(doc: _PdfDocument, result: dict) -> None:
 
     acoustic = _mode_key(result) == "acoustic"
     if acoustic:
-        doc.callout("木吉他模式：效果器参数仅作辅助参考；木吉他请优先查看参数表与和弦解读。")
+        doc.callout("木吉他模式：效果器分析仅作辅助参考；木吉他请优先查看参数与和弦解读。")
     if not effects or not effects.get("available"):
-        doc.section_title("效果器参数")
-        doc.callout("未检测到可用的效果器参数（音频过短或结果不包含 effects）。")
+        doc.section_title("效果器分析")
+        reason = str((effects or {}).get("summary") or "").strip()
+        doc.callout(reason or "未得到可用的效果器分析结果（音频过短、过轻，或结果不包含 effects）。")
         return
 
-    doc.section_title("估计摘要")
+    doc.section_title("分析摘要")
     confidence = effects.get("confidence")
     if confidence:
         doc.paragraph("置信度：" + str(confidence), size=9.4, color=_ACCENT)
@@ -1098,7 +1099,7 @@ def _build_effects_document(doc: _PdfDocument, result: dict) -> None:
                 str(item.get("setting") or "—"),
             ]
         )
-    doc.section_title("建议效果链", note="按信号流顺序；未启用项为当前估计")
+    doc.section_title("建议效果链", note="按信号流顺序；未启用项为当前分析结果")
     doc.table(
         ["序号", "效果器", "状态", "参数 / 说明"],
         chain_rows,
@@ -1129,13 +1130,13 @@ def _build_effects_document(doc: _PdfDocument, result: dict) -> None:
                 detail_text or "—",
             ]
         )
-    doc.section_title("效果器参数", note="百分比为启发式估计")
+    doc.section_title("效果器分析", note="百分比为启发式分析结果")
     doc.table(
         ["效果器", "参数值", "分项依据"],
         param_rows,
         [95, 200, _CONTENT_W - 295],
         font_size=9.0,
-        empty_text="无参数估计。",
+        empty_text="无效果器分析结果。",
     )
 
     feature_rows = _build_features_rows(effects)
@@ -1148,7 +1149,7 @@ def _build_effects_document(doc: _PdfDocument, result: dict) -> None:
     if warnings:
         doc.bullets(warnings)
     else:
-        doc.bullets(["效果器参数为单声道音频特征的启发式估计，不能还原真实硬件参数；仅供参考。"])
+        doc.bullets(["效果器分析基于单声道音频特征，不能还原真实硬件参数；仅供参考。"])
 
 
 # ---------------------------------------------------------------------------
@@ -1186,7 +1187,7 @@ def build_pdf(kind: str, result: dict, generated_at: datetime | None = None) -> 
     when = generated_at or datetime.now().astimezone()
     if when.tzinfo is None:
         when = when.astimezone()
-    title = "六线 TAB 谱" if kind == "tab" else "效果器参数表"
+    title = "六线 TAB 谱" if kind == "tab" else "效果器分析"
     doc = _PdfDocument(title, when)
     if kind == "tab":
         _build_tab_document(doc, result)

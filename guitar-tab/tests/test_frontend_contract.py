@@ -248,6 +248,10 @@ class FrontendContractTest(unittest.TestCase):
             self.assertIn(element, body, f"resetResults 未清空 {element}")
         self.assertIn("resetResults();", source, "失败路径必须调用 resetResults()")
         self.assertGreaterEqual(source.count("resetResults()"), 2, "handleFile 失败分支应重置结果")
+        self.assertIn("clearEffectsPanel", source)
+        self.assertIn("effects-chain", _read_text(FRONTEND / "index.html"))
+        reset_body = body
+        self.assertIn("clearEffectsPanel", reset_body)
 
     def test_debug_api_gated_by_query(self) -> None:
         source = _read_text(APP_JS)
