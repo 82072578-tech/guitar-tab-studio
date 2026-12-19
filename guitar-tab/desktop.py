@@ -99,7 +99,7 @@ TUNING_ITEMS = [(spec["label"], key) for key, spec in TUNINGS.items()]
 INSTRUMENT_ITEMS = [(label, key) for key, label in INSTRUMENTS.items()]
 MODE_LABELS = {"electric": "电吉他模式", "acoustic": "木吉他模式"}
 MODE_HINTS = {
-    "electric": "电吉他模式 · 效果器参数优先：分析后自动切到「效果器参数」标签页；参数与和弦解读仍可查看。",
+    "electric": "电吉他模式 · 效果器分析优先：分析后自动切到「效果器分析」标签页；参数与和弦解读仍可查看。",
     "acoustic": "木吉他模式 · 参数与和弦解读优先：分析后自动切到「和弦解读」标签页；效果器仅作辅助参考。",
 }
 QUANTIZE_ITEMS = [
@@ -323,7 +323,7 @@ def effect_chain_text(effects: dict | None) -> str:
 
 
 def effect_warnings_text(effects: dict | None) -> str:
-    """效果器估计的上下文提示，逐行拼接。"""
+    """效果器分析的上下文提示，逐行拼接。"""
     if not effects:
         return ""
     return "\n".join(f"提示：{item}" for item in effects.get("warnings") or [] if str(item).strip())
@@ -591,7 +591,7 @@ class DesktopApp:
         self.chord_key_var = tk.StringVar(value="调性：—")
         self.chord_prog_var = tk.StringVar(value="进行：—")
         self.chord_palette_var = tk.StringVar(value="按法：—")
-        self.effects_summary_var = tk.StringVar(value="分析后显示效果器参数估计。")
+        self.effects_summary_var = tk.StringVar(value="分析后显示效果器分析结果。")
         self.effects_chain_var = tk.StringVar(value="")
         self.effects_warnings_var = tk.StringVar(value="")
         self.effect_percent: list[tk.IntVar] = [tk.IntVar(value=0) for _ in range(6)]
@@ -1097,11 +1097,11 @@ class DesktopApp:
         effects_head = tk.Frame(effects_tab, bg=PANEL)
         effects_head.pack(fill="x")
         tk.Label(
-            effects_head, text="启发式估计，不是真实设备建模，仅供参考。", bg=PANEL, fg=MUTED, font=(FONT, 8), anchor="w"
+            effects_head, text="启发式分析，不是真实设备建模，仅供参考。", bg=PANEL, fg=MUTED, font=(FONT, 8), anchor="w"
         ).pack(side="left")
         self.export_effects_pdf_btn = ttk.Button(
             effects_head,
-            text="导出参数表 PDF",
+            text="导出效果器分析 PDF",
             style="Ghost.TButton",
             command=self.export_effects_pdf,
             state="disabled",
@@ -1190,7 +1190,7 @@ class DesktopApp:
         ).pack(fill="x", pady=(4, 0))
 
         notebook.add(chord_tab, text="和弦解读")
-        notebook.add(effects_tab, text="效果器参数")
+        notebook.add(effects_tab, text="效果器分析")
         notebook.add(fret_tab, text="指板位置")
         return notebook
 
@@ -1372,7 +1372,11 @@ class DesktopApp:
             return
         self.busy = True
         self._update_action_state()
-        self._set_status("正在分析：解码 → 起音 → 音高 → 指法 → 和弦/效果器…")
+        self._render_effects({})
+        self.effects_summary_var.set("正在重新进行效果器分析，旧结果已清除。")
+        if hasattr(self, "export_effects_pdf_btn"):
+            self.export_effects_pdf_btn.configure(state="disabled")
+        self._set_status("正在分析：解码 → 起音 → 音高 → 指法 → 和弦/效果器分析…")
         self._set_hint("分析中…")
         self._start_progress()
         path = self.audio_path
@@ -1411,13 +1415,17 @@ class DesktopApp:
         self.busy = False
         self._stop_progress()
         self._update_action_state()
-        message = str(exc) or exc.__class__.__name__
+        message = str(exc).strip() or "分析失败，请更换音频后重试。"
+        if not any("\u4e00" <= ch <= "\u9fff" for ch in message):
+            message = "分析失败：" + message
         if isinstance(exc, AudioDecodeError):
             title = "无法解码音频"
         elif isinstance(exc, ValueError):
             title = "分析失败"
         else:
             title = "分析失败"
+        self._render_effects({})
+        self.effects_summary_var.set("效果器分析失败：" + message)
         self._set_status(f"失败：{message}")
         self._set_hint("分析失败，可重试或更换音频")
         messagebox.showerror(title, message, parent=self.root)
@@ -1526,7 +1534,8 @@ class DesktopApp:
         rows = effect_rows(effects)
         self.effects_warnings_var.set(effect_warnings_text(effects))
         if not rows:
-            self.effects_summary_var.set("分析后显示效果器参数估计。")
+            summary = str(effects.get("summary") or "").strip()
+            self.effects_summary_var.set(summary or "分析后显示效果器分析结果。")
             self.effects_chain_var.set("")
             for index in range(6):
                 self.effect_labels[index].set("—")
@@ -1538,7 +1547,7 @@ class DesktopApp:
             return
         if self.effects_empty.winfo_ismapped():
             self.effects_empty.pack_forget()
-        summary = effects.get("summary") or "启发式估计，仅供参考。"
+        summary = effects.get("summary") or "启发式分析，仅供参考。"
         confidence = effects.get("confidence")
         if confidence:
             summary = f"置信度：{confidence} · {summary}"
@@ -1766,10 +1775,11 @@ class DesktopApp:
         self._export_pdf("tab", "导出六线 TAB 谱 PDF")
 
     def export_effects_pdf(self) -> None:
-        self._export_pdf("effects", "导出效果器参数表 PDF")
+        self._export_pdf("effects", "导出效果器分析 PDF")
 
     def _export_pdf(self, kind: str, title: str) -> None:
         if self.result is None:
+            messagebox.showerror("导出失败", "还没有可导出的结果，请先分析音频。", parent=self.root)
             return
         try:
             from backend.pdf_export import build_pdf, default_pdf_filename
@@ -1786,7 +1796,8 @@ class DesktopApp:
             pdf = build_pdf(kind, self.result)
             Path(path).write_bytes(pdf)
         except Exception as exc:  # noqa: BLE001 - GUI 边界统一提示
-            messagebox.showerror("导出失败", str(exc), parent=self.root)
+            detail = str(exc).strip() or "未知错误"
+            messagebox.showerror("导出失败", "导出 PDF 失败：" + detail, parent=self.root)
             return
         self._set_status(f"已导出：{path}（{len(pdf)} 字节）")
 

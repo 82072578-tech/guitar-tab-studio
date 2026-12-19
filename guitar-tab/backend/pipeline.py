@@ -345,10 +345,13 @@ def transcribe_samples(
         bpm=tempo_bpm,
     )
 
-    effects = analyze_effects(sample_array, sr=sr, bpm=tempo_bpm)
+    effects = analyze_effects(sample_array, sr=sr, bpm=tempo_bpm, instrument=instrument)
     if instrument == "acoustic":
         effects = dict(effects)
-        effects["summary"] = _ACOUSTIC_EFFECT_SUMMARY
+        # 可用结果由 analyze_effects 写出原声摘要；过短/静音时保留中文失败原因。
+        if effects.get("available"):
+            if "木吉他原声模式" not in str(effects.get("summary") or ""):
+                effects["summary"] = _ACOUSTIC_EFFECT_SUMMARY
         warnings_effects = list(effects.get("warnings") or [])
         if _ACOUSTIC_EFFECT_WARNING not in warnings_effects:
             warnings_effects.append(_ACOUSTIC_EFFECT_WARNING)

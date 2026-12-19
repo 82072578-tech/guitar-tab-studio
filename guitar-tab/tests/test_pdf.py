@@ -103,6 +103,8 @@ class PdfExportTest(unittest.TestCase):
     def test_pdf_uses_pdf_kind_names(self) -> None:
         source = (PROJECT_ROOT / "backend" / "pdf_export.py").read_text(encoding="utf-8")
         self.assertRegex(source, r'PDF_KINDS\s*=\s*\("tab",\s*"effects"\)')
+        self.assertIn("效果器分析", source)
+        self.assertNotIn("效果器参数表", source)
 
 
 if __name__ == "__main__":

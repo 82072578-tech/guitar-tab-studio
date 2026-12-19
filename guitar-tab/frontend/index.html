@@ -88,7 +88,7 @@
           <ul class="sample-history-list" id="sample-history-list" aria-label="最近保存的音频样本"></ul>
         </div>
         <p class="hint record-status" id="record-status" aria-live="polite" hidden></p>
-        <p class="hint" id="upload-hint">选择文件后会自动分析一次；修改下方参数会重新分析，旧结果保留到新结果返回。手机可用「录音」直接弹奏后上传（浏览器需允许麦克风）。电吉他可选拾音/效果器音频，木吉他会按原声模式给出音色参考。</p>
+        <p class="hint" id="upload-hint">选择文件后会自动分析一次；修改下方参数或切换模式会重新分析，并先清空旧的效果器分析结果。手机可用「录音」直接弹奏后上传（浏览器需允许麦克风）。电吉他可选拾音/效果器音频，木吉他会按原声模式给出音色参考。</p>
         <p class="hint env-line" id="env-line" role="status" aria-live="polite">正在检测运行环境…</p>
       </section>
 
@@ -266,18 +266,18 @@ E|------------------------------------------------|-----------------------------
 
       <section class="card" id="card-effects" data-collapsible="true">
         <div class="card-head">
-          <h2>效果器参数</h2>
+          <h2>效果器分析</h2>
           <div class="card-actions">
-            <span class="badge" id="effects-badge">启发式估计</span>
+            <span class="badge" id="effects-badge">启发式分析</span>
             <button id="btn-export-effects-pdf" type="button" class="btn btn-ghost btn-small"
-                    aria-label="导出效果器参数表 PDF 文件" disabled>导出参数表 PDF</button>
+                    aria-label="导出效果器分析 PDF 文件" disabled>导出效果器分析 PDF</button>
           </div>
         </div>
-        <p class="hint" id="effects-summary">分析后显示音色、失真、混响、延迟等参数的启发式估计；百分比仅供参考。</p>
+        <p class="hint" id="effects-summary">分析后显示音色、失真、混响、延迟等效果器分析结果；百分比仅供参考。</p>
         <div id="effects-chain" class="effects-chain" aria-label="建议效果链（按信号流顺序）" hidden></div>
         <div id="effects-list" class="effects-list"></div>
-        <div id="effects-warnings" class="effects-warnings" aria-label="效果器估计提示" hidden></div>
-        <p class="empty-inline" id="effects-empty">上传音频并分析后显示效果器参数估计。</p>
+        <div id="effects-warnings" class="effects-warnings" aria-label="效果器分析提示" hidden></div>
+        <p class="empty-inline" id="effects-empty">上传音频并分析后显示效果器分析结果。</p>
       </section>
 
       <section class="card" id="card-fretboard" data-collapsible="true">

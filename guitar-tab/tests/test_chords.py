@@ -211,6 +211,39 @@ class EffectsAnalyzeTest(unittest.TestCase):
         self.assertIn("候选周期", labels)
         self.assertTrue(any("节拍" in warning for warning in result["warnings"]))
 
+    def test_short_audio_chinese_summary(self) -> None:
+        result = analyze_effects(np.zeros(100, dtype=np.float64))
+        self.assertFalse(result["available"])
+        self.assertIn("过短", result["summary"])
+        self.assertTrue(any("\u4e00" <= ch <= "\u9fff" for ch in result["summary"]))
+
+    def test_acoustic_summary_keeps_mode_and_snapshot(self) -> None:
+        result = analyze_effects(self.clean, instrument="acoustic")
+        self.assertTrue(result["available"])
+        self.assertIn("木吉他原声模式", result["summary"])
+        self.assertIn("失真约", result["summary"])
+        self.assertTrue(any("原声模式" in warning for warning in result["warnings"]))
+
+    def test_repeating_phrase_is_not_reported_as_delay(self) -> None:
+        from pathlib import Path
+
+        from backend.audio_io import load_audio
+
+        demo = Path(__file__).resolve().parents[1] / "assets" / "demo_acoustic.wav"
+        samples, sr = load_audio(str(demo))
+        result = analyze_effects(samples, sr=sr, bpm=None)
+        delay = next(p for p in result["parameters"] if p["key"] == "delay")
+        self.assertNotEqual(delay["level"], "检测到", delay)
+        self.assertIsNone(result["features"]["delay_s"])
+
+    def test_non_finite_samples_do_not_crash(self) -> None:
+        dirty = np.array(self.clean, copy=True)
+        dirty[10] = np.nan
+        dirty[20] = np.inf
+        result = analyze_effects(dirty)
+        self.assertTrue(result["available"])
+        self.assertEqual(len(result["parameters"]), 6)
+
 
 if __name__ == "__main__":
     unittest.main()

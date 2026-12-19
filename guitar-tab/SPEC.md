@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 |---|---|
-| 文档版本 | **v1.3.0**（2026-12-19，木吉他/电吉他模式切换与 PDF 导出；§15 含 v1.2.1–v1.3.0） |
+| 文档版本 | **v1.3.1**（2026-12-19，效果器分析改名与稳定性优化；§15 含 v1.2.1–v1.3.1） |
 | 状态 | **冻结（Frozen）** —— 下游实现与验收的唯一契约来源 |
 | 负责人 | architect（需求与架构负责人） |
 | 适用范围 | 本地运行的「音频 → 电吉他单声部 TAB」工具，浏览器中文界面 |
@@ -18,7 +18,7 @@
 
 1. **输入**：本地音乐音频文件（`.wav` / `.mp3` / `.flac` / `.m4a` / `.ogg`），单文件 ≤ 64 MB、时长 ≤ 10 分钟。
 2. **服务端**：Python 3.12 + numpy（+ 可选 scipy / soundfile / librosa）完成：解码 → 起音检测（onset）→ 单音旋律提取（YIN 音高追踪 + 音符切分）→ 吉他指法动态规划 → 六线 ASCII TAB 渲染。
-3. **浏览器端**：展示波形、音符列表、六线 ASCII TAB、指板位置图；支持乐器（电吉他 / 木吉他原声）、**木吉他/电吉他模式切换**（木吉他重参数与和弦解读，电吉他重效果器参数）、调弦（7 种）、变调夹（0–12 品）、量化（关/4/8/16/32 分音符）、BPM（30–300，或自动）；播放高亮（波形 / 音符 / 指板 / TAB 列联动）；导出 TXT、JSON、**六线 TAB 谱 PDF** 与 **效果器参数表 PDF**。
+3. **浏览器端**：展示波形、音符列表、六线 ASCII TAB、指板位置图；支持乐器（电吉他 / 木吉他原声）、**木吉他/电吉他模式切换**（木吉他重参数与和弦解读，电吉他重效果器参数）、调弦（7 种）、变调夹（0–12 品）、量化（关/4/8/16/32 分音符）、BPM（30–300，或自动）；播放高亮（波形 / 音符 / 指板 / TAB 列联动）；导出 TXT、JSON、**六线 TAB 谱 PDF** 与 **效果器分析 PDF**。
 4. **本地一键启动**：`guitar-tab\start.cmd` 或 `guitar-tab\py.cmd run.py`，自动打开浏览器；服务只监听 `127.0.0.1`。
 5. **中文界面**：所有面向用户的文案（按钮、提示、错误、导出头）均为简体中文。
 6. **运行期离线**：启动后不访问任何外部网络/ CDN；前端零构建（原生 HTML/CSS/JS）。
@@ -420,7 +420,7 @@ python run.py [--host 127.0.0.1] [--port 8765] [--no-browser] [--no-fallback]
 | GET | `/assets/<file>` | 返回 `assets/<file>`（演示音频 `demo_riff.wav`；同样仅一层文件名、解析后须在 `assets/` 内，否则 404） |
 | GET | `/api/health` | 健康检查 JSON |
 | POST | `/api/transcribe` | 音频转写（核心接口） |
-| POST | `/api/export/pdf` | 把转写结果排成 PDF（TAB 谱或效果器参数表，见 §6.7 与 §22.2） |
+| POST | `/api/export/pdf` | 把转写结果排成 PDF（TAB 谱或效果器分析，见 §6.7 与 §22.2） |
 | 其他 | `/api/*` | 404/405 JSON（见 §6.5） |
 
 ### 6.3 `GET /api/health`（200）
@@ -605,7 +605,7 @@ E|------------------------------------------------|-----------------------------
   {"kind": "tab", "filename": "demo_riff.wav", "result": {"ok": true, "meta": {}, "notes": [], "tab": {}, "analysis": {}}}
   ```
 
-  `kind` 必填，`tab`（六线 TAB 谱，含曲目信息、和弦解读、TAB 小节与提示）或 `effects`（效果器参数表，含曲目信息、估计摘要、建议效果链、6 项参数、特征与提示）；`result` 必填，为 `POST /api/transcribe` 成功响应（可含 `ok`）；`filename` 可选，用于导出头与默认文件名，自动取 basename、去控制字符、补 `.pdf`。成功响应 200，`Content-Type: application/pdf`、`Cache-Control: no-store`、`Content-Disposition: attachment; filename="<ASCII 回退>"; filename*=UTF-8''<URL 编码名>`。PDF 由纯标准库生成（`backend/pdf_export.py`），内嵌 Noto Sans SC 字体子集（`backend/pdf_font.py`），A4 纵向，可中文检索/复制。非法字段返回 400 `INVALID_PARAM`（`field` 为 `kind`/`result`/`filename`/`body`）。
+  `kind` 必填，`tab`（六线 TAB 谱，含曲目信息、和弦解读、TAB 小节与提示）或 `effects`（效果器分析，含曲目信息、分析摘要、建议效果链、6 项参数、特征与提示）；`result` 必填，为 `POST /api/transcribe` 成功响应（可含 `ok`）；`filename` 可选，用于导出头与默认文件名，自动取 basename、去控制字符、补 `.pdf`。成功响应 200，`Content-Type: application/pdf`、`Cache-Control: no-store`、`Content-Disposition: attachment; filename="<ASCII 回退>"; filename*=UTF-8''<URL 编码名>`。PDF 由纯标准库生成（`backend/pdf_export.py`），内嵌 Noto Sans SC 字体子集（`backend/pdf_font.py`），A4 纵向，可中文检索/复制。非法字段返回 400 `INVALID_PARAM`（`field` 为 `kind`/`result`/`filename`/`body`）。
 
 ---
 
@@ -900,6 +900,7 @@ v1 完成需同时满足：
 | **v1.2.6** | 2026-12-15 | 样本历史增量（§20）：最近成功选择的 5 个音频自动保存在本机（Web/安卓 IndexedDB `gts-samples`；桌面复制到本机历史目录），可重新载入/删除；同名同大小去重；示例与历史载入不重复保存；新增桌面 `SampleHistoryTest` 5 项，全量 293 项通过；安卓重建 APK 2.4/versionCode 6 | 用户要求“选择音乐样本时，可保存5个，并加入历史记录和删除功能” |
 | **v1.2.7** | 2026-12-19 | 环境适配与效果器细化（§21）：新增 POSIX 启动脚本 `py.sh`/`setup_deps.sh`/`start*.sh`；Web「环境」行、录音约束降级与存储降级、在线/离线刷新；桌面跨平台试听与平台提示；effects 新增 `parameters[].details` 与 `chain`（6 项顺序固定），health 新增 `platform`；前端/桌面显示置信度、依据、建议效果链与 warnings；全量 298 项通过；安卓重建 APK 2.5/versionCode 7（9,575,575 字节，SHA-256 `f7af32af...`）；旧 2.4 APK 删除 | 用户要求“优化环境适配，细化效果器显示与解析”，并遵循三端同步与旧版清理规则 |
 | **v1.3.0** | 2026-12-19 | 模式切换与 PDF 导出（§22）：三端新增木吉他/电吉他模式切换（木吉他重参数与和弦解读，电吉他重效果器参数）；新增 `backend/pdf_export.py` 与内嵌字体 `backend/pdf_font.py`、`POST /api/export/pdf`；Web/安卓/桌面导出六线 TAB 谱 PDF 与效果器参数表 PDF；Android 桥接 `saveBase64` 与新版本 2.6；全量 315 项通过；APK 2.6 10,980,657 字节，SHA-256 `2a7e68d5...`，versionCode 8，旧 2.5 删除（详见 §22.3） | 用户要求“增加切换模式功能……六线TAB谱导出为PDF格式……效果器参数增加导出参数表功能，格式也为PDF格式” |
+| **v1.3.1** | 2026-12-19 | 效果器分析改名与优化（§23）：界面/导出将「效果器估计」改为「效果器分析」；摘要按模式可读；延迟拒绝高强度重复乐句；切换模式或重新分析先清空旧效果器结果；失败提示中文。JSON 键集合不变 | 用户要求“效果器估计也改成效果器分析并且优化效果器分析功能” |
 | 待定 | — | basic-pitch 是否作为增强引擎实现 | 本机时间盒内 TensorFlow 安装未完成，待 captain 决定是否新增任务 |
 
 **关键决策记录**
@@ -950,9 +951,9 @@ v1 完成需同时满足：
 - 顶层新增 `chain`（list[{key,label,enabled,setting}]，按信号流顺序固定 6 项：`noise_gate → compression → drive → tone → delay → reverb`）；`enabled` 为布尔，表示该效果在当前信号中是否疑似启用；`setting` 为该参数的文字设定摘要。不可用/静音时为 `[]`。
 - 原有键集合、`percent`/`level`/`value_text` 取值与 `features` 公式不变；`confidence` 说明与 `warnings` 文案更具体（如“输入可能过载削波”“延迟与节拍重合，无法区分”），测试仅断言键与取值范围，不断言具体文案。
 
-- `drive`：波峰因数 + 削波样本比例；`tone`：低频(<200 Hz)/中频(200–2000 Hz)/高频(>2000 Hz)能量百分比；`reverb`：尾部能量比（稀疏信号用峰值尾比，密集信号用分位数回退）；`delay`：包络自相关 80–1200 ms（与节拍重合时标注不可区分）；`compression`：p90/p10 动态范围；`noise_gate`：包络 p2 底噪（下限 -96 dBFS，显示“近似静音”）。
+- `drive`：波峰因数 + 削波样本比例；`tone`：低频(<200 Hz)/中频(200–2000 Hz)/高频(>2000 Hz)能量百分比；`reverb`：尾部能量比（稀疏信号用峰值尾比，密集信号用分位数回退）；`delay`：包络自相关 80–1200 ms（与节拍重合时标注不可区分；反馈 ≥ 0.95 视为重复乐句，不报延迟）；`compression`：p90/p10 动态范围；`noise_gate`：包络 p2 底噪（下限 -96 dBFS，显示“近似静音”）。
 - **不输出调制（合唱/镶边）**：单声道下与 120 BPM 节奏谐波无法可靠区分（实测颤音仅 38.7% 检出、干净拨弦 100% 误报），故 v1 明确不提供。
-- 限制：启发式估计，不是真实效果器参数；`summary` 只给方向性描述，界面标注“启发式估计”。
+- 限制：启发式分析，不是真实效果器参数；`summary` 按电吉他/木吉他模式给出可读摘要，界面标注“启发式分析”。过短/静音返回中文原因；木吉他不可用时不得用原声参考文案覆盖失败原因。
 
 ### 16.4 前端可折叠卡片
 
@@ -991,7 +992,7 @@ v1 完成需同时满足：
 
 - 顶栏：试听 / 打开音频 / 载入示例 / 开始分析；状态栏显示状态与耗时。
 - 左栏：音频信息、参数（调弦/变调夹/量化/BPM）、摘要（音符/小节/时长/速度/调弦/变调夹/引擎/耗时）、波形。
-- 右栏：六线 TAB（只读 `Text` + 横竖滚动条，含导出 TXT/复制）、音符表、分析标签页（和弦解读 / 效果器参数 / 指板位置）。
+- 右栏：六线 TAB（只读 `Text` + 横竖滚动条，含导出 TXT/复制）、音符表、分析标签页（和弦解读 / 效果器分析 / 指板位置）。
 - **音符常态折叠**：默认只渲染前 `PREVIEW_NOTES = 5` 行；标题显示 `音符 · N`；「展开全部」仅增加 `Treeview` 行数，`height=5` 固定，出现内部滚动条。**展开/收起不改变窗口或卡片高度**（`toggle_notes` 只重填行）。
 - 参数修改需点「开始分析」重新分析（不做网页版的自动重算）；分析在后台线程执行，完成后经 `root.after` 回主线程刷新。
 - 试听：WAV 直接 `winsound.PlaySound`；其它格式先经 `audio_io.decode_to_wav` 转临时 WAV，退出时清理；播放时 TAB/指板不联动（与网页版不同，v1 桌面版限制）。
@@ -1030,8 +1031,8 @@ guitar-tab\py.cmd desktop.py assets\demo_riff.wav --screenshot artifacts\desktop
 - `meta` 固定键由 15 个扩为 17 个（§4.5）：新增 `instrument` 与 `instrument_label`；其余字段语义不变。
 - 校验：`instrument` 必须精确等于 `electric`/`acoustic`；缺省（HTTP 未传）→ `electric`；空字符串或未知值 → `ValueError`，HTTP 400 `INVALID_PARAM`（`field=instrument`，message「乐器取值必须为 electric/acoustic」）。
 - 行为差异仅限展示与效果器语义：
-  - 电吉他：保留既有 `analysis.effects` 启发式估计。
-  - 木吉他：`analysis.effects.available=true`，`summary` 固定为「木吉他原声模式：未做箱头/效果器建模，以下参数仅作音色参考。」，并在 `meta.warnings` 追加「原声模式：效果器参数为启发式参考」；和弦检测、指法 DP、TAB 渲染、DSP/阈值完全复用。
+  - 电吉他：保留既有 `analysis.effects` 启发式分析。
+  - 木吉他：`analysis.effects.available=true` 时，`summary` 以「木吉他原声模式：未做箱头/效果器建模，以下参数仅作音色参考。」开头，并附失真/音色/压缩/延迟/混响的可读摘要；`meta.warnings` 追加「原声模式：效果器参数为启发式参考」。过短或静音时保留中文失败原因，不用原声参考文案覆盖。和弦检测、指法 DP、TAB 渲染、DSP/阈值完全复用。
 - 调弦新增 `dadgad` / `open_d` / `open_g`（§2.4），`GET /api/health` 的 `tunings` 同步为 7 项；`/api/transcribe?tuning=` 接受 7 个 key。
 
 ### 18.2 前端 / 桌面 / 安卓
@@ -1152,7 +1153,7 @@ guitar-tab\py.cmd desktop.py assets\demo_riff.wav --screenshot artifacts\desktop
 - **木吉他模式**：参数与和弦解读优先——右侧结果区把 `#card-chords` 排到 `#card-effects` 之前，`#card-params` 与 `#card-chords` 加 `is-mode-focus` 高亮；效果器参数卡降级为辅助但仍完整显示。`#mode-hint` 文案：“木吉他模式 · 参数与和弦解读优先：右侧先看和弦解读，参数重点展示，效果器仅作辅助参考。”
 - **电吉他模式**：效果器参数优先——`#card-effects` 排到 `#card-chords` 之前并加 `is-mode-focus` 高亮；参数与和弦解读仍可查看。`#mode-hint` 文案：“电吉他模式 · 效果器参数优先：右侧先看效果器参数，参数与和弦解读仍可查看。”
 - **Web/安卓端**：顶栏提供两个模式按钮（`#btn-mode-electric` / `#btn-mode-acoustic`），显式 `aria-pressed`、`is-active` 与 `data-mode` 标记；卡片通过 `is-mode-focus` / `data-mode` 样式调整视觉优先级，不改内容数据。
-- **桌面端**：参数区提供「电吉他模式 / 木吉他模式」按钮（`mode_buttons`），`set_mode()` 同步 `instrument_var`、模式提示与标签页选中（木吉他默认「和弦解读」，电吉他默认「效果器参数」）；`MODE_HINTS` 与 Web 端语义一致。
+- **桌面端**：参数区提供「电吉他模式 / 木吉他模式」按钮（`mode_buttons`），`set_mode()` 同步 `instrument_var`、模式提示与标签页选中（木吉他默认「和弦解读」，电吉他默认「效果器分析」）；`MODE_HINTS` 与 Web 端语义一致。
 - **安卓离线版**：复用同一前端页面与模式逻辑，WebView 本地资源加载，离线可用。
 
 ### 22.2 PDF 导出
@@ -1160,8 +1161,8 @@ guitar-tab\py.cmd desktop.py assets\demo_riff.wav --screenshot artifacts\desktop
 - **生成器**：`backend/pdf_export.py`，纯标准库（不依赖 reportlab/fpdf/weasyprint）。公开接口：`build_pdf(kind, result) -> bytes`（`kind` 仅 `tab`/`effects`）、`default_pdf_filename(kind, result) -> str`、`export_pdf_b64(kind, result, filename=None) -> dict`（失败抛 `PdfExportError`）。A4 纵向，左右 46pt、上下 42pt 边距；页脚 `GuitarTab Studio · <标题> · 第 N 页 / 共 M 页`。
 - **字体**：`backend/pdf_font.py` 内嵌 Noto Sans SC 子集（SIL OFL 1.1，GB2312 一级字库，TrueType），运行期按需解析 cmap/hmtx 并嵌入 PDF `/FontFile2` + `/ToUnicode` CMap；不完整字体回退 `?`。PDF 文件约 1.3 MB，支持中文显示、检索与复制。
 - **TAB 谱内容**：抬头 `GUITARTAB STUDIO / 导出时间 / 六线 TAB 谱 / 文件名 / 模式横幅`；曲目信息（源文件、模式、乐器、调弦、变调夹、量化、速度、时长、音符数、小节数、引擎、导出时间）；木吉他模式先「和弦解读」再 TAB（含调性/进行/逐段表格/注意），电吉他模式 TAB 优先；六线 TAB 每小节重绘 6 条线，品位数字置于对应弦上，小节超宽自动换页，页眉续页「六线 TAB（续）」；末尾分析提示（含未落位音符说明与引擎/效果器参考提示）。
-- **效果器参数表内容**：抬头 `效果器参数表`；曲目信息；模式提示；估计摘要（置信度/一句话摘要）；建议效果链表（序号/效果器/状态/参数说明，未启用项灰显）；效果器参数表（效果器/参数值/分项依据/状态）；音频特征明细；提示列表（warnings）。
-- **三端接入**：Web/安卓端导出按钮 `#btn-export-pdf`（"导出 PDF"）与 `#btn-export-effects-pdf`（"导出参数表 PDF"），在线走 `POST /api/export/pdf`，离线走 `window.GTSOffline.exportPdf()`（动态加载 `pdf_export.py`/`pdf_font.py`）；下载用 Blob；安卓 `LocalBridge.saveBase64(filename, base64, mime)` 保存到「下载/GuitarTab」；桌面端按钮「导出 PDF」/「导出参数表 PDF」，`asksaveasfilename` 选择路径并写文件。
+- **效果器分析内容**：抬头 `效果器分析`；曲目信息；模式提示；分析摘要（置信度/一句话摘要）；建议效果链表（序号/效果器/状态/参数说明，未启用项灰显）；效果器分析表（效果器/参数值/分项依据/状态）；音频特征明细；提示列表（warnings）。
+- **三端接入**：Web/安卓端导出按钮 `#btn-export-pdf`（"导出 PDF"）与 `#btn-export-effects-pdf`（"导出效果器分析 PDF"），在线走 `POST /api/export/pdf`，离线走 `window.GTSOffline.exportPdf()`（动态加载 `pdf_export.py`/`pdf_font.py`）；下载用 Blob；安卓 `LocalBridge.saveBase64(filename, base64, mime)` 保存到「下载/GuitarTab」；桌面端按钮「导出 PDF」/「导出效果器分析 PDF」，`asksaveasfilename` 选择路径并写文件。
 - **文件名**：默认 `<原文件名去扩展名>_<yyyymmdd-HHMMSS>_tab.pdf` 或 `_effects.pdf`（生成时间戳由服务端/本地当前时间决定）；自定义 `filename` 取 basename 并自动补 `.pdf`。
 
 ### 22.3 测试与验收
@@ -1174,3 +1175,29 @@ guitar-tab\py.cmd desktop.py assets\demo_riff.wav --screenshot artifacts\desktop
 ### 22.4 非目标
 
 - 不做付费 PDF 库/外部字体下载（字体随仓库分发）；不做加密/签名 PDF/可编辑表单；不做 MusicXML/GP 排版；模式切换不改变后端 DSP 与 tab/effects 算法，仅影响界面优先级与导出排版顺序。
+
+## 23. 本地增量：效果器分析改名与稳定性（v1.3.1，向后兼容）
+
+> 本章在 v1.3.0 基础上追加。不删除或重命名既有 JSON 键；`kind="effects"` 与文件名 `_effects.pdf` 保持不变。
+
+### 23.1 文案
+
+- 网页卡片标题、桌面标签页、PDF 抬头、导出按钮与说明文档中，原「效果器估计 / 效果器参数表」面向用户的名称改为「效果器分析」。
+- 界面徽章由「启发式估计」改为「启发式分析」。历史变更记录中的旧称保留。
+
+### 23.2 分析
+
+- `analyze_effects(..., instrument=)`：电吉他摘要以「电吉他模式：」开头并包含失真、音色、压缩、延迟、混响；木吉他可用结果保留「木吉他原声模式」并附同一组可读参数。
+- 过短、静音、采样率无效或内部失败返回中文 `summary`；木吉他模式不得覆盖不可用摘要。
+- 非有限样本先清洗再分析。延迟取自相关局部峰值；反馈 ≥ 0.95 视为重复乐句，不报检出。
+- 音频不足 1 秒时 `confidence` 为「低（启发式）」，否则仍为「低-中（启发式）」。
+
+### 23.3 界面状态
+
+- 网页：重新分析或切换模式时立即清空效果器卡片（列表、建议链、提示），失败时在卡片与错误条显示中文原因。
+- 桌面：开始分析时清空效果器标签页；失败时写入中文失败摘要。
+- 安卓离线复用同一网页与 `effects.py`。
+
+### 23.4 非目标
+
+- 不做真实效果器建模；不改 TAB/和弦算法；不在本次重建 APK（需 Android SDK）。
