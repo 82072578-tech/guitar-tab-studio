@@ -63,6 +63,17 @@
     compression: '压缩',
     noise_gate: '噪声门',
   };
+  const EFFECT_LEVEL_LABELS = {
+    clean: '偏干净',
+    edge: '轻度过载',
+    crunch: '明显失真',
+    heavy: '重度失真',
+  };
+
+  function effectLevelText(level) {
+    const text = String(level || '').trim();
+    return EFFECT_LEVEL_LABELS[text] || text;
+  }
   const COLLAPSE_STORAGE_KEY = 'gts-collapsed-cards';
   const MODE_STORAGE_KEY = 'gts-play-mode';
   const MODE_LABELS = { electric: '电吉他模式', acoustic: '木吉他模式' };
@@ -1478,7 +1489,7 @@
       if (param.level) {
         const level = document.createElement('span');
         level.className = 'effect-level';
-        level.textContent = param.level;
+        level.textContent = effectLevelText(param.level);
         row.appendChild(level);
       }
       const details = renderEffectDetails(param);

@@ -397,6 +397,8 @@ class FrontendStaticTest(unittest.TestCase):
             "data.chain",
             "data.warnings",
             "data.confidence",
+            "effectLevelText",
+            "clean: '偏干净'",
         ):
             self.assertIn(token, self.js_text, f"app.js 缺少效果器细化实现：{token}")
         for token in (
