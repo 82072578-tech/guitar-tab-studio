@@ -14,7 +14,8 @@
    - 短暂的八度跳变（≤ 120 ms 且与相邻长段相差恰好 12 个半音）回并到相邻段，
      抑制 YIN 在换音/衰减尾部的偶发八度误判；
    - 对同一音高内部由谱能量低谷/新起音分开的重复音重新切分（避免把两次同音
-     弹奏合并成一个长音）。
+     弹奏合并成一个长音）；
+   - 逐帧修正弱基频低八度，并把中高音吸附到邻近谱峰，减轻扫弦时的音高抖动。
 
 输出 note dict 严格为 SPEC §2.1 的五个键，按 ``start`` 升序且互不重叠。
 
@@ -75,6 +76,18 @@ _HARMONIC_WEIGHTS: tuple[float, ...] = (1.0, 0.5, 0.33, 0.25, 0.2, 0.16)
 TONALITY_MIN: float = 0.08
 #: 频谱峰值搜索容差（bin 数），吸收 ±5 音分微失谐与 FFT 栅栏效应。
 _PEAK_BIN_TOLERANCE: int = 2
+#: 弱基频抬升：基频能量低于最强 2/3/4 倍频的该比例时，改跟真实基频。
+_FUNDAMENTAL_LIFT_RATIO: float = 0.28
+#: 把 YIN 频率吸附到邻近谱峰的最大音分偏差。
+_SNAP_CENTS: float = 90.0
+#: 谱峰吸附要求峰值至少比当前频率处强这么多倍。
+_SNAP_MAG_RATIO: float = 1.20
+#: 谱峰吸附的最低频率（Hz）；更低音用 YIN 周期，避免粗 FFT 栅栏把低音拉偏。
+_SNAP_MIN_HZ: float = 160.0
+#: 有声帧频率的中值滤波半宽（帧）。
+_PITCH_MEDIAN_RADIUS: int = 2
+#: 二次谱分析 FFT 长度，提高中高音谱峰分辨率。
+_REFINE_FFT: int = 8192
 
 
 def _as_1d_float(samples: np.ndarray) -> np.ndarray:
@@ -430,12 +443,120 @@ def track_pitch(
         freqs[start:stop] = best_freq
         confidence[start:stop] = frame_confidence
 
+    freqs = _refine_pitch_frames(x, times, freqs, sr, fmax)
     return {
         "times": np.asarray(times, dtype=np.float64),
         "freqs": np.asarray(freqs, dtype=np.float64),
         "confidence": np.asarray(confidence, dtype=np.float64),
         "rms": np.asarray(rms, dtype=np.float64),
     }
+
+
+def _spectrum_mag_at(
+    spectrum: np.ndarray, freq: float, sr: int, n_fft: int
+) -> float:
+    """取频谱在 ``freq`` 附近 ±2 bin 的最大幅度。"""
+    if freq <= 0.0 or freq >= 0.95 * sr / 2.0:
+        return 0.0
+    bin_index = int(round(freq * n_fft / float(sr)))
+    bin_index = min(max(bin_index, 1), spectrum.size - 2)
+    lo = max(0, bin_index - 2)
+    hi = min(spectrum.size, bin_index + 3)
+    return float(spectrum[lo:hi].max())
+
+
+def _refine_pitch_frames(
+    samples: np.ndarray,
+    times: np.ndarray,
+    freqs: np.ndarray,
+    sr: int,
+    fmax: float,
+) -> np.ndarray:
+    """修正弱基频低八度、把中高音吸附到谱峰，并做短时中值平滑。
+
+    和弦/扫弦时 YIN 容易锁到缺失基频的低八度（例如把 C4 听成 C2），
+    或被邻弦拉到半音之间。这里用局部频谱检查基频是否真实存在，再把
+    中高音收到最近的稳定谱峰；单音旋律的 YIN 结果通常已经正确，不会被改写。
+    """
+    if freqs.size == 0:
+        return freqs
+    x = np.asarray(samples, dtype=np.float64).reshape(-1)
+    win_len = FRAME
+    n_fft = max(_REFINE_FFT, 1 << int(math.ceil(math.log2(2 * win_len))))
+    window = np.hanning(win_len)
+    freqs_hz = np.fft.rfftfreq(n_fft, 1.0 / float(sr))
+    refined = np.asarray(freqs, dtype=np.float64).copy()
+    half = win_len // 2
+
+    for index, (time_s, freq) in enumerate(zip(times, refined)):
+        freq = float(freq)
+        if freq <= 0.0:
+            continue
+        center = int(round(float(time_s) * sr))
+        start = center - half
+        frame = np.zeros(win_len, dtype=np.float64)
+        src_lo = max(0, start)
+        src_hi = min(x.size, start + win_len)
+        if src_hi > src_lo:
+            frame[src_lo - start : src_hi - start] = x[src_lo:src_hi]
+        spectrum = np.abs(np.fft.rfft(frame * window, n_fft))
+
+        for _ in range(3):
+            fundamental = _spectrum_mag_at(spectrum, freq, sr, n_fft)
+            best_mag = 0.0
+            best_freq = freq
+            for multiple in (2, 3, 4):
+                candidate = freq * multiple
+                if candidate > float(fmax):
+                    continue
+                mag = _spectrum_mag_at(spectrum, candidate, sr, n_fft)
+                if mag > best_mag:
+                    best_mag = mag
+                    best_freq = candidate
+            if best_mag > 0.0 and fundamental < _FUNDAMENTAL_LIFT_RATIO * best_mag:
+                freq = best_freq
+            else:
+                break
+
+        if freq >= _SNAP_MIN_HZ:
+            low = freq * 2.0 ** (-_SNAP_CENTS / 1200.0)
+            high = freq * 2.0 ** (_SNAP_CENTS / 1200.0)
+            band = np.flatnonzero((freqs_hz >= low) & (freqs_hz <= high))
+            if band.size:
+                peak_bin = int(band[int(np.argmax(spectrum[band]))])
+                if 1 <= peak_bin < spectrum.size - 1:
+                    left = float(spectrum[peak_bin - 1])
+                    center_mag = float(spectrum[peak_bin])
+                    right = float(spectrum[peak_bin + 1])
+                    denom = left - 2.0 * center_mag + right
+                    delta = 0.0 if abs(denom) < 1e-12 else 0.5 * (left - right) / denom
+                    peak_freq = (peak_bin + delta) * sr / float(n_fft)
+                else:
+                    peak_freq = peak_bin * sr / float(n_fft)
+                if (
+                    peak_freq > 0.0
+                    and abs(1200.0 * np.log2(peak_freq / freq)) <= _SNAP_CENTS
+                    and _spectrum_mag_at(spectrum, peak_freq, sr, n_fft)
+                    >= _SNAP_MAG_RATIO * _spectrum_mag_at(spectrum, freq, sr, n_fft)
+                ):
+                    freq = float(peak_freq)
+
+        if freq > float(fmax) * 1.05:
+            freq = float(fmax)
+        refined[index] = freq
+
+    radius = _PITCH_MEDIAN_RADIUS
+    smoothed = refined.copy()
+    for index, freq in enumerate(refined):
+        if freq <= 0.0:
+            continue
+        lo = max(0, index - radius)
+        hi = min(refined.size, index + radius + 1)
+        voiced = refined[lo:hi]
+        voiced = voiced[voiced > 0.0]
+        if voiced.size >= 3:
+            smoothed[index] = float(np.median(voiced))
+    return smoothed
 
 
 # ---------------------------------------------------------------------------

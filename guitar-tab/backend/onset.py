@@ -195,6 +195,7 @@ def detect_onsets(
     out_strengths = np.asarray([float(strength[i]) for i in kept], dtype=np.float64)
     # 补零分析会让 t=0 附近的帧中心落到负时间；起音时间不应早于音频起点。
     out_times = np.maximum(out_times, 0.0)
+    out_times = _refine_onset_times(samples, out_times, sr)
     if out_times.size > 1:
         monotonic = np.concatenate(([True], np.diff(out_times) > 0.0))
         out_times = out_times[monotonic]
@@ -203,6 +204,52 @@ def detect_onsets(
     if max_strength > 0.0:
         out_strengths = out_strengths / max_strength
     return {"times": out_times, "strengths": out_strengths}
+
+
+def _refine_onset_times(
+    samples: np.ndarray, times: np.ndarray, sr: int
+) -> np.ndarray:
+    """把谱通量峰回推到局部能量上升沿，减小分析窗造成的系统性偏早。
+
+    通量峰往往出现在拨弦进入 Hann 窗之后、到达窗中心之前，点击轨可偏早
+    约 15 ms。用短窗 RMS 从峰前回溯到上升沿，通常能把误差收到几毫秒内。
+    """
+    if times.size == 0:
+        return times
+    x = _as_1d_float(samples)
+    win = 256
+    hop = 64
+    if x.size < win or sr <= 0:
+        return times
+    n_frames = 1 + (x.size - win) // hop
+    if n_frames <= 1:
+        return times
+    index = np.arange(win, dtype=np.int64)[None, :] + hop * np.arange(
+        n_frames, dtype=np.int64
+    )[:, None]
+    rms = np.sqrt(np.mean(x[index] * x[index], axis=1))
+    rms_times = (hop * np.arange(n_frames, dtype=np.float64) + win / 2.0) / float(sr)
+    refined = np.asarray(times, dtype=np.float64).copy()
+    for i, onset in enumerate(times):
+        mask = (rms_times >= float(onset) - 0.03) & (rms_times <= float(onset) + 0.02)
+        if not np.any(mask):
+            continue
+        local_t = rms_times[mask]
+        local = rms[mask]
+        peak = float(local.max())
+        threshold = max(0.2 * peak, 1e-4)
+        peak_index = int(np.argmax(local))
+        walk = peak_index
+        while walk > 0 and local[walk] >= threshold:
+            walk -= 1
+        candidate = float(local_t[min(walk + 1, local_t.size - 1)])
+        if abs(candidate - float(onset)) <= 0.025:
+            refined[i] = max(0.0, candidate)
+    if refined.size > 1:
+        for i in range(1, refined.size):
+            if refined[i] <= refined[i - 1]:
+                refined[i] = refined[i - 1] + 1e-4
+    return refined
 
 
 def estimate_tempo(
@@ -254,6 +301,9 @@ def estimate_tempo(
     unique_mask = np.concatenate(([True], np.diff(onset_times) > 1e-6))
     onset_times = onset_times[unique_mask]
     weights = weights[unique_mask]
+    if onset_times.size < 2:
+        return round(fallback, 1)
+    onset_times, weights = _cluster_strum_onsets(onset_times, weights)
     if onset_times.size < 2:
         return round(fallback, 1)
 
@@ -325,4 +375,65 @@ def estimate_tempo(
         bpm *= 2.0
         guard += 1
     bpm = float(np.clip(bpm, min_bpm, max_bpm))
-    return round(bpm, 1)
+    bpm = _fold_double_time(bpm, onset_times, min_bpm, max_bpm)
+    return round(float(np.clip(bpm, min_bpm, max_bpm)), 1)
+
+
+def _cluster_strum_onsets(
+    times: np.ndarray, weights: np.ndarray, gap: float = 0.10
+) -> tuple[np.ndarray, np.ndarray]:
+    """扫弦会在 ~100 ms 内留下一串起音；速度估计前先收成一次事件。
+
+    仅当间隔分布同时出现大量短间隔与长间隔时才合并，避免把均匀十六分
+    音符并掉。
+    """
+    if times.size < 6:
+        return times, weights
+    iois = np.diff(times)
+    if iois.size == 0:
+        return times, weights
+    short_ratio = float(np.mean(iois < 0.10))
+    long_ratio = float(np.mean(iois >= 0.28))
+    if short_ratio < 0.25 or long_ratio < 0.25:
+        return times, weights
+
+    clustered_times = [float(times[0])]
+    clustered_weights = [float(weights[0])]
+    last_raw = float(times[0])
+    for time_s, weight in zip(times[1:], weights[1:]):
+        time_s = float(time_s)
+        weight = float(weight)
+        if time_s - last_raw <= gap:
+            clustered_weights[-1] = max(clustered_weights[-1], weight)
+            last_raw = time_s
+        else:
+            clustered_times.append(time_s)
+            clustered_weights.append(weight)
+            last_raw = time_s
+    return (
+        np.asarray(clustered_times, dtype=np.float64),
+        np.asarray(clustered_weights, dtype=np.float64),
+    )
+
+
+def _fold_double_time(
+    bpm: float,
+    times: np.ndarray,
+    min_bpm: float,
+    max_bpm: float,
+) -> float:
+    """十六分音符常被估成双倍速；若半速周期同样稳定则折回。
+
+    起音间隔若密到十六分音符一级（约 < 155 ms），240 BPM 附近的估计更常
+    对应 120 BPM 的十六分，而不是 240 BPM 的四分音符点击轨（间隔约 250 ms）。
+    """
+    if bpm < 220.0 or times.size < 4:
+        return bpm
+    half = bpm / 2.0
+    if half < float(min_bpm) or half > float(max_bpm):
+        return bpm
+    iois = np.diff(times)
+    # 240 BPM 点击轨间隔约 250 ms；120 BPM 十六分音符间隔约 125 ms。
+    if iois.size > 0 and float(np.median(iois)) < 0.155:
+        return half
+    return bpm
