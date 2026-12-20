@@ -50,13 +50,18 @@ BG = "#0b1016"
 PANEL = "#141b24"
 CARD = "#1a232e"
 BORDER = "#2a3848"
+BORDER_SOFT = "#223140"
+INSET = "#0e141c"
 TEXT = "#e8eef5"
 MUTED = "#93a3b5"
 ACCENT = "#4eb6e8"
 ACCENT_SOFT = "#3ecf96"
 WARN = "#ffb45c"
 MONO = "#dbeafe"
-PANEL_DARK = "#0d141d"
+PANEL_DARK = "#0e141c"
+ACOUSTIC_BG = "#0c110e"
+METER_TRACK = "#223146"
+METER_TRACK_ACOUSTIC = "#24342b"
 
 FONT = "Microsoft YaHei UI"
 MONO_FONT = "Consolas"
@@ -107,6 +112,8 @@ MODE_FOCUS = {
     "acoustic": "当前可做：查看调弦、变调夹、和弦进行与指法；效果器分析只作音色参考。",
 }
 KEEP_WORDS = (
+    "「效果器分析」",
+    "「和弦解读」",
     "效果器分析",
     "和弦解读",
     "建议效果链",
@@ -178,10 +185,23 @@ MODE_TAB_LABELS = {
     "electric": ("和弦解读", "效果器分析 · 重点", "指板位置"),
     "acoustic": ("和弦解读 · 重点", "效果器分析 · 音色参考", "指板位置"),
 }
+MODE_CARD = {
+    "electric": {
+        "kicker": "电声 · 效果优先",
+        "name": "电吉他模式",
+        "focus": "失真、音色、延迟、效果链、六线 TAB",
+    },
+    "acoustic": {
+        "kicker": "原声 · 和弦优先",
+        "name": "木吉他模式",
+        "focus": "调弦、变调夹、和弦进行、指法按法",
+    },
+}
 MODE_BUTTON_TEXT = {
     "electric": "电吉他模式\n效果器分析优先",
     "acoustic": "木吉他模式\n和弦优先",
 }
+MODE_INK = {"electric": "#04141c", "acoustic": "#082015"}
 EFFECT_LEVEL_LABELS = {
     "clean": "偏干净",
     "edge": "轻度过载",
@@ -423,18 +443,31 @@ def effect_details_line(entry: dict | None) -> str:
     return " · ".join(parts)
 
 
-def effect_chain_text(effects: dict | None) -> str:
-    """按信号流顺序的建议效果链，启用项用 ●、未启用项用 ○ 标记。"""
+def effect_chain_items(effects: dict | None) -> list[dict]:
+    """建议效果链条目：``{label, setting, enabled}``，供桌面芯片与文本共用。"""
     if not effects:
-        return ""
-    parts: list[str] = []
+        return []
+    items: list[dict] = []
     for item in effects.get("chain") or []:
         if not isinstance(item, dict):
             continue
-        label = str(item.get("label") or item.get("key") or "—")
-        setting = str(item.get("setting") or "")
+        items.append(
+            {
+                "label": str(item.get("label") or item.get("key") or "—"),
+                "setting": str(item.get("setting") or ""),
+                "enabled": bool(item.get("enabled")),
+            }
+        )
+    return items
+
+
+def effect_chain_text(effects: dict | None) -> str:
+    """按信号流顺序的建议效果链，启用项用 ●、未启用项用 ○ 标记。"""
+    parts: list[str] = []
+    for item in effect_chain_items(effects):
         mark = "●" if item.get("enabled") else "○"
-        parts.append(f"{mark} {label}" + (f"：{setting}" if setting else ""))
+        setting = item.get("setting") or ""
+        parts.append(f"{mark} {item['label']}" + (f"：{setting}" if setting else ""))
     return " → ".join(parts)
 
 
@@ -666,13 +699,13 @@ class DesktopApp:
     def _set_window_geometry(self) -> None:
         screen_w = self.root.winfo_screenwidth()
         screen_h = self.root.winfo_screenheight()
-        width = min(self._s(1240), screen_w - self._s(32))
-        height = min(self._s(940), screen_h - self._s(56))
-        width = max(width, min(self._s(1040), screen_w - self._s(20)))
-        height = max(height, min(self._s(760), screen_h - self._s(40)))
+        width = min(self._s(1280), screen_w - self._s(32))
+        height = min(self._s(1100), screen_h - self._s(48))
+        width = max(width, min(self._s(1080), screen_w - self._s(20)))
+        height = max(height, min(self._s(820), screen_h - self._s(40)))
         self.root.minsize(
-            min(self._s(1040), screen_w - self._s(20)),
-            min(self._s(720), screen_h - self._s(40)),
+            min(self._s(1080), screen_w - self._s(20)),
+            min(self._s(760), screen_h - self._s(40)),
         )
         x = max(0, (screen_w - width) // 2)
         y = max(0, (screen_h - height) // 2 - self._s(8))
@@ -717,7 +750,12 @@ class DesktopApp:
         self.effect_percent: list[tk.IntVar] = [tk.IntVar(value=0) for _ in range(6)]
         self.effect_labels: list[tk.StringVar] = [tk.StringVar(value="—") for _ in range(6)]
         self.effect_values: list[tk.StringVar] = [tk.StringVar(value="—") for _ in range(6)]
+        self.effect_level_vars: list[tk.StringVar] = [tk.StringVar(value="") for _ in range(6)]
         self.effect_detail_vars: list[tk.StringVar] = [tk.StringVar(value="") for _ in range(6)]
+        self._effect_meter_state: list[dict] = [{"percent": 0, "unknown": True} for _ in range(6)]
+        self._accent_bars: list[tk.Frame] = []
+        self._effect_meters: list[tk.Canvas] = []
+        self._effect_cards: list[tk.Frame] = []
         self.stat_vars = {key: tk.StringVar(value="—") for key in ("notes", "measures", "duration", "bpm", "instrument", "tuning", "capo", "engine", "elapsed")}
         self.hint_var = tk.StringVar(
             value=f"{platform.system()} {platform.release()} · Python {sys.version_info.major}.{sys.version_info.minor} · numpy · ffmpeg · 本地离线"
@@ -741,70 +779,96 @@ class DesktopApp:
             "TButton",
             background=CARD,
             foreground=TEXT,
-            borderwidth=0,
-            padding=(self._s(13), self._s(7)),
+            borderwidth=1,
+            relief="solid",
+            bordercolor=BORDER,
+            lightcolor=BORDER,
+            darkcolor=BORDER,
+            padding=(self._s(12), self._s(6)),
             font=(FONT, 9, "bold"),
         )
         style.map(
             "TButton",
-            background=[("active", "#22334a"), ("pressed", "#1b2939"), ("disabled", PANEL)],
+            background=[("active", "#1e2a38"), ("pressed", "#17202b"), ("disabled", PANEL)],
             foreground=[("active", "#ffffff"), ("disabled", "#55657d")],
+            bordercolor=[("active", "#3d5166"), ("disabled", BORDER_SOFT)],
         )
         style.configure(
             "Accent.TButton",
             background=ACCENT,
-            foreground="#04121f",
+            foreground="#04141c",
+            borderwidth=1,
+            relief="solid",
+            bordercolor=ACCENT,
+            lightcolor=ACCENT,
+            darkcolor=ACCENT,
             font=(FONT, 10, "bold"),
-            padding=(self._s(17), self._s(8)),
+            padding=(self._s(14), self._s(6)),
         )
         style.map(
             "Accent.TButton",
-            background=[("active", "#8ae2ff"), ("pressed", "#3fb8ec"), ("disabled", "#173248")],
+            background=[("active", ACCENT), ("pressed", ACCENT), ("disabled", "#173248")],
             foreground=[("disabled", "#4b657a")],
+            bordercolor=[("disabled", "#173248")],
         )
         style.configure(
             "Ghost.TButton",
-            background=CARD,
+            background=PANEL,
             foreground="#c8d4e3",
-            borderwidth=0,
-            padding=(self._s(10), self._s(6)),
+            borderwidth=1,
+            relief="solid",
+            bordercolor=BORDER,
+            lightcolor=BORDER,
+            darkcolor=BORDER,
+            padding=(self._s(10), self._s(5)),
             font=(FONT, 9),
         )
         style.map(
             "Ghost.TButton",
-            background=[("active", "#22334a"), ("pressed", "#1b2939"), ("disabled", PANEL)],
+            background=[("active", "#1e2a38"), ("pressed", "#17202b"), ("disabled", PANEL)],
             foreground=[("active", "#ffffff"), ("disabled", "#55657d")],
+            bordercolor=[("active", "#3d5166"), ("disabled", BORDER_SOFT)],
         )
-        style.configure("TCombobox", fieldbackground=PANEL_DARK, background=CARD, foreground=TEXT, arrowcolor="#b9c7d8")
-        style.map("TCombobox", fieldbackground=[("readonly", PANEL_DARK)], foreground=[("readonly", TEXT)])
-        style.configure("TEntry", fieldbackground=PANEL_DARK, foreground=TEXT, insertcolor=TEXT)
+        style.configure(
+            "TCombobox",
+            fieldbackground=INSET,
+            background=CARD,
+            foreground=TEXT,
+            arrowcolor="#b9c7d8",
+            bordercolor=BORDER,
+            lightcolor=BORDER,
+            darkcolor=BORDER,
+            padding=4,
+        )
+        style.map("TCombobox", fieldbackground=[("readonly", INSET)], foreground=[("readonly", TEXT)])
+        style.configure("TEntry", fieldbackground=INSET, foreground=TEXT, insertcolor=TEXT, bordercolor=BORDER, padding=4)
         style.configure(
             "Treeview",
-            background=PANEL_DARK,
-            fieldbackground=PANEL_DARK,
+            background=INSET,
+            fieldbackground=INSET,
             foreground=TEXT,
-            rowheight=self._s(30),
+            rowheight=self._s(28),
             borderwidth=0,
             font=(FONT, 9),
         )
-        style.configure("Treeview.Heading", background="#0f1722", foreground=MUTED, font=(FONT, 9, "bold"), borderwidth=0)
+        style.configure("Treeview.Heading", background=INSET, foreground=MUTED, font=(FONT, 9, "bold"), borderwidth=0)
         style.map("Treeview", background=[("selected", "#1e3a5f")], foreground=[("selected", "#ffffff")])
         style.configure("TNotebook", background=BG, borderwidth=0)
         style.configure(
             "TNotebook.Tab",
             background=PANEL,
             foreground=MUTED,
-            padding=(self._s(17), self._s(8)),
+            padding=(self._s(14), self._s(6)),
             font=(FONT, 9, "bold"),
         )
         style.map("TNotebook.Tab", background=[("selected", CARD)], foreground=[("selected", ACCENT)])
-        style.configure("TProgressbar", background=ACCENT, troughcolor="#0b1118", borderwidth=0, thickness=self._s(7))
+        style.configure("TProgressbar", background=ACCENT, troughcolor=METER_TRACK, borderwidth=0, thickness=self._s(6))
         style.configure(
             "Effect.Horizontal.TProgressbar",
             background=ACCENT,
-            troughcolor="#0b1118",
+            troughcolor=METER_TRACK,
             borderwidth=0,
-            thickness=self._s(7),
+            thickness=self._s(6),
         )
         style.configure("Vertical.TScrollbar", background="#1c2838", troughcolor=BG, arrowcolor=MUTED, borderwidth=0)
         style.configure("Horizontal.TScrollbar", background="#1c2838", troughcolor=BG, arrowcolor=MUTED, borderwidth=0)
@@ -815,7 +879,7 @@ class DesktopApp:
         self.root.grid_rowconfigure(0, weight=0)
         self.root.grid_rowconfigure(1, weight=1)
         self.root.grid_rowconfigure(2, weight=0)
-        self.root.grid_columnconfigure(0, weight=0, minsize=self._s(320))
+        self.root.grid_columnconfigure(0, weight=0, minsize=self._s(348))
         self.root.grid_columnconfigure(1, weight=1)
 
         self._build_header()
@@ -867,7 +931,7 @@ class DesktopApp:
             return
         self.set_mode(key, reanalyze=True)
 
-    def _wrap_mode_text(self, text: str, wraplength: int = 260) -> str:
+    def _wrap_mode_text(self, text: str, wraplength: int = 280) -> str:
         try:
             font = tkfont.Font(family=FONT, size=8)
             return wrap_keep_words(text, font.measure, wraplength)
@@ -876,15 +940,7 @@ class DesktopApp:
 
     def _apply_mode_ui(self) -> None:
         mode = normalize_play_mode(self.mode_var.get()) or DEFAULT_INSTRUMENT
-        for key, button in getattr(self, "mode_buttons", {}).items():
-            active = key == mode
-            accent = MODE_ACCENT.get(key, ACCENT)
-            button.configure(
-                bg=accent if active else CARD,
-                fg="#06131f" if active else MUTED,
-                activebackground=accent if active else "#22334a",
-                activeforeground="#06131f" if active else TEXT,
-            )
+        self._style_mode_cards(mode)
         if hasattr(self, "mode_hint_var"):
             self.mode_hint_var.set(self._wrap_mode_text(MODE_HINTS[mode]))
         if hasattr(self, "mode_current_var"):
@@ -893,16 +949,27 @@ class DesktopApp:
             self.mode_focus_var.set(self._wrap_mode_text(MODE_FOCUS[mode]))
         accent = MODE_ACCENT[mode]
         try:
-            self.root.configure(bg="#0c110e" if mode == "acoustic" else BG)
+            self.root.configure(bg=ACOUSTIC_BG if mode == "acoustic" else BG)
         except tk.TclError:
             pass
         try:
             style = ttk.Style(self.root)
-            style.configure("Accent.TButton", background=accent, foreground="#04121f")
+            ink = MODE_INK.get(mode, "#04141c")
+            style.configure("Accent.TButton", background=accent, foreground=ink, bordercolor=accent, lightcolor=accent, darkcolor=accent)
             style.map("Accent.TButton", background=[("active", accent), ("pressed", accent), ("disabled", "#173248")])
             style.map("TNotebook.Tab", background=[("selected", CARD)], foreground=[("selected", accent)])
+            track = METER_TRACK_ACOUSTIC if mode == "acoustic" else METER_TRACK
+            style.configure("TProgressbar", background=accent, troughcolor=track)
+            style.configure("Effect.Horizontal.TProgressbar", background=accent, troughcolor=track)
         except tk.TclError:
             pass
+        for bar in getattr(self, "_accent_bars", []):
+            try:
+                bar.configure(bg=accent)
+            except tk.TclError:
+                pass
+        for index in range(len(getattr(self, "_effect_meters", []))):
+            self._draw_effect_meter(index)
         brand = getattr(self, "brand_mark", None)
         if brand is not None:
             try:
@@ -912,7 +979,7 @@ class DesktopApp:
         current_label = getattr(self, "mode_current_label", None)
         if current_label is not None:
             try:
-                current_label.configure(fg=accent)
+                current_label.configure(fg=accent, highlightbackground=accent)
             except tk.TclError:
                 pass
         try:
@@ -937,6 +1004,87 @@ class DesktopApp:
     def _mode_accent(self) -> str:
         mode = normalize_play_mode(self.mode_var.get()) or DEFAULT_INSTRUMENT
         return MODE_ACCENT.get(mode, ACCENT)
+
+    def _style_mode_cards(self, mode: str) -> None:
+        """按网页模式卡片：未选中为实色底 + 1px 边框，选中为模式强调色。"""
+        for key, card in getattr(self, "mode_buttons", {}).items():
+            active = key == mode
+            accent = MODE_ACCENT.get(key, ACCENT)
+            ink = MODE_INK.get(key, "#04141c")
+            bg = accent if active else INSET
+            border = accent if active else BORDER
+            try:
+                card.configure(bg=bg, highlightbackground=border, highlightcolor=border)
+            except tk.TclError:
+                continue
+            parts = getattr(self, "mode_card_parts", {}).get(key, {})
+            colors = {
+                "kicker": ink if active else MUTED,
+                "name": ink if active else TEXT,
+                "focus": ink if active else MUTED,
+            }
+            for name, label in parts.items():
+                try:
+                    label.configure(bg=bg, fg=colors.get(name, TEXT if active else MUTED))
+                except tk.TclError:
+                    pass
+
+    def _draw_effect_meter(self, index: int) -> None:
+        meters = getattr(self, "_effect_meters", [])
+        if index < 0 or index >= len(meters):
+            return
+        canvas = meters[index]
+        try:
+            canvas.delete("all")
+            width = max(1, canvas.winfo_width())
+            height = max(1, canvas.winfo_height())
+        except tk.TclError:
+            return
+        mode = normalize_play_mode(self.mode_var.get()) or DEFAULT_INSTRUMENT
+        track = METER_TRACK_ACOUSTIC if mode == "acoustic" else METER_TRACK
+        canvas.create_rectangle(0, 0, width, height, fill=track, outline="")
+        state = self._effect_meter_state[index] if index < len(self._effect_meter_state) else {"percent": 0, "unknown": True}
+        if state.get("unknown"):
+            return
+        percent = max(0, min(100, int(state.get("percent") or 0)))
+        fill_w = int(round(width * percent / 100.0))
+        if fill_w > 0:
+            canvas.create_rectangle(0, 0, fill_w, height, fill=self._mode_accent(), outline="")
+
+    def _render_effect_chain(self, effects: dict | None) -> None:
+        row = getattr(self, "effects_chain_row", None)
+        if row is None:
+            return
+        for child in row.winfo_children():
+            if child is getattr(self, "effects_chain_empty", None):
+                continue
+            child.destroy()
+        items = effect_chain_items(effects)
+        if not items:
+            self.effects_chain_var.set("分析后显示建议效果链。")
+            if hasattr(self, "effects_chain_empty") and not self.effects_chain_empty.winfo_manager():
+                self.effects_chain_empty.grid(row=0, column=0, columnspan=3, sticky="w")
+            return
+        self.effects_chain_var.set("")
+        if hasattr(self, "effects_chain_empty") and self.effects_chain_empty.winfo_manager():
+            self.effects_chain_empty.grid_forget()
+        for index, item in enumerate(items, start=1):
+            chip = tk.Frame(
+                row,
+                bg=INSET,
+                highlightbackground=self._mode_accent() if item.get("enabled") else BORDER_SOFT,
+                highlightthickness=1,
+                padx=6,
+                pady=3,
+            )
+            grid_row, grid_col = divmod(index - 1, 3)
+            chip.grid(row=grid_row, column=grid_col, sticky="ew", padx=(0, 6), pady=(0, 4))
+            fg = TEXT if item.get("enabled") else MUTED
+            tk.Label(chip, text=str(index), bg=INSET, fg=MUTED, font=(FONT, 8)).pack(side="left", padx=(0, 4))
+            tk.Label(chip, text=item.get("label") or "—", bg=INSET, fg=fg, font=(FONT, 8, "bold")).pack(side="left")
+            setting = str(item.get("setting") or "").strip()
+            if setting:
+                tk.Label(chip, text=setting, bg=INSET, fg=MUTED, font=(FONT, 8)).pack(side="left", padx=(4, 0))
 
     def _apply_ui_scale(self) -> None:
         """按 DPI 缩放已构建控件的像素级选项（内存布局一次完成，避免重复缩放）。"""
@@ -1038,15 +1186,15 @@ class DesktopApp:
             walk(child)
 
     def _build_header(self) -> None:
-        header = tk.Frame(self.root, bg=PANEL, highlightbackground=BORDER, highlightthickness=1, padx=18, pady=10)
-        header.grid(row=0, column=0, columnspan=2, sticky="ew", padx=10, pady=(10, 0))
+        header = tk.Frame(self.root, bg=PANEL, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=8)
+        header.grid(row=0, column=0, columnspan=2, sticky="ew", padx=12, pady=(12, 0))
 
-        brand = tk.Label(header, text="GT", bg=ACCENT, fg="#04121f", font=(FONT, 14, "bold"), padx=10, pady=4)
+        brand = tk.Label(header, text="GT", bg=ACCENT, fg="#04141c", font=(FONT, 13, "bold"), padx=8, pady=3)
         brand.pack(side="left")
         self.brand_mark = brand
-        tk.Label(header, text="GuitarTab Studio", bg=PANEL, fg=TEXT, font=(FONT, 15, "bold")).pack(side="left", padx=(12, 0))
+        tk.Label(header, text="GuitarTab Studio", bg=PANEL, fg=TEXT, font=(FONT, 15, "bold")).pack(side="left", padx=(10, 0))
         tk.Label(header, text="桌面版 · 音频 → 电吉他 / 木吉他六线 TAB", bg=PANEL, fg=MUTED, font=(FONT, 9)).pack(
-            side="left", padx=(12, 0), pady=(4, 0)
+            side="left", padx=(10, 0), pady=(3, 0)
         )
 
         self.analyze_btn = ttk.Button(header, text="开始分析", style="Accent.TButton", command=self.start_analysis, state="disabled")
@@ -1059,8 +1207,8 @@ class DesktopApp:
         self.play_btn.pack(side="right", padx=(8, 0))
 
     def _build_sidebar(self) -> None:
-        side = tk.Frame(self.root, bg=BG, padx=14, width=320)
-        side.grid(row=1, column=0, sticky="nsew", pady=(0, 10))
+        side = tk.Frame(self.root, bg=BG, padx=12, width=348)
+        side.grid(row=1, column=0, sticky="nsew", pady=(8, 8))
         side.grid_propagate(False)
         side.grid_rowconfigure(3, weight=1)
         side.grid_columnconfigure(0, weight=1)
@@ -1085,35 +1233,56 @@ class DesktopApp:
         body = params_card._body  # type: ignore[attr-defined]
         body.columnconfigure(1, weight=1)
         mode_row = tk.Frame(body, bg=PANEL)
-        mode_row.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        mode_row.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
         tk.Label(mode_row, text="演奏模式", bg=PANEL, fg=MUTED, font=(FONT, 9)).pack(side="left")
         self.mode_current_label = tk.Label(
-            mode_row, textvariable=self.mode_current_var, bg=PANEL, fg=ACCENT, font=(FONT, 8, "bold")
+            mode_row,
+            textvariable=self.mode_current_var,
+            bg=INSET,
+            fg=ACCENT,
+            font=(FONT, 8, "bold"),
+            padx=8,
+            pady=2,
+            highlightbackground=BORDER,
+            highlightthickness=1,
         )
         self.mode_current_label.pack(side="right")
         mode_switch = tk.Frame(body, bg=PANEL)
-        mode_switch.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 6))
-        self.mode_buttons: dict[str, tk.Button] = {}
-        for mode_key in ("electric", "acoustic"):
-            button = tk.Button(
+        mode_switch.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        mode_switch.columnconfigure(0, weight=1)
+        self.mode_buttons: dict[str, tk.Frame] = {}
+        self.mode_card_parts: dict[str, dict[str, tk.Label]] = {}
+        for row, mode_key in enumerate(("electric", "acoustic")):
+            spec = MODE_CARD[mode_key]
+            card = tk.Frame(
                 mode_switch,
-                text=MODE_BUTTON_TEXT[mode_key],
-                command=lambda key=mode_key: self.set_mode(key),
-                bg=CARD,
-                fg=MUTED,
-                activebackground="#22334a",
-                activeforeground=TEXT,
-                relief="flat",
-                bd=0,
-                font=(FONT, 8, "bold"),
-                padx=8,
-                pady=6,
+                bg=INSET,
+                highlightbackground=BORDER,
+                highlightthickness=1,
                 cursor="hand2",
-                highlightthickness=0,
-                justify="center",
+                padx=10,
+                pady=8,
             )
-            button.pack(side="left", fill="x", expand=True, padx=(0, 6) if mode_key == "electric" else (0, 0))
-            self.mode_buttons[mode_key] = button
+            card.grid(row=row, column=0, sticky="ew", pady=(0, 6) if row == 0 else (0, 0))
+            kicker = tk.Label(card, text=spec["kicker"], bg=INSET, fg=MUTED, font=(FONT, 8, "bold"), anchor="w")
+            name = tk.Label(card, text=spec["name"], bg=INSET, fg=TEXT, font=(FONT, 10, "bold"), anchor="w")
+            focus = tk.Label(
+                card,
+                text=spec["focus"],
+                bg=INSET,
+                fg=MUTED,
+                font=(FONT, 8),
+                anchor="w",
+                justify="left",
+                wraplength=280,
+            )
+            kicker.pack(fill="x")
+            name.pack(fill="x", pady=(1, 1))
+            focus.pack(fill="x")
+            for widget in (card, kicker, name, focus):
+                widget.bind("<Button-1>", lambda _event, key=mode_key: self.set_mode(key))
+            self.mode_buttons[mode_key] = card
+            self.mode_card_parts[mode_key] = {"kicker": kicker, "name": name, "focus": focus}
         tk.Label(
             body,
             textvariable=self.mode_hint_var,
@@ -1185,15 +1354,15 @@ class DesktopApp:
             body.columnconfigure(column, weight=1)
         for index, (key, label) in enumerate(items):
             row, column = divmod(index, 3)
-            cell = tk.Frame(body, bg=PANEL)
-            cell.grid(row=row, column=column, sticky="w", padx=(0, 10), pady=(0, 6))
-            tk.Label(cell, text=label, bg=PANEL, fg="#7e8ea2", font=(FONT, 8)).pack(anchor="w")
-            tk.Label(cell, textvariable=self.stat_vars[key], bg=PANEL, fg="#f2f7fe", font=(FONT, 9, "bold")).pack(anchor="w")
+            cell = tk.Frame(body, bg=INSET, highlightbackground=BORDER_SOFT, highlightthickness=1, padx=8, pady=6)
+            cell.grid(row=row, column=column, sticky="nsew", padx=(0, 6), pady=(0, 6))
+            tk.Label(cell, text=label, bg=INSET, fg="#7e8ea2", font=(FONT, 8)).pack(anchor="w")
+            tk.Label(cell, textvariable=self.stat_vars[key], bg=INSET, fg="#f2f7fe", font=(FONT, 9, "bold")).pack(anchor="w")
 
         wave_card = self._make_card(side, "4 · 波形")
         wave_card.grid(row=3, column=0, sticky="nsew")
         body = wave_card._body  # type: ignore[attr-defined]
-        self.wave_canvas = tk.Canvas(body, bg="#0a1322", highlightthickness=0, height=70)
+        self.wave_canvas = tk.Canvas(body, bg=INSET, highlightbackground=BORDER_SOFT, highlightthickness=1, height=70)
         self.wave_canvas.pack(fill="both", expand=True)
         self.wave_canvas.bind("<Configure>", lambda _event: self._draw_waveform())
         tk.Label(body, text="波形辅助定位；试听仅播放 WAV。", bg=PANEL, fg=MUTED, font=(FONT, 8), anchor="w").pack(fill="x", pady=(4, 0))
@@ -1203,10 +1372,10 @@ class DesktopApp:
 
     def _build_workspace(self) -> None:
         workspace = tk.Frame(self.root, bg=BG)
-        workspace.grid(row=1, column=1, sticky="nsew", padx=(0, 16), pady=(0, 10))
-        workspace.grid_rowconfigure(0, minsize=self._s(160), weight=0)
-        workspace.grid_rowconfigure(1, minsize=self._s(176), weight=0)
-        workspace.grid_rowconfigure(2, minsize=self._s(320), weight=1)
+        workspace.grid(row=1, column=1, sticky="nsew", padx=(0, 12), pady=(8, 8))
+        workspace.grid_rowconfigure(0, minsize=self._s(112), weight=0)
+        workspace.grid_rowconfigure(1, minsize=self._s(136), weight=0)
+        workspace.grid_rowconfigure(2, minsize=self._s(500), weight=1)
         workspace.grid_columnconfigure(0, weight=1)
 
         self._build_tab_card(workspace).grid(row=0, column=0, sticky="nsew", pady=(0, 8))
@@ -1229,15 +1398,17 @@ class DesktopApp:
         body = card._body  # type: ignore[attr-defined]
         self.tab_text = tk.Text(
             body,
-            height=6,
+            height=5,
             wrap="none",
-            bg="#0a1322",
+            bg=INSET,
             fg=MONO,
             insertbackground=TEXT,
             relief="flat",
             bd=0,
+            highlightbackground=BORDER_SOFT,
+            highlightthickness=1,
             font=(MONO_FONT, 10),
-            padx=12,
+            padx=10,
             pady=8,
         )
         ysb = ttk.Scrollbar(body, orient="vertical", command=self.tab_text.yview)
@@ -1286,12 +1457,22 @@ class DesktopApp:
         notebook = ttk.Notebook(parent)
         self.notebook = notebook
 
-        chord_tab = tk.Frame(notebook, bg=PANEL, padx=14, pady=10)
+        chord_tab = tk.Frame(notebook, bg=PANEL, padx=12, pady=10)
         self.chord_tab = chord_tab
         top = tk.Frame(chord_tab, bg=PANEL)
         top.pack(fill="x")
         tk.Label(top, textvariable=self.chord_key_var, bg=PANEL, fg=ACCENT, font=(FONT, 10, "bold"), anchor="w").pack(side="left")
-        tk.Label(top, text="实验性", bg="#23344d", fg=WARN, font=(FONT, 8), padx=6).pack(side="right")
+        tk.Label(
+            top,
+            text="实验性",
+            bg=INSET,
+            fg=WARN,
+            font=(FONT, 8),
+            padx=6,
+            pady=1,
+            highlightbackground=BORDER,
+            highlightthickness=1,
+        ).pack(side="right")
         tk.Label(
             chord_tab, textvariable=self.chord_prog_var, bg=PANEL, fg=MUTED, font=(FONT, 9), anchor="w", justify="left", wraplength=760
         ).pack(fill="x", pady=(6, 8))
@@ -1317,7 +1498,7 @@ class DesktopApp:
         )
         self.chord_empty.pack(fill="x")
 
-        effects_tab = tk.Frame(notebook, bg=PANEL, padx=14, pady=10)
+        effects_tab = tk.Frame(notebook, bg=PANEL, padx=12, pady=6)
         self.effects_tab = effects_tab
         effects_head = tk.Frame(effects_tab, bg=PANEL)
         effects_head.pack(fill="x")
@@ -1334,18 +1515,33 @@ class DesktopApp:
         self.export_effects_pdf_btn.pack(side="right")
         tk.Label(
             effects_tab, textvariable=self.effects_summary_var, bg=PANEL, fg=TEXT, font=(FONT, 9), anchor="w", justify="left", wraplength=760
-        ).pack(fill="x", pady=(4, 8))
+        ).pack(fill="x", pady=(4, 6))
+        self.effects_chain_box = tk.Frame(
+            effects_tab, bg=INSET, highlightbackground=BORDER, highlightthickness=1, padx=8, pady=4
+        )
+        self.effects_chain_box.pack(fill="x", pady=(0, 6))
         tk.Label(
-            effects_tab,
-            textvariable=self.effects_chain_var,
-            bg=PANEL,
-            fg="#b9c7d8",
+            self.effects_chain_box,
+            text="建议效果链（按信号流顺序；灰显 = 当前信号中未启用）",
+            bg=INSET,
+            fg=MUTED,
             font=(FONT, 8),
             anchor="w",
-            justify="left",
-            wraplength=760,
-        ).pack(fill="x", pady=(0, 4))
-        tk.Label(
+        ).pack(fill="x")
+        self.effects_chain_row = tk.Frame(self.effects_chain_box, bg=INSET)
+        self.effects_chain_row.pack(fill="x", pady=(6, 0))
+        for column in range(3):
+            self.effects_chain_row.columnconfigure(column, weight=1)
+        self.effects_chain_empty = tk.Label(
+            self.effects_chain_row,
+            textvariable=self.effects_chain_var,
+            bg=INSET,
+            fg=MUTED,
+            font=(FONT, 8),
+            anchor="w",
+        )
+        self.effects_chain_empty.grid(row=0, column=0, columnspan=3, sticky="w")
+        self.effects_warnings_label = tk.Label(
             effects_tab,
             textvariable=self.effects_warnings_var,
             bg=PANEL,
@@ -1354,9 +1550,9 @@ class DesktopApp:
             anchor="w",
             justify="left",
             wraplength=760,
-        ).pack(fill="x", pady=(0, 6))
+        )
         rows_wrap = tk.Frame(effects_tab, bg=PANEL)
-        rows_wrap.pack(fill="both", expand=True)
+        self.effects_rows_wrap = rows_wrap
         rows_canvas = tk.Canvas(rows_wrap, bg=PANEL, highlightthickness=0)
         rows_scroll = ttk.Scrollbar(rows_wrap, orient="vertical", command=rows_canvas.yview)
         rows_frame = tk.Frame(rows_canvas, bg=PANEL)
@@ -1372,57 +1568,77 @@ class DesktopApp:
         rows_canvas.pack(side="left", fill="both", expand=True)
         rows_scroll.pack(side="right", fill="y")
         self.effects_rows_canvas = rows_canvas
-        self._effect_widgets: dict[int, tuple[ttk.Progressbar, tk.Label]] = {}
-        for index, _ in enumerate(range(6)):
-            row = tk.Frame(rows_frame, bg="#0f1722")
-            row.pack(fill="x", pady=1)
-            top = tk.Frame(row, bg="#0f1722")
-            top.pack(fill="x")
-            tk.Label(
-                top,
-                textvariable=self.effect_labels[index],
-                bg="#0f1722",
-                fg="#a9b8ca",
-                font=(FONT, 9),
-                width=13,
-                anchor="w",
+        self.effects_grid = rows_frame
+        self.effects_grid.columnconfigure(0, weight=1, uniform="effect")
+        self.effects_grid.columnconfigure(1, weight=1, uniform="effect")
+        self._effect_widgets: dict[int, tuple[tk.Canvas, tk.Label]] = {}
+        self._effect_meters = []
+        self._effect_cards = []
+        for index in range(6):
+            card = tk.Frame(
+                self.effects_grid,
+                bg=INSET,
+                highlightbackground=BORDER,
+                highlightthickness=1,
                 padx=8,
-                pady=4,
-            ).pack(side="left")
-            bar = ttk.Progressbar(
-                top, maximum=100, variable=self.effect_percent[index], length=170, style="Effect.Horizontal.TProgressbar"
+                pady=5,
             )
-            bar.pack(side="left", padx=(6, 12))
+            row, column = divmod(index, 2)
+            card.grid(row=row, column=column, sticky="nsew", padx=(0, 8) if column == 0 else (0, 0), pady=(0, 4))
+            head = tk.Frame(card, bg=INSET)
+            head.pack(fill="x")
+            tk.Label(
+                head,
+                textvariable=self.effect_labels[index],
+                bg=INSET,
+                fg=MUTED,
+                font=(FONT, 9),
+                anchor="w",
+            ).pack(side="left")
             value = tk.Label(
-                top,
+                head,
                 textvariable=self.effect_values[index],
-                bg="#0f1722",
+                bg=INSET,
                 fg=TEXT,
+                font=(FONT, 9, "bold"),
+                anchor="e",
+                justify="right",
+            )
+            value.pack(side="right")
+            meter = tk.Canvas(card, bg=INSET, height=6, highlightthickness=0)
+            meter.pack(fill="x", pady=(6, 0))
+            meter.bind("<Configure>", lambda _event, i=index: self._draw_effect_meter(i))
+            tk.Label(
+                card,
+                textvariable=self.effect_level_vars[index],
+                bg=INSET,
+                fg=MUTED,
                 font=(FONT, 8),
                 anchor="w",
-                justify="left",
-                padx=4,
-            )
-            value.pack(side="left", fill="x", expand=True)
+            ).pack(fill="x", pady=(3, 0))
             tk.Label(
-                row,
+                card,
                 textvariable=self.effect_detail_vars[index],
-                bg="#0f1722",
+                bg=INSET,
                 fg="#7d8fa8",
                 font=(FONT, 8),
                 anchor="w",
                 justify="left",
-                wraplength=740,
-            ).pack(fill="x", padx=(8, 8), pady=(0, 3))
-            self._effect_widgets[index] = (bar, value)
+                wraplength=320,
+            ).pack(fill="x", pady=(1, 0))
+            self._effect_meters.append(meter)
+            self._effect_cards.append(card)
+            self._effect_widgets[index] = (meter, value)
+        self.effects_warnings_label.pack(side="bottom", fill="x", pady=(6, 0))
         self.effects_empty = tk.Label(
             effects_tab, text="分析后显示失真 / 音色 / 混响 / 延迟 / 压缩 / 噪声门参考。", bg=PANEL, fg=MUTED, font=(FONT, 9), anchor="w"
         )
-        self.effects_empty.pack(fill="x")
+        self.effects_empty.pack(side="bottom", fill="x")
+        rows_wrap.pack(fill="both", expand=True)
 
         fret_tab = tk.Frame(notebook, bg=PANEL, padx=10, pady=8)
         self.fret_tab = fret_tab
-        self.fret_canvas = tk.Canvas(fret_tab, bg="#0a1322", highlightthickness=0)
+        self.fret_canvas = tk.Canvas(fret_tab, bg=INSET, highlightbackground=BORDER_SOFT, highlightthickness=1)
         self.fret_canvas.pack(fill="both", expand=True)
         self.fret_canvas.bind("<Configure>", lambda _event: self._draw_fretboard())
         tk.Label(
@@ -1435,7 +1651,7 @@ class DesktopApp:
         return notebook
 
     def _build_statusbar(self) -> None:
-        bar = tk.Frame(self.root, bg=BG, padx=18, pady=4)
+        bar = tk.Frame(self.root, bg=BG, padx=12, pady=4)
         bar.grid(row=2, column=0, columnspan=2, sticky="ew")
         tk.Label(bar, textvariable=self.status_var, bg=BG, fg=MUTED, font=(FONT, 8), anchor="w").pack(side="left")
         tk.Label(bar, textvariable=self.hint_var, bg=BG, fg="#5b6c84", font=(FONT, 8), anchor="e").pack(side="right")
@@ -1444,16 +1660,20 @@ class DesktopApp:
         """带标题的卡片：``_head`` 为标题行，``_body`` 为内容区。"""
         outer = tk.Frame(parent, bg=PANEL, highlightbackground=BORDER, highlightthickness=1, bd=0)
         inner = tk.Frame(outer, bg=PANEL)
-        inner.pack(fill="both", expand=True, padx=14, pady=12)
+        inner.pack(fill="both", expand=True, padx=12, pady=10)
         head = tk.Frame(inner, bg=PANEL)
         head.pack(fill="x")
-        accent = tk.Frame(head, bg=ACCENT, width=3, height=14)
+        accent = tk.Frame(head, bg=ACCENT, width=2, height=12)
         accent.pack(side="left", padx=(0, 8), pady=(2, 0))
+        self._accent_bars.append(accent)
         tk.Label(head, text=title, bg=PANEL, fg=TEXT, font=(FONT, 10, "bold")).pack(side="left")
+        divider = tk.Frame(inner, bg=BORDER_SOFT, height=1)
+        divider.pack(fill="x", pady=(8, 0))
         body = tk.Frame(inner, bg=PANEL)
         body.pack(fill="both", expand=True, pady=(8, 0))
         outer._head = head  # type: ignore[attr-defined]
         outer._body = body  # type: ignore[attr-defined]
+        outer._accent = accent  # type: ignore[attr-defined]
         return outer
 
     def _mini_button(self, parent: tk.Widget, text: str, command) -> tk.Button:
@@ -1464,15 +1684,16 @@ class DesktopApp:
             command=command,
             bg=CARD,
             fg=TEXT,
-            activebackground=BORDER,
+            activebackground="#1e2a38",
             activeforeground=TEXT,
             relief="flat",
             bd=0,
             font=(FONT, 8),
-            padx=6,
-            pady=2,
+            padx=8,
+            pady=3,
             cursor="hand2",
-            highlightthickness=0,
+            highlightbackground=BORDER,
+            highlightthickness=1,
         )
 
     # -- 样本历史 --------------------------------------------------------
@@ -1805,10 +2026,10 @@ class DesktopApp:
             self.chord_palette_var.set("按法：—")
             for item in self.chord_tree.get_children():
                 self.chord_tree.delete(item)
-            if not self.chord_empty.winfo_ismapped():
+            if not self.chord_empty.winfo_manager():
                 self.chord_empty.pack(fill="x")
             return
-        if self.chord_empty.winfo_ismapped():
+        if self.chord_empty.winfo_manager():
             self.chord_empty.pack_forget()
         self.chord_key_var.set(view["key_line"])
         self.chord_prog_var.set("进行：" + view["progression"])
@@ -1825,39 +2046,51 @@ class DesktopApp:
         if not rows:
             summary = str(effects.get("summary") or "").strip()
             self.effects_summary_var.set(summary or "分析后显示效果器分析结果。")
-            self.effects_chain_var.set("")
+            self._render_effect_chain({})
             for index in range(6):
                 self.effect_labels[index].set("—")
                 self.effect_values[index].set("—")
+                self.effect_level_vars[index].set("")
                 self.effect_detail_vars[index].set("")
                 self.effect_percent[index].set(0)
-            if not self.effects_empty.winfo_ismapped():
-                self.effects_empty.pack(fill="x")
+                self._effect_meter_state[index] = {"percent": 0, "unknown": True}
+                self._draw_effect_meter(index)
+            wrap = getattr(self, "effects_rows_wrap", None)
+            if wrap is not None and wrap.winfo_manager():
+                wrap.pack_forget()
+            if not self.effects_empty.winfo_manager():
+                self.effects_empty.pack(side="bottom", fill="x")
             return
-        if self.effects_empty.winfo_ismapped():
+        if self.effects_empty.winfo_manager():
             self.effects_empty.pack_forget()
+        wrap = getattr(self, "effects_rows_wrap", None)
+        if wrap is not None and not wrap.winfo_manager():
+            wrap.pack(fill="both", expand=True)
         summary = effects.get("summary") or "启发式分析，仅供参考。"
         confidence = effects.get("confidence")
         if confidence:
             summary = f"置信度：{confidence} · {summary}"
         self.effects_summary_var.set(summary)
-        chain = effect_chain_text(effects)
-        self.effects_chain_var.set(
-            "建议效果链（按信号流顺序；● 启用 / ○ 未启用）：" + chain if chain else ""
-        )
+        self._render_effect_chain(effects)
         for index in range(6):
             if index < len(rows):
                 row = rows[index]
                 self.effect_labels[index].set(row["label"])
                 self.effect_values[index].set(row["value"])
+                self.effect_level_vars[index].set(row.get("level") or "")
                 self.effect_detail_vars[index].set(effect_details_line(row))
                 percent = row["percent"]
-                self.effect_percent[index].set(int(percent) if percent is not None else 0)
+                known = percent is not None
+                self.effect_percent[index].set(int(percent) if known else 0)
+                self._effect_meter_state[index] = {"percent": int(percent) if known else 0, "unknown": not known}
             else:
                 self.effect_labels[index].set("—")
                 self.effect_values[index].set("—")
+                self.effect_level_vars[index].set("")
                 self.effect_detail_vars[index].set("")
                 self.effect_percent[index].set(0)
+                self._effect_meter_state[index] = {"percent": 0, "unknown": True}
+            self._draw_effect_meter(index)
 
     # -- 绘制 ------------------------------------------------------------
 
@@ -1868,7 +2101,7 @@ class DesktopApp:
         canvas.delete("all")
         width = max(1, canvas.winfo_width())
         height = max(1, canvas.winfo_height())
-        canvas.create_rectangle(0, 0, width, height, fill="#0a1017", outline="")
+        canvas.create_rectangle(0, 0, width, height, fill=INSET, outline="")
         mid = height / 2
         canvas.create_line(0, mid, width, mid, fill="#1b2a3b")
         if self.wave_samples is None or self.wave_sr <= 0:
@@ -1894,13 +2127,13 @@ class DesktopApp:
         label_y = height - self._s(9)
         left_x = self._s(6)
         canvas.create_rectangle(
-            left_x - self._s(4), label_y - self._s(8), left_x + self._s(58), label_y + self._s(8), fill="#0a1017", outline=""
+            left_x - self._s(4), label_y - self._s(8), left_x + self._s(58), label_y + self._s(8), fill=INSET, outline=""
         )
         canvas.create_text(left_x, label_y, text="0.0 s", fill="#5b6c84", anchor="w", font=(FONT, 8))
         total = format_duration(self.wave_duration)
         right_x = width - self._s(6)
         canvas.create_rectangle(
-            right_x - self._s(64), label_y - self._s(8), right_x + self._s(4), label_y + self._s(8), fill="#0a1017", outline=""
+            right_x - self._s(64), label_y - self._s(8), right_x + self._s(4), label_y + self._s(8), fill=INSET, outline=""
         )
         canvas.create_text(right_x, label_y, text=f"{total}", fill="#5b6c84", anchor="e", font=(FONT, 8))
 
