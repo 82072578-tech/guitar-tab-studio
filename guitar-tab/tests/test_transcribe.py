@@ -303,6 +303,18 @@ class TranscribeTest(unittest.TestCase):
         )
         self.assertEqual(result["tab"]["bpm"], meta["tempo_bpm"])
 
+    def test_electric_demo_notes_and_tab(self) -> None:
+        demo = Path(__file__).resolve().parents[1] / "assets" / "demo_riff.wav"
+        result = transcribe_file(str(demo), instrument="electric", engine="numpy")
+        truth = benchmark._demo_notes()
+        metrics = benchmark.score(truth, result["notes"])
+        self.assertEqual(result["meta"]["instrument"], "electric")
+        self.assertEqual(metrics["matched"], 31, metrics)
+        self.assertEqual(metrics["pitch_accuracy"], 1.0, metrics)
+        self.assertAlmostEqual(result["meta"]["tempo_bpm"], 120.0, delta=2.0)
+        self.assertEqual(len(result["tab"]["ascii"]), 6)
+        self.assertEqual(len(result["tab"]["positions"]), 31)
+
     def test_auto_tempo_default_on_silence(self) -> None:
         result = transcribe_file(str(self.quiet), engine="numpy")
         self.assertEqual(result["meta"]["tempo_source"], "auto")
@@ -371,6 +383,15 @@ class TranscribeTest(unittest.TestCase):
         self.assertTrue(result["analysis"]["chords"]["available"])
         self.assertGreaterEqual(len(result["analysis"]["chords"]["segments"]), 4)
         self.assertIn("失真约", effects["summary"])
+        chord_tones = {53, 55, 57, 59, 60, 62, 64, 65, 67, 69, 71, 72, 76, 79}
+        self.assertTrue(all(note["midi"] >= 40 for note in result["notes"]))
+        self.assertTrue(
+            all(note["midi"] in chord_tones for note in result["notes"]),
+            [note["midi"] for note in result["notes"]],
+        )
+        self.assertFalse(any("超出" in warning for warning in meta["warnings"]))
+        self.assertAlmostEqual(meta["tempo_bpm"], 60.0, delta=5.0)
+        self.assertEqual(len(result["tab"]["positions"]), len(result["notes"]))
 
     def test_acoustic_silence_keeps_chinese_unavailable_summary(self) -> None:
         result = transcribe_file(str(self.quiet), instrument="acoustic", engine="numpy")

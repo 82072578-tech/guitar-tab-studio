@@ -518,6 +518,35 @@ class ExtractNotesTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     pitch.extract_notes(wave, **kwargs)
 
+    def test_demo_riff_matches_known_melody(self) -> None:
+        from backend.audio_io import load_audio
 
-if __name__ == "__main__":
-    unittest.main()
+        demo = Path(__file__).resolve().parents[1] / "assets" / "demo_riff.wav"
+        samples, _sr = load_audio(str(demo))
+        notes = pitch.extract_notes(samples)
+        truth = benchmark._demo_notes()
+        metrics = benchmark.score(truth, notes)
+        self.assertEqual(metrics["f1"], 1.0, metrics)
+        self.assertEqual(metrics["pitch_accuracy"], 1.0, metrics)
+        self.assertEqual([note["midi"] for note in notes], [note["midi"] for note in truth])
+
+    def test_acoustic_strum_avoids_subharmonic_octaves(self) -> None:
+        from backend.audio_io import load_audio
+
+        demo = Path(__file__).resolve().parents[1] / "assets" / "demo_acoustic.wav"
+        samples, _sr = load_audio(str(demo))
+        notes = pitch.extract_notes(samples)
+        self.assertGreaterEqual(len(notes), 16)
+        chord_tones = {
+            60, 64, 67, 72, 76, 79,
+            57, 69,
+            53, 65,
+            55, 59, 62, 71,
+        }
+        midis = [note["midi"] for note in notes]
+        self.assertTrue(all(midi >= 40 for midi in midis), midis)
+        off_chord = [midi for midi in midis if midi not in chord_tones]
+        self.assertEqual(off_chord, [], f"扫弦示例出现非和弦音：{off_chord}")
+        self.assertNotIn(36, midis)
+        self.assertNotIn(41, midis)
+        self.assertNotIn(78, midis)

@@ -172,6 +172,51 @@ class EstimateTempoTest(unittest.TestCase):
         estimated = onset.estimate_tempo([0.0, 0.5, float("nan"), 1.0, 1.5])
         self.assertLessEqual(abs(estimated - 120.0) / 120.0, 0.05)
 
+    def test_sixteenth_notes_prefer_half_time(self) -> None:
+        from backend import benchmark
 
-if __name__ == "__main__":
-    unittest.main()
+        notes = []
+        start = 0.10
+        for midi in (52, 55, 57, 59) * 8:
+            notes.append(
+                {"start": start, "duration": 0.10, "midi": midi, "velocity": 90}
+            )
+            start += 0.125
+        samples = benchmark.render_sequence(notes, duration=start + 0.3, seed=1)
+        detected = onset.detect_onsets(samples)
+        estimated = onset.estimate_tempo(detected["times"], detected["strengths"])
+        self.assertLessEqual(
+            abs(estimated - 120.0) / 120.0,
+            0.08,
+            f"120 BPM 十六分音符应估计为 120 而非双倍速，实际 {estimated}",
+        )
+
+    def test_strum_onsets_estimate_bar_pulse(self) -> None:
+        from backend.audio_io import load_audio
+
+        demo = Path(__file__).resolve().parents[1] / "assets" / "demo_acoustic.wav"
+        samples, _sr = load_audio(str(demo))
+        detected = onset.detect_onsets(samples)
+        estimated = onset.estimate_tempo(detected["times"], detected["strengths"])
+        self.assertLessEqual(
+            abs(estimated - 60.0) / 60.0,
+            0.08,
+            f"木吉他示例扫弦间隔约 1 s，速度应接近 60 BPM，实际 {estimated}",
+        )
+
+
+class OnsetTimingTest(unittest.TestCase):
+    def test_guitar_demo_onsets_near_truth(self) -> None:
+        from backend.audio_io import load_audio
+        from backend.benchmark import _demo_notes
+
+        demo = Path(__file__).resolve().parents[1] / "assets" / "demo_riff.wav"
+        samples, _sr = load_audio(str(demo))
+        times = onset.detect_onsets(samples)["times"]
+        truth = [note["start"] for note in _demo_notes()]
+        self.assertEqual(times.size, len(truth))
+        errors = [nearest_error(times, start) for start in truth]
+        self.assertLessEqual(max(errors), 0.015, f"示例起音最大误差 {max(errors)*1000:.1f} ms")
+        self.assertLessEqual(
+            float(np.mean(errors)), 0.008, f"示例起音平均误差 {float(np.mean(errors))*1000:.1f} ms"
+        )
