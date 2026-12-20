@@ -61,7 +61,7 @@ guitar-tab\start-desktop.cmd    :: Windows 桌面版
 guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab
 ```
 
-当前 **342 项**测试通过（本机 Linux，Python 3.12.3 + numpy 1.26.4；含 PDF 生成/API、模式切换、效果器分析、桌面布局、底噪抑制与转写精度契约）。Android 侧无真机/模拟器，交付前完成构建、签名、APK 资源检查与桌面 Chromium 离线同构验证。
+当前 **348 项**测试通过（本机 Linux，Python 3.12.3 + numpy 1.26.4；含 PDF 生成/API、模式切换、效果器分析、桌面布局、底噪抑制、转写精度与和弦解读契约）。Android 侧无真机/模拟器，交付前完成构建、签名、APK 资源检查与桌面 Chromium 离线同构验证。
 
 ## 许可
 

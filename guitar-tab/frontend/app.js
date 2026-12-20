@@ -1510,9 +1510,22 @@
     if (els.chordBadge) els.chordBadge.textContent = data.segments.length + ' 段';
     if (els.chordKeyLine) {
       const confidence = Number(key.confidence);
-      els.chordKeyLine.textContent = '调性：' + keyName + ' · 置信 ' +
-        (Number.isFinite(confidence) ? Math.round(confidence * 100) + '%' : '—') +
-        ' · 进行：' + (Array.isArray(data.progression) ? data.progression.join(' → ') : '—');
+      const chordConfidence = Number(data.confidence);
+      els.chordKeyLine.textContent = '';
+      const appendText = function (text) {
+        els.chordKeyLine.appendChild(document.createTextNode(text));
+      };
+      const appendKeep = function (text) {
+        const span = document.createElement('span');
+        span.className = 'keep-word';
+        span.textContent = text;
+        els.chordKeyLine.appendChild(span);
+      };
+      appendText('调性：' + keyName + ' · 置信 ' +
+        (Number.isFinite(confidence) ? Math.round(confidence * 100) + '%' : '—') + ' · ');
+      appendKeep('和弦置信');
+      appendText(' ' + (Number.isFinite(chordConfidence) ? Math.round(chordConfidence * 100) + '%' : '—') +
+        ' · 进行：' + (Array.isArray(data.progression) ? data.progression.join(' → ') : '—'));
     }
     data.segments.forEach(function (segment) {
       const chip = document.createElement('span');

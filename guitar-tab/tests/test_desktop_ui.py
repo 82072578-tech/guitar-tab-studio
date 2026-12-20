@@ -155,6 +155,8 @@ class ResultViewsTest(unittest.TestCase):
         view = desktop.chord_view(self.result["analysis"]["chords"])
         self.assertIn("E小调", view["key_line"])
         self.assertIn("88%", view["key_line"])
+        self.assertIn("和弦置信", view["key_line"])
+        self.assertIn("35%", view["key_line"])
         self.assertEqual(view["progression"], "E5 → A5")
         self.assertEqual(view["segment_rows"][0][1], "E5")
         self.assertIn("E5", view["palette_line"])

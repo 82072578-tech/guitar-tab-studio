@@ -906,6 +906,8 @@ def _build_tab_document(doc: _PdfDocument, result: dict) -> None:
             key_line = "调性：" + str(key.get("name") or "—")
             if key.get("confidence") is not None:
                 key_line += "（置信 " + str(int(round(float(key.get("confidence") or 0) * 100))) + "%）"
+            if chords.get("confidence") is not None:
+                key_line += "　和弦置信 " + str(int(round(float(chords.get("confidence") or 0) * 100))) + "%"
             if progression:
                 key_line += "　和弦进行：" + " → ".join(str(item) for item in progression)
             doc.callout(key_line)

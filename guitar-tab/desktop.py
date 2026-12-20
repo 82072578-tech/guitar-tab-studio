@@ -372,6 +372,9 @@ def chord_view(chords: dict | None) -> dict:
     key_line = f"调性：{name}"
     if isinstance(confidence, (int, float)):
         key_line += f" · 置信 {round(confidence * 100)}%"
+    chord_confidence = chords.get("confidence")
+    if isinstance(chord_confidence, (int, float)):
+        key_line += f" · 和弦置信 {round(chord_confidence * 100)}%"
     progression = " → ".join(chords.get("progression") or []) or "—"
     segment_rows: list[tuple[str, ...]] = []
     for segment in (chords.get("segments") or [])[:200]:

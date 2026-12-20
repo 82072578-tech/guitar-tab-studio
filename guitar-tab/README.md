@@ -254,7 +254,7 @@ guitar-tab/
 guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab -p "test_*.py" -v
 ```
 
-当前全量 **342 项**测试覆盖 Web/分析、桌面、移植性、PDF、模式切换、效果器分析、桌面布局、底噪抑制与转写精度契约。
+当前全量 **348 项**测试覆盖 Web/分析、桌面、移植性、PDF、模式切换、效果器分析、桌面布局、底噪抑制、转写精度与和弦解读契约。
 本轮合入模式切换与效果器分析后，继续做结果一致性、导出与界面优化。
 
 安卓离线版没有 JVM/真机单测：`build_apk.ps1` 构建后检查 APK 内资源（`assets/www`，含 `pyodide/` 与 `backend/`）、
