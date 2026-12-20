@@ -362,6 +362,12 @@ class SkeletonTest(unittest.TestCase):
         self.assertIn("效果器分析", desktop.MODE_TAB_LABELS["acoustic"][1])
         self.assertIn("重点", desktop.MODE_TAB_LABELS["acoustic"][0])
         self.assertIn("效果器分析", desktop.MODE_BUTTON_TEXT["electric"])
+        self.assertEqual(desktop.ACCENT, "#4eb6e8")
+        self.assertEqual(desktop.MODE_ACCENT["electric"], "#4eb6e8")
+        self.assertEqual(desktop.MODE_ACCENT["acoustic"], "#6fbf8d")
+        self.assertEqual(desktop.MODE_CARD["electric"]["name"], "电吉他模式")
+        self.assertEqual(desktop.MODE_CARD["acoustic"]["kicker"], "原声 · 和弦优先")
+        self.assertIn("效果链", desktop.MODE_CARD["electric"]["focus"])
         source = inspect.getsource(desktop.DesktopApp)
         for token in (
             "def set_mode(",
@@ -378,8 +384,30 @@ class SkeletonTest(unittest.TestCase):
             "self.export_effects_pdf_btn",
             "backend.pdf_export",
             'self.mode_buttons',
+            "MODE_CARD",
+            "self.effects_grid",
+            "columnconfigure(1, weight=1, uniform=\"effect\")",
+            "def _style_mode_cards(",
+            "def _draw_effect_meter(",
+            "def _render_effect_chain(",
+            "highlightthickness=1",
         ):
             self.assertIn(token, source, f"DesktopApp 缺少模式/PDF 契约：{token}")
+
+    def test_effect_chain_items_and_layout_helpers(self) -> None:
+        effects = {
+            "available": True,
+            "chain": [
+                {"key": "noise_gate", "label": "噪声门", "enabled": False, "setting": "底噪低"},
+                {"key": "drive", "label": "失真 / 过载", "enabled": True, "setting": "约 60/100"},
+            ],
+        }
+        items = desktop.effect_chain_items(effects)
+        self.assertEqual(len(items), 2)
+        self.assertFalse(items[0]["enabled"])
+        self.assertTrue(items[1]["enabled"])
+        self.assertEqual(desktop.effect_chain_items(None), [])
+        self.assertIn("● 失真 / 过载", desktop.effect_chain_text(effects))
 
     def test_ui_scale_env_override(self) -> None:
         previous = os.environ.get("GUITARTAB_UI_SCALE")
