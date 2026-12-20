@@ -25,14 +25,16 @@ import tempfile
 import threading
 import time
 import uuid
+import wave
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from tkinter import font as tkfont
+from urllib.parse import unquote, urlparse
 
 from backend.audio_io import AudioDecodeError, SUPPORTED_EXTS, load_audio
 from backend.constants import DEFAULT_INSTRUMENT, INSTRUMENTS
-from backend.tab import DEFAULT_QUANTIZE, MAX_FRET, QUANTIZE_CHOICES, TUNINGS
+from backend.tab import CELL_WIDTH, DEFAULT_QUANTIZE, MAX_FRET, QUANTIZE_CHOICES, TUNINGS
 from backend.transcribe import transcribe_file
 
 # ---------------------------------------------------------------------------
@@ -130,6 +132,7 @@ KEEP_WORDS = (
     "变调夹",
     "指法",
     "指板",
+    "底噪抑制",
     "音色",
     "参考",
     "失真",
@@ -509,6 +512,194 @@ def fretboard_points(tab: dict | None) -> list[tuple[int, int]]:
     return points
 
 
+def find_active_position(positions: list | None, seconds: float) -> int:
+    """返回 ``seconds`` 时刻正在发声的位置下标；没有则 ``-1``。"""
+
+    if not positions:
+        return -1
+    try:
+        now = float(seconds)
+    except (TypeError, ValueError):
+        return -1
+    best = -1
+    for index, position in enumerate(positions):
+        try:
+            start = float(position.get("start", 0.0))
+            duration = float(position.get("duration", 0.0))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if start <= now + 1e-9:
+            best = index
+        else:
+            break
+    if best < 0:
+        return -1
+    position = positions[best]
+    try:
+        start = float(position.get("start", 0.0))
+        duration = float(position.get("duration", 0.0))
+    except (TypeError, ValueError, AttributeError):
+        return -1
+    if now > start + duration + 1e-9:
+        return -1
+    return best
+
+
+def tab_highlight_span(tab: dict | None, position: dict | None) -> tuple[int, int, int] | None:
+    """当前指法在 ASCII TAB 中的 ``(行 0..5, 起始列, 结束列)``。"""
+
+    if not tab or not position:
+        return None
+    ascii_lines = tab.get("ascii") or []
+    if len(ascii_lines) != 6:
+        return None
+    try:
+        string = int(position.get("string"))
+        start = float(position.get("start", 0.0))
+        bpm = float(tab.get("bpm") or 0.0)
+        quantize = int(tab.get("quantize") or 16)
+    except (TypeError, ValueError):
+        return None
+    if not 1 <= string <= 6 or bpm <= 0:
+        return None
+    grid_q = quantize if quantize in (4, 8, 16, 32) else 16
+    slot = (60.0 / bpm) * 4.0 / grid_q
+    slots_per_measure = max(1, int(round(grid_q * 4 / 4.0)))
+    column = int(start / slot + 0.5)
+    if column < 0:
+        column = 0
+    measure = column // slots_per_measure
+    cell = column % slots_per_measure
+    line = ascii_lines[string - 1]
+    prefix = line.find("|")
+    if prefix < 0:
+        return None
+    measure_width = slots_per_measure * CELL_WIDTH
+    col_start = prefix + 1 + measure * (measure_width + 1) + cell * CELL_WIDTH
+    col_end = col_start + CELL_WIDTH
+    if col_end > len(line):
+        return None
+    return string - 1, col_start, col_end
+
+
+def parse_drop_payload(data: object) -> list[Path]:
+    """解析拖放载荷：Windows 路径列表、URI 列表或 Tcl 列表。"""
+
+    if data is None:
+        return []
+    if isinstance(data, (list, tuple)):
+        raw_items = [str(item) for item in data]
+    else:
+        text = str(data).strip()
+        if not text:
+            return []
+        raw_items = _split_drop_tokens(text)
+    paths: list[Path] = []
+    for item in raw_items:
+        token = item.strip().strip('"')
+        if not token or token.startswith("#"):
+            continue
+        if token.startswith("file:"):
+            parsed = urlparse(token)
+            path_text = unquote(parsed.path or "")
+            if sys.platform.startswith("win") and path_text.startswith("/") and len(path_text) > 2 and path_text[2] == ":":
+                path_text = path_text[1:]
+            token = path_text
+        paths.append(Path(token))
+    return paths
+
+
+def _split_drop_tokens(text: str) -> list[str]:
+    """拆拖放字符串：保留 ``{带 空格 的路径}``、引号路径和 URI 行。"""
+
+    items: list[str] = []
+    for raw_line in text.replace("\r", "\n").split("\n"):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("file:"):
+            items.append(line)
+            continue
+        index = 0
+        length = len(line)
+        while index < length:
+            while index < length and line[index].isspace():
+                index += 1
+            if index >= length:
+                break
+            if line[index] == "{":
+                end = line.find("}", index + 1)
+                if end < 0:
+                    items.append(line[index + 1 :])
+                    break
+                items.append(line[index + 1 : end])
+                index = end + 1
+                continue
+            if line[index] == '"':
+                end = line.find('"', index + 1)
+                if end < 0:
+                    items.append(line[index + 1 :])
+                    break
+                items.append(line[index + 1 : end])
+                index = end + 1
+                continue
+            end = index
+            while end < length and not line[end].isspace():
+                end += 1
+            items.append(line[index:end])
+            index = end
+    return items
+
+
+def first_supported_audio(paths: list[Path] | tuple[Path, ...] | None) -> Path | None:
+    """从拖放路径中取第一个受支持的音频文件。"""
+
+    for path in paths or []:
+        try:
+            candidate = Path(path)
+        except TypeError:
+            continue
+        if candidate.suffix.lower() in SUPPORTED_EXTS and candidate.is_file():
+            return candidate
+    return None
+
+
+def playback_slice_bounds(sample_count: int, sr: int, start_s: float) -> tuple[int, int]:
+    """把起播时间换成样本切片 ``[start, end)``。"""
+
+    if sample_count <= 0 or sr <= 0:
+        return 0, 0
+    start = int(max(0.0, float(start_s)) * sr)
+    start = min(start, max(0, sample_count - 1))
+    return start, sample_count
+
+
+def write_playback_wav(path: str | Path, samples, sr: int, start_s: float = 0.0) -> Path:
+    """把单声道样本从 ``start_s`` 起写成 16-bit WAV，供桌面试听与定位。"""
+
+    import numpy as np
+
+    array = np.asarray(samples, dtype=np.float64).reshape(-1)
+    begin, end = playback_slice_bounds(int(array.size), int(sr), start_s)
+    clip = np.clip(array[begin:end], -1.0, 1.0)
+    pcm = np.round(clip * 32767.0).astype("<i2")
+    target = Path(path)
+    with wave.open(str(target), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(int(sr))
+        handle.writeframes(pcm.tobytes())
+    return target
+
+
+def export_result_payload(result: dict | None) -> dict:
+    """桌面 JSON 导出与网页一致：带 ``ok`` 的完整分析结果。"""
+
+    payload = dict(result or {})
+    payload["ok"] = True
+    return payload
+
+
 def history_directory() -> Path:
     """样本历史目录：可用 ``GUITARTAB_HOME`` 覆盖，默认在用户数据目录下。"""
     override = os.environ.get("GUITARTAB_HOME")
@@ -645,6 +836,299 @@ def delete_sample(sample_id: str, directory: Path | str | None = None) -> list[d
 
 
 # ---------------------------------------------------------------------------
+# 拖放导入（无第三方依赖：Windows WM_DROPFILES；Linux XDND；可选 tkdnd）
+# ---------------------------------------------------------------------------
+
+_DROP_KEEPALIVE: list[object] = []
+
+
+def enable_file_drop(widget: tk.Misc, callback) -> bool:
+    """让窗口接收音频文件拖放。成功返回 True。"""
+
+    try:
+        widget.tk.call("package", "require", "tkdnd")
+        widget.tk.call("tkdnd::drop_target", "register", widget, "DND_Files")
+
+        def _on_tkdnd(data: str) -> str:
+            callback(parse_drop_payload(widget.tk.splitlist(data)))
+            return "copy"
+
+        widget.drop_target_register = getattr(widget, "drop_target_register", None)
+        widget.dnd_bind = getattr(widget, "dnd_bind", None)
+        command = widget.register(_on_tkdnd)
+        widget.tk.call("bind", widget._w, "<<Drop>>", command + " %D")
+        return True
+    except tk.TclError:
+        pass
+    if sys.platform.startswith("win"):
+        return _enable_windows_file_drop(widget, callback)
+    if sys.platform.startswith("linux"):
+        return _enable_linux_file_drop(widget, callback)
+    return False
+
+
+def _enable_windows_file_drop(widget: tk.Misc, callback) -> bool:
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except Exception:
+        return False
+
+    widget.update_idletasks()
+    hwnd = int(widget.winfo_id())
+    user32 = ctypes.windll.user32
+    shell32 = ctypes.windll.shell32
+    WM_DROPFILES = 0x0233
+    GWL_WNDPROC = -4
+    try:
+        shell32.DragAcceptFiles(hwnd, True)
+    except Exception:
+        return False
+
+    LRESULT = ctypes.c_ssize_t
+    WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    if ctypes.sizeof(ctypes.c_void_p) == 8:
+        get_long = user32.GetWindowLongPtrW
+        set_long = user32.SetWindowLongPtrW
+        get_long.restype = ctypes.c_void_p
+        set_long.restype = ctypes.c_void_p
+    else:
+        get_long = user32.GetWindowLongW
+        set_long = user32.SetWindowLongW
+    old_proc = get_long(hwnd, GWL_WNDPROC)
+
+    def _handler(handle, message, wparam, lparam):
+        if message == WM_DROPFILES:
+            count = shell32.DragQueryFileW(wparam, 0xFFFFFFFF, None, 0)
+            paths: list[Path] = []
+            for index in range(int(count)):
+                length = shell32.DragQueryFileW(wparam, index, None, 0) + 1
+                buffer = ctypes.create_unicode_buffer(length)
+                shell32.DragQueryFileW(wparam, index, buffer, length)
+                paths.append(Path(buffer.value))
+            shell32.DragFinish(wparam)
+            try:
+                widget.after(0, lambda dropped=paths: callback(dropped))
+            except tk.TclError:
+                pass
+            return 0
+        return user32.CallWindowProcW(old_proc, handle, message, wparam, lparam)
+
+    new_proc = WNDPROC(_handler)
+    set_long(hwnd, GWL_WNDPROC, new_proc)
+    _DROP_KEEPALIVE.extend((new_proc, old_proc, callback))
+    return True
+
+
+def _enable_linux_file_drop(widget: tk.Misc, callback) -> bool:
+    """用独立 X 连接读取 XDND ClientMessage，避免抢走 Tk 自己的事件。"""
+
+    try:
+        import ctypes
+        import ctypes.util
+    except Exception:
+        return False
+    lib_name = ctypes.util.find_library("X11")
+    if not lib_name:
+        return False
+    try:
+        x11 = ctypes.cdll.LoadLibrary(lib_name)
+    except OSError:
+        return False
+
+    widget.update_idletasks()
+    window_id = int(widget.winfo_id())
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    display = x11.XOpenDisplay(None)
+    if not display:
+        return False
+
+    Atom = ctypes.c_ulong
+    Window = ctypes.c_ulong
+    x11.XInternAtom.restype = Atom
+    x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+
+    def atom(name: str) -> int:
+        return int(x11.XInternAtom(display, name.encode("ascii"), 0))
+
+    atoms = {
+        "aware": atom("XdndAware"),
+        "enter": atom("XdndEnter"),
+        "position": atom("XdndPosition"),
+        "status": atom("XdndStatus"),
+        "drop": atom("XdndDrop"),
+        "leave": atom("XdndLeave"),
+        "finished": atom("XdndFinished"),
+        "selection": atom("XdndSelection"),
+        "action": atom("XdndActionCopy"),
+        "uri": atom("text/uri-list"),
+        "plain": atom("text/plain"),
+    }
+    version = ctypes.c_ulong(5)
+    xa_atom = 4
+    for target in {window_id, int(widget.winfo_id())}:
+        x11.XChangeProperty(
+            display,
+            Window(target),
+            Atom(atoms["aware"]),
+            Atom(xa_atom),
+            32,
+            0,
+            ctypes.byref(version),
+            1,
+        )
+    parent = x11.XDefaultRootWindow(display)
+    # 同时挂到父窗口，兼容部分窗口管理器把 drop 送到装饰框。
+    try:
+        root_id = int(widget.winfo_toplevel().winfo_id())
+        x11.XChangeProperty(
+            display,
+            Window(root_id),
+            Atom(atoms["aware"]),
+            Atom(xa_atom),
+            32,
+            0,
+            ctypes.byref(version),
+            1,
+        )
+        window_id = root_id
+    except Exception:
+        pass
+    x11.XFlush(display)
+
+    class XClientMessageEvent(ctypes.Structure):
+        _fields_ = [
+            ("type", ctypes.c_int),
+            ("serial", ctypes.c_ulong),
+            ("send_event", ctypes.c_int),
+            ("display", ctypes.c_void_p),
+            ("window", Window),
+            ("message_type", Atom),
+            ("format", ctypes.c_int),
+            ("data", ctypes.c_long * 5),
+        ]
+
+    class XSelectionEvent(ctypes.Structure):
+        _fields_ = [
+            ("type", ctypes.c_int),
+            ("serial", ctypes.c_ulong),
+            ("send_event", ctypes.c_int),
+            ("display", ctypes.c_void_p),
+            ("requestor", Window),
+            ("selection", Atom),
+            ("target", Atom),
+            ("property", Atom),
+            ("time", ctypes.c_ulong),
+        ]
+
+    class XEvent(ctypes.Union):
+        _fields_ = [
+            ("type", ctypes.c_int),
+            ("xclient", XClientMessageEvent),
+            ("xselection", XSelectionEvent),
+            ("pad", ctypes.c_long * 24),
+        ]
+
+    ClientMessage = 33
+    SelectionNotify = 31
+    state = {"source": 0, "version": 5}
+
+    def send_client(target: int, message_type: int, data: list[int]) -> None:
+        event = XEvent()
+        event.xclient.type = ClientMessage
+        event.xclient.display = display
+        event.xclient.window = target
+        event.xclient.message_type = message_type
+        event.xclient.format = 32
+        for index in range(5):
+            event.xclient.data[index] = data[index] if index < len(data) else 0
+        x11.XSendEvent(display, Window(target), 0, 0, ctypes.byref(event))
+        x11.XFlush(display)
+
+    def read_uri_list() -> list[Path]:
+        actual_type = Atom()
+        actual_format = ctypes.c_int()
+        nitems = ctypes.c_ulong()
+        bytes_after = ctypes.c_ulong()
+        prop = ctypes.c_void_p()
+        x11.XGetWindowProperty(
+            display,
+            Window(window_id),
+            Atom(atoms["selection"]),
+            0,
+            65536,
+            1,
+            Atom(0),
+            ctypes.byref(actual_type),
+            ctypes.byref(actual_format),
+            ctypes.byref(nitems),
+            ctypes.byref(bytes_after),
+            ctypes.byref(prop),
+        )
+        if not prop.value:
+            return []
+        raw = ctypes.string_at(prop.value, int(nitems.value))
+        x11.XFree(prop)
+        try:
+            text = raw.decode("utf-8", errors="replace")
+        except Exception:
+            text = ""
+        return parse_drop_payload(text)
+
+    def poll() -> None:
+        try:
+            if not widget.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        event = XEvent()
+        while x11.XCheckTypedWindowEvent(display, Window(window_id), ClientMessage, ctypes.byref(event)):
+            message = int(event.xclient.message_type)
+            if message == atoms["enter"]:
+                state["source"] = int(event.xclient.data[0])
+                state["version"] = int(event.xclient.data[1]) >> 24
+            elif message == atoms["position"]:
+                source = int(event.xclient.data[0]) or state["source"]
+                send_client(source, atoms["status"], [window_id, 1, 0, 0, atoms["action"]])
+            elif message == atoms["drop"]:
+                source = int(event.xclient.data[0]) or state["source"]
+                timestamp = int(event.xclient.data[2]) if state["version"] >= 1 else 0
+                x11.XConvertSelection(
+                    display,
+                    Atom(atoms["selection"]),
+                    Atom(atoms["uri"]),
+                    Atom(atoms["selection"]),
+                    Window(window_id),
+                    timestamp,
+                )
+                x11.XFlush(display)
+                state["source"] = source
+            elif message == atoms["leave"]:
+                state["source"] = 0
+        while x11.XCheckTypedWindowEvent(display, Window(window_id), SelectionNotify, ctypes.byref(event)):
+            paths = read_uri_list()
+            source = state.get("source") or 0
+            if source:
+                send_client(int(source), atoms["finished"], [window_id, 1, atoms["action"], 0, 0])
+            if paths:
+                try:
+                    widget.after(0, lambda dropped=paths: callback(dropped))
+                except tk.TclError:
+                    pass
+        try:
+            widget.after(40, poll)
+        except tk.TclError:
+            return
+
+    _DROP_KEEPALIVE.extend((x11, display, callback, poll))
+    try:
+        widget.after(80, poll)
+    except tk.TclError:
+        return False
+    return True
+
+
+# ---------------------------------------------------------------------------
 # 桌面主窗口
 # ---------------------------------------------------------------------------
 
@@ -669,7 +1153,12 @@ class DesktopApp:
         self.wave_duration = 0.0
         self._temp_playback: str | None = None
         self._play_after: str | None = None
+        self._play_tick: str | None = None
         self._play_proc: subprocess.Popen | None = None
+        self._play_offset = 0.0
+        self._play_started = 0.0
+        self._active_index = -1
+        self._play_wav_path: str | None = None
         self._worker: threading.Thread | None = None
 
         self._full_note_rows: list[tuple[str, ...]] = []
@@ -687,8 +1176,9 @@ class DesktopApp:
         self._build_layout()
         self._refresh_history_ui()
         self._bind_events()
+        self._enable_drag_drop()
         self._clear_results()
-        self._set_status("就绪：打开音频或载入示例，然后点击「开始分析」。")
+        self._set_status("就绪：打开或拖入音频，也可载入示例，然后点击「开始分析」。")
 
     # -- 初始化 ----------------------------------------------------------
 
@@ -1365,7 +1855,28 @@ class DesktopApp:
         self.wave_canvas = tk.Canvas(body, bg=INSET, highlightbackground=BORDER_SOFT, highlightthickness=1, height=70)
         self.wave_canvas.pack(fill="both", expand=True)
         self.wave_canvas.bind("<Configure>", lambda _event: self._draw_waveform())
-        tk.Label(body, text="波形辅助定位；试听仅播放 WAV。", bg=PANEL, fg=MUTED, font=(FONT, 8), anchor="w").pack(fill="x", pady=(4, 0))
+        self.wave_canvas.bind("<Button-1>", self._on_waveform_click)
+        self.analysis_warnings_var = tk.StringVar(value="")
+        tk.Label(
+            body,
+            text="可拖入音频；点击波形定位。播放时联动音符、TAB 与指板。",
+            bg=PANEL,
+            fg=MUTED,
+            font=(FONT, 8),
+            anchor="w",
+            wraplength=280,
+            justify="left",
+        ).pack(fill="x", pady=(4, 0))
+        tk.Label(
+            body,
+            textvariable=self.analysis_warnings_var,
+            bg=PANEL,
+            fg=WARN,
+            font=(FONT, 8),
+            anchor="w",
+            wraplength=280,
+            justify="left",
+        ).pack(fill="x", pady=(2, 0))
 
         self.progress = ttk.Progressbar(summary_card._body, mode="indeterminate", length=200)  # type: ignore[attr-defined]
         self.progress.pack_forget()
@@ -1390,6 +1901,8 @@ class DesktopApp:
         self.copy_btn.pack(side="right", padx=(6, 0))
         self.export_btn = ttk.Button(head, text="导出 TXT", style="Ghost.TButton", command=self.export_txt, state="disabled")
         self.export_btn.pack(side="right", padx=(6, 0))
+        self.export_json_btn = ttk.Button(head, text="导出 JSON", style="Ghost.TButton", command=self.export_json, state="disabled")
+        self.export_json_btn.pack(side="right", padx=(6, 0))
         self.export_pdf_btn = ttk.Button(
             head, text="导出 PDF", style="Ghost.TButton", command=self.export_tab_pdf, state="disabled"
         )
@@ -1451,6 +1964,8 @@ class DesktopApp:
         self.notes_tree.pack(side="left", fill="both", expand=True)
         self.notes_ysb = notes_ysb
         notes_ysb.pack(side="right", fill="y")
+        self.notes_tree.tag_configure("active", background="#1e3a5f", foreground="#ffffff")
+        self.notes_tree.bind("<ButtonRelease-1>", self._on_note_click)
         return card
 
     def _build_analysis_area(self, parent: tk.Frame) -> ttk.Notebook:
@@ -1737,7 +2252,37 @@ class DesktopApp:
         self.root.bind("<Control-o>", lambda _event: self.choose_file())
         self.root.bind("<Control-Return>", lambda _event: self.start_analysis())
         self.root.bind("<F5>", lambda _event: self.load_demo())
+        self.root.bind("<space>", self._on_space)
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+
+    def _enable_drag_drop(self) -> None:
+        def handle(paths) -> None:
+            parsed = paths if paths and isinstance(paths[0], Path) else parse_drop_payload(paths)
+            chosen = first_supported_audio(parsed)
+            if chosen is None:
+                messagebox.showerror(
+                    "格式不支持",
+                    "拖入的文件不是支持的音频。\n支持 wav / mp3 / flac / m4a / ogg / webm。",
+                    parent=self.root,
+                )
+                return
+            self.load_path(chosen)
+
+        enable_file_drop(self.root, handle)
+
+    def _on_space(self, event) -> str | None:
+        widget = event.widget
+        klass = ""
+        try:
+            klass = str(widget.winfo_class())
+        except Exception:
+            klass = ""
+        if klass in {"Entry", "TEntry", "TCombobox", "Text"}:
+            return None
+        if self.result is None:
+            return None
+        self.toggle_playback()
+        return "break"
 
     # -- 文件与参数 ------------------------------------------------------
 
@@ -1834,6 +2379,7 @@ class DesktopApp:
         self.busy = True
         self._analysis_seq += 1
         seq = self._analysis_seq
+        self._stop_playback()
         self._update_action_state()
         self._render_effects({})
         self.effects_summary_var.set("正在重新进行效果器分析，旧结果已清除。")
@@ -1845,7 +2391,7 @@ class DesktopApp:
             self.export_pdf_btn.configure(state="disabled")
         if hasattr(self, "export_effects_pdf_btn"):
             self.export_effects_pdf_btn.configure(state="disabled")
-        self._set_status("正在分析：解码 → 起音 → 音高 → 指法 → 和弦/效果器分析…")
+        self._set_status("正在分析：解码 → 底噪抑制 → 起音 → 音高 → 指法 → 和弦/效果器分析…")
         self._set_hint("分析中…")
         self._start_progress()
         path = self.audio_path
@@ -1903,7 +2449,13 @@ class DesktopApp:
         meta = result.get("meta") or {}
         elapsed = meta.get("elapsed_ms")
         engine = (meta.get("engine") or {}).get("name", "numpy")
-        self._set_status(f"分析完成：{MODE_LABELS[current]} · {meta.get('note_count', 0)} 个音符 · {engine} · {elapsed} ms")
+        warning_note = ""
+        warnings = [str(item) for item in (meta.get("warnings") or []) if str(item).strip()]
+        if warnings:
+            warning_note = " · " + warnings[0]
+        self._set_status(
+            f"分析完成：{MODE_LABELS[current]} · {meta.get('note_count', 0)} 个音符 · {engine} · {elapsed} ms{warning_note}"
+        )
         self._set_hint(f"完成 · {MODE_LABELS[current]} · {engine} · {format_duration(meta.get('duration'))}")
         self._resume_mode_analysis()
 
@@ -1966,9 +2518,15 @@ class DesktopApp:
         self.notes_title_var.set(f"音符 · {len(self._full_note_rows)}")
         self.copy_btn.configure(state="normal")
         self.export_btn.configure(state="normal")
+        if hasattr(self, "export_json_btn"):
+            self.export_json_btn.configure(state="normal")
         self.export_pdf_btn.configure(state="normal")
         effects = analysis.get("effects") or {}
         self.export_effects_pdf_btn.configure(state="normal" if effects.get("available") else "disabled")
+        warnings = [str(item) for item in (meta.get("warnings") or []) if str(item).strip()]
+        if hasattr(self, "analysis_warnings_var"):
+            self.analysis_warnings_var.set("；".join(warnings))
+        self._active_index = -1
         self._apply_mode_ui()
         self._update_play_state()
 
@@ -1994,18 +2552,31 @@ class DesktopApp:
         self.tab_text.configure(state="normal")
         self.tab_text.delete("1.0", "end")
         self.tab_text.insert("1.0", text)
+        self.tab_text.tag_configure("playhead", background=self._mode_accent(), foreground="#04121f")
         self.tab_text.configure(state="disabled")
         # measures 统计（若可用）
         measures = tab.get("measures") or []
         if measures:
             self.stat_vars["measures"].set(str(len(measures)))
+        self._highlight_tab_position(None)
+
+    def _visible_note_slice(self) -> tuple[int, list[tuple[str, ...]]]:
+        rows = self._full_note_rows
+        if self.notes_expanded or len(rows) <= PREVIEW_NOTES:
+            return 0, rows
+        if self._active_index >= 0:
+            start = max(0, min(self._active_index - 1, len(rows) - PREVIEW_NOTES))
+            return start, rows[start : start + PREVIEW_NOTES]
+        return 0, rows[:PREVIEW_NOTES]
 
     def _render_notes(self) -> None:
         for item in self.notes_tree.get_children():
             self.notes_tree.delete(item)
-        rows = self._full_note_rows if self.notes_expanded else self._full_note_rows[:PREVIEW_NOTES]
-        for row in rows:
-            self.notes_tree.insert("", "end", values=row)
+        start, rows = self._visible_note_slice()
+        for offset, row in enumerate(rows):
+            index = start + offset
+            tags = ("active",) if index == self._active_index else ()
+            self.notes_tree.insert("", "end", iid=str(index), values=row, tags=tags)
         total = len(self._full_note_rows)
         shown = len(rows)
         self.notes_toggle_var.set("收起" if self.notes_expanded else f"展开全部（{total}）")
@@ -2136,6 +2707,11 @@ class DesktopApp:
             right_x - self._s(64), label_y - self._s(8), right_x + self._s(4), label_y + self._s(8), fill=INSET, outline=""
         )
         canvas.create_text(right_x, label_y, text=f"{total}", fill="#5b6c84", anchor="e", font=(FONT, 8))
+        duration = self.wave_duration or 0.0
+        if duration > 0:
+            ratio = max(0.0, min(1.0, self._current_playhead() / duration))
+            x = int(round(ratio * (width - 1)))
+            canvas.create_line(x, 0, x, height, fill="#f2f7fe", width=2)
 
     def _draw_fretboard(self) -> None:
         canvas = getattr(self, "fret_canvas", None)
@@ -2165,6 +2741,10 @@ class DesktopApp:
             canvas.create_line(x, top - self._s(6), x, bottom + self._s(6), fill=color, width=2 if fret == 0 else 1)
             if fret > 0:
                 canvas.create_text(x - step / 2, top - self._s(14), text=str(fret), fill="#6b7f96", font=(FONT, 7))
+        active = None
+        positions = tab.get("positions") or []
+        if 0 <= self._active_index < len(positions):
+            active = positions[self._active_index]
         for string, fret in points:
             y = top + (string - 1) * string_gap
             if fret == 0:
@@ -2172,7 +2752,21 @@ class DesktopApp:
             else:
                 x = left + fret * step - step * 0.15
             radius = self._s(6)
-            canvas.create_oval(x - radius, y - radius, x + radius, y + radius, fill=self._mode_accent(), outline="")
+            is_active = (
+                active is not None
+                and int(active.get("string") or 0) == string
+                and int(active.get("fret") or -1) == fret
+            )
+            fill = "#f2f7fe" if is_active else self._mode_accent()
+            canvas.create_oval(
+                x - radius,
+                y - radius,
+                x + radius,
+                y + radius,
+                fill=fill,
+                outline="#ffffff" if is_active else "",
+                width=2 if is_active else 1,
+            )
             canvas.create_text(x, y, text=str(fret), fill="#04121f", font=(FONT, 8, "bold"))
         if not points:
             canvas.create_text(width / 2, top + (bottom - top) / 2, text="分析后显示指板位置", fill="#4b5f7a", font=(FONT, 9))
@@ -2183,36 +2777,149 @@ class DesktopApp:
         can_play = self.audio_path is not None and self.result is not None
         self.play_btn.configure(state="normal" if can_play else "disabled")
 
-    def toggle_playback(self) -> None:
+    def _current_playhead(self) -> float:
+        if getattr(self, "_playing", False):
+            elapsed = max(0.0, time.perf_counter() - float(self._play_started or 0.0))
+            return min(float(self.wave_duration or 0.0), float(self._play_offset or 0.0) + elapsed)
+        return float(self._play_offset or 0.0)
+
+    def _ensure_wave_samples(self) -> bool:
+        if self.wave_samples is not None and self.wave_sr > 0:
+            return True
         if self.audio_path is None:
+            return False
+        try:
+            samples, sr = load_audio(str(self.audio_path))
+        except Exception:
+            return False
+        self._set_waveform(samples, sr)
+        return self.wave_samples is not None and self.wave_sr > 0
+
+    def toggle_playback(self) -> None:
+        if self.audio_path is None or self.result is None:
             return
         if getattr(self, "_playing", False):
-            self._stop_playback()
-            self._set_status("已停止试听。")
+            self._pause_playback()
+            self._set_status("已暂停试听。点击波形、音符或 TAB 可定位。")
             return
-        path = self.audio_path
         try:
-            if path.suffix.lower() != ".wav":
-                temp_dir = tempfile.mkdtemp(prefix="guitartab-desktop-")
-                from backend.audio_io import decode_to_wav
-
-                converted = decode_to_wav(str(path), temp_dir)
-                self._temp_playback = converted
-                path = Path(converted)
-            self._start_playback(path)
+            self._start_playback_from(self._play_offset)
         except Exception as exc:  # noqa: BLE001
             messagebox.showerror("试听失败", str(exc), parent=self.root)
             return
-        self._playing = True
-        self.play_btn.configure(text="■ 停止")
         self._set_status(f"正在试听：{self.audio_path.name}")
-        duration = self.wave_duration or 8.0
+
+    def seek_playback(self, seconds: float, resume: bool | None = None) -> None:
+        duration = float(self.wave_duration or 0.0)
+        target = max(0.0, min(duration, float(seconds or 0.0)))
+        was_playing = bool(getattr(self, "_playing", False))
+        if was_playing:
+            self._halt_audio()
+        self._play_offset = target
+        self._sync_playhead_views()
+        should_resume = was_playing if resume is None else bool(resume)
+        if should_resume and self.result is not None:
+            try:
+                self._start_playback_from(target)
+            except Exception as exc:  # noqa: BLE001
+                messagebox.showerror("试听失败", str(exc), parent=self.root)
+
+    def _on_waveform_click(self, event) -> None:
+        if self.wave_duration <= 0:
+            return
+        width = max(1, self.wave_canvas.winfo_width())
+        ratio = max(0.0, min(1.0, float(event.x) / float(width)))
+        self.seek_playback(ratio * self.wave_duration)
+
+    def _on_note_click(self, event) -> None:
+        item = self.notes_tree.identify_row(event.y)
+        if not item:
+            return
+        try:
+            index = int(item)
+        except ValueError:
+            return
+        positions = ((self.result or {}).get("tab") or {}).get("positions") or []
+        notes = (self.result or {}).get("notes") or []
+        start = None
+        if 0 <= index < len(positions):
+            start = positions[index].get("start")
+        elif 0 <= index < len(notes):
+            start = notes[index].get("start")
+        if start is None:
+            return
+        self.seek_playback(float(start), resume=True if getattr(self, "_playing", False) else False)
+        self._active_index = index
+        self._sync_playhead_views()
+
+    def _start_playback_from(self, start_s: float) -> None:
+        if not self._ensure_wave_samples():
+            raise RuntimeError("无法读取音频波形，暂时不能试听。")
+        self._halt_audio()
+        temp_dir = tempfile.mkdtemp(prefix="guitartab-desktop-")
+        wav_path = Path(temp_dir) / "play.wav"
+        write_playback_wav(wav_path, self.wave_samples, self.wave_sr, start_s)
+        self._play_wav_path = str(wav_path)
+        self._temp_playback = str(wav_path)
+        self._start_playback(wav_path)
+        self._playing = True
+        self._play_offset = max(0.0, float(start_s or 0.0))
+        self._play_started = time.perf_counter()
+        self.play_btn.configure(text="❚❚ 暂停")
+        remain = max(0.05, float(self.wave_duration or 0.0) - self._play_offset)
         if self._play_after:
             try:
                 self.root.after_cancel(self._play_after)
             except tk.TclError:
                 pass
-        self._play_after = self.root.after(int((duration + 0.5) * 1000), self._playback_finished)
+        self._play_after = self.root.after(int((remain + 0.15) * 1000), self._playback_finished)
+        self._schedule_play_tick()
+
+    def _schedule_play_tick(self) -> None:
+        if self._play_tick:
+            try:
+                self.root.after_cancel(self._play_tick)
+            except tk.TclError:
+                pass
+        self._play_tick = self.root.after(40, self._on_play_tick)
+
+    def _on_play_tick(self) -> None:
+        self._play_tick = None
+        if not getattr(self, "_playing", False):
+            return
+        self._sync_playhead_views()
+        if self._current_playhead() >= float(self.wave_duration or 0.0) - 1e-3:
+            self._playback_finished()
+            return
+        self._schedule_play_tick()
+
+    def _sync_playhead_views(self) -> None:
+        positions = ((self.result or {}).get("tab") or {}).get("positions") or []
+        index = find_active_position(positions, self._current_playhead())
+        changed = index != self._active_index
+        self._active_index = index
+        self._draw_waveform()
+        self._draw_fretboard()
+        if changed:
+            self._render_notes()
+            position = positions[index] if 0 <= index < len(positions) else None
+            self._highlight_tab_position(position)
+        else:
+            position = positions[index] if 0 <= index < len(positions) else None
+            self._highlight_tab_position(position)
+
+    def _highlight_tab_position(self, position: dict | None) -> None:
+        tab_widget = getattr(self, "tab_text", None)
+        if tab_widget is None:
+            return
+        tab_widget.configure(state="normal")
+        tab_widget.tag_remove("playhead", "1.0", "end")
+        span = tab_highlight_span((self.result or {}).get("tab") or {}, position)
+        if span is not None:
+            line, start, end = span
+            tab_widget.tag_add("playhead", f"{line + 1}.{start}", f"{line + 1}.{end}")
+            tab_widget.see(f"{line + 1}.{start}")
+        tab_widget.configure(state="disabled")
 
     def _start_playback(self, path: Path) -> None:
         if sys.platform.startswith("win"):
@@ -2229,8 +2936,7 @@ class DesktopApp:
             command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
 
-    def _stop_playback(self) -> None:
-        self._playing = False
+    def _halt_audio(self) -> None:
         proc = getattr(self, "_play_proc", None)
         if proc is not None:
             try:
@@ -2246,13 +2952,46 @@ class DesktopApp:
                 winsound.PlaySound(None, winsound.SND_PURGE)
             except Exception:  # noqa: BLE001
                 pass
+        for attr in ("_play_after", "_play_tick"):
+            handle = getattr(self, attr, None)
+            if handle:
+                try:
+                    self.root.after_cancel(handle)
+                except tk.TclError:
+                    pass
+                setattr(self, attr, None)
+
+    def _pause_playback(self) -> None:
+        self._play_offset = self._current_playhead()
+        self._playing = False
+        self._halt_audio()
         if hasattr(self, "play_btn"):
             self.play_btn.configure(text="▶ 试听")
+        self._sync_playhead_views()
+
+    def _stop_playback(self) -> None:
+        self._playing = False
+        self._halt_audio()
+        self._play_offset = 0.0
+        self._active_index = -1
+        if hasattr(self, "play_btn"):
+            self.play_btn.configure(text="▶ 试听")
+        if hasattr(self, "wave_canvas"):
+            self._draw_waveform()
+            self._draw_fretboard()
+            self._highlight_tab_position(None)
+            if self._full_note_rows:
+                self._render_notes()
 
     def _playback_finished(self) -> None:
         self._playing = False
         self._play_proc = None
-        self.play_btn.configure(text="▶ 试听")
+        self._play_offset = 0.0
+        self._active_index = -1
+        if hasattr(self, "play_btn"):
+            self.play_btn.configure(text="▶ 试听")
+        self._sync_playhead_views()
+        self._set_status("试听结束。")
 
     # -- 导出 / 复制 -----------------------------------------------------
 
@@ -2303,6 +3042,28 @@ class DesktopApp:
         lines.extend((self.result.get("tab") or {}).get("ascii") or [])
         try:
             Path(path).write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
+        except OSError as exc:
+            messagebox.showerror("导出失败", str(exc), parent=self.root)
+            return
+        self._set_status(f"已导出：{path}")
+
+    def export_json(self) -> None:
+        if not self._require_current_mode_result():
+            return
+        stem = (self.audio_path.stem if self.audio_path else "guitartab") + "_tab"
+        path = filedialog.asksaveasfilename(
+            title="导出 JSON",
+            defaultextension=".json",
+            initialfile=stem + ".json",
+            filetypes=[("JSON 文件", "*.json"), ("所有文件", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            Path(path).write_text(
+                json.dumps(export_result_payload(self.result), ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
         except OSError as exc:
             messagebox.showerror("导出失败", str(exc), parent=self.root)
             return
@@ -2370,6 +3131,8 @@ class DesktopApp:
             self.copy_btn.configure(state="normal" if result_ok else "disabled")
         if hasattr(self, "export_btn"):
             self.export_btn.configure(state="normal" if result_ok else "disabled")
+        if hasattr(self, "export_json_btn"):
+            self.export_json_btn.configure(state="normal" if result_ok else "disabled")
         if hasattr(self, "export_pdf_btn"):
             self.export_pdf_btn.configure(state="normal" if result_ok else "disabled")
         if hasattr(self, "export_effects_pdf_btn"):
@@ -2395,11 +3158,15 @@ class DesktopApp:
         self._render_effects({})
         self.copy_btn.configure(state="disabled")
         self.export_btn.configure(state="disabled")
+        if hasattr(self, "export_json_btn"):
+            self.export_json_btn.configure(state="disabled")
         self.export_pdf_btn.configure(state="disabled")
         self.export_effects_pdf_btn.configure(state="disabled")
+        if hasattr(self, "analysis_warnings_var"):
+            self.analysis_warnings_var.set("")
+        self._stop_playback()
         self._draw_fretboard()
         self._update_action_state()
-        self._playing = False
         if hasattr(self, "play_btn"):
             self.play_btn.configure(text="▶ 试听")
 
@@ -2409,6 +3176,13 @@ class DesktopApp:
             try:
                 os.unlink(self._temp_playback)
                 os.rmdir(Path(self._temp_playback).parent)
+            except OSError:
+                pass
+        if self._play_wav_path:
+            try:
+                wav_path = Path(self._play_wav_path)
+                wav_path.unlink(missing_ok=True)
+                wav_path.parent.rmdir()
             except OSError:
                 pass
         self.root.destroy()

@@ -104,7 +104,7 @@
           <ul class="sample-history-list" id="sample-history-list" aria-label="最近保存的音频样本"></ul>
         </div>
         <p class="hint record-status" id="record-status" aria-live="polite" hidden></p>
-        <p class="hint" id="upload-hint">选择文件后会自动分析一次；切换模式会清空旧结果并按当前模式重算。电吉他模式适合拾音或效果器录音，重点看效果器分析与 TAB。</p>
+        <p class="hint" id="upload-hint">选择文件后会自动分析一次；导入或录音后会先做底噪抑制再转写。切换模式会清空旧结果并按当前模式重算。电吉他模式适合拾音或效果器录音，重点看效果器分析与 TAB。</p>
         <p class="hint env-line" id="env-line" role="status" aria-live="polite">正在检测运行环境…</p>
       </section>
 
@@ -163,6 +163,7 @@
         </div>
         <div id="progress" class="steps" aria-label="分析进度">
           <div class="step" data-step="decode"><span class="step-dot" aria-hidden="true"></span><span class="step-label">解码</span></div>
+          <div class="step" data-step="denoise"><span class="step-dot" aria-hidden="true"></span><span class="step-label">底噪抑制</span></div>
           <div class="step" data-step="onset"><span class="step-dot" aria-hidden="true"></span><span class="step-label">起音</span></div>
           <div class="step" data-step="pitch"><span class="step-dot" aria-hidden="true"></span><span class="step-label">音高</span></div>
           <div class="step" data-step="tab"><span class="step-dot" aria-hidden="true"></span><span class="step-label">TAB</span></div>
@@ -311,7 +312,7 @@ E|------------------------------------------------|-----------------------------
   </main>
 
   <footer class="footer">
-    <span>GuitarTab Studio · SPEC v1.3.1 · 纯本地运行，无外部网络请求</span>
+    <span>GuitarTab Studio · SPEC v1.3.3 · 纯本地运行，无外部网络请求</span>
     <span>快捷键：空格 播放/暂停 · 点击波形 跳转 · 手机请用同一 Wi-Fi 访问局域网地址</span>
   </footer>
 </div>

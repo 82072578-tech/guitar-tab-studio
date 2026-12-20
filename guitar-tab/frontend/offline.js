@@ -220,7 +220,7 @@
       ' / Python ' + (runtime.python || '') + ' / numpy ' + (runtime.numpy || '');
     report('离线引擎就绪（' + runtimeLabel + '）');
     var samples = await decodeFile(file, report);
-    report('正在本地分析：起音 → 音高 → 指法 → TAB → 和弦/效果器…');
+    report('正在本地分析：底噪抑制 → 起音 → 音高 → 指法 → TAB → 和弦/效果器…');
     var bytes = new Uint8Array(samples.length * FLOAT32_BYTES);
     var view = new DataView(bytes.buffer);
     for (var index = 0; index < samples.length; index += 1) {

@@ -31,10 +31,10 @@ guitar-tab\start-desktop.cmd    :: Windows 桌面版
 - 音频格式：wav / mp3 / flac / m4a / ogg / webm；手机麦克风录音（安全上下文）
 - 电吉他 / 木吉他（原声）模式；标准、Drop D、降半音、D 标准、DADGAD、Open D、Open G 共 7 套调弦
 - 演奏模式切换：电吉他为冷蓝界面、效果器优先；木吉他为暖绿界面、和弦与参数优先。界面标明当前模式和可做事项；切换后清除另一种模式的旧结果并按当前模式重新分析；同一会话记住当前模式；PDF 标明木吉他或电吉他
-- 起音检测、单声部音高追踪（YIN）、节奏估计、吉他指法 DP、六线 ASCII TAB
+- 导入或录音后先做底噪抑制（工频哼声与宽带底噪），再进行起音检测、单声部音高追踪（YIN）、节奏估计、吉他指法 DP、六线 ASCII TAB
 - 和弦解读（启发式，实验性）、效果器分析（启发式，仅供参考；含逐项依据、建议效果链与风险提示）
 - 环境适配：Web 顶部「环境」行显示运行方式、Python/numpy、安全上下文与录音能力；录音/存储不可用时自动降级；桌面版试听在 macOS/Linux 自动选择 `afplay`/`paplay`/`aplay`/`ffplay`
-- 波形播放、音符/指板/TAB 联动高亮、TXT / JSON 导出
+- 波形播放、音符/指板/TAB 联动高亮（网页与桌面）、TXT / JSON 导出；桌面支持拖放导入
 - PDF 导出（纯标准库 + 内嵌 Noto Sans SC 子集，三端一致）：六线 TAB 谱 PDF、效果器分析 PDF；在线、Pyodide 离线与桌面版均可用
 - 样本历史：最近成功选择的 5 个音频保存在本机，可重新载入或逐条删除（Web/安卓用 IndexedDB，桌面端使用本机历史目录）
 - 可折叠结果卡片；响应式移动布局；桌面版高 DPI 清晰渲染
@@ -61,7 +61,7 @@ guitar-tab\start-desktop.cmd    :: Windows 桌面版
 guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab
 ```
 
-当前 **325 项**测试通过（本机 Linux，Python 3.12.3 + numpy 1.26.4；含 PDF 生成/API、模式切换与效果器分析契约）。Android 侧无真机/模拟器，交付前完成构建、签名、APK 资源检查与桌面 Chromium 离线同构验证。
+当前 **336 项**测试通过（本机 Linux，Python 3.12.3 + numpy 1.26.4；含 PDF 生成/API、模式切换、效果器分析、桌面布局与底噪抑制契约）。Android 侧无真机/模拟器，交付前完成构建、签名、APK 资源检查与桌面 Chromium 离线同构验证。
 
 ## 许可
 

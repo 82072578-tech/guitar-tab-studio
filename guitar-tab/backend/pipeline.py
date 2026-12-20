@@ -27,6 +27,7 @@ import numpy as np
 from . import __version__
 from .chords import detect_chords
 from .constants import DEFAULT_INSTRUMENT, INSTRUMENTS
+from .denoise import NOISE_REDUCTION_WARNING, reduce_noise_floor
 from .effects import analyze_effects
 from .onset import detect_onsets, estimate_tempo
 from .pitch import MIN_NOTE_DURATION, extract_notes
@@ -314,6 +315,7 @@ def transcribe_samples(
         instrument,
     ) = validate_params(tuning, capo, quantize, bpm, engine, instrument)
     sample_array, sr = _as_mono_float64(samples, sr)
+    cleaned, denoise_info = reduce_noise_floor(sample_array, sr)
 
     engine_info, engine_module = _resolve_engine(engine)
 
@@ -321,7 +323,7 @@ def transcribe_samples(
 
     duration = float(sample_array.size) / float(sr)
 
-    onset_result = detect_onsets(sample_array, sr=sr)
+    onset_result = detect_onsets(cleaned, sr=sr)
     onset_times = onset_result["times"]
     onset_count = int(onset_times.size)
 
@@ -332,7 +334,7 @@ def transcribe_samples(
         tempo_bpm = float(bpm_value)
         tempo_source = "user"
 
-    notes = _extract_notes_with_engine(sample_array, sr, engine_module)
+    notes = _extract_notes_with_engine(cleaned, sr, engine_module)
 
     positions = assign_positions(notes, tuning=tuning, capo=capo)
     warnings = tab_warnings(notes, tuning=tuning, capo=capo)
@@ -345,6 +347,7 @@ def transcribe_samples(
         bpm=tempo_bpm,
     )
 
+    # 效果器分析保留原始录音，底噪 / 噪声门参考才有意义。
     effects = analyze_effects(sample_array, sr=sr, bpm=tempo_bpm, instrument=instrument)
     if instrument == "acoustic":
         effects = dict(effects)
@@ -361,7 +364,7 @@ def transcribe_samples(
 
     analysis = {
         "chords": detect_chords(
-            sample_array,
+            cleaned,
             sr=sr,
             duration=duration,
             bpm=tempo_bpm,
@@ -392,4 +395,6 @@ def transcribe_samples(
         "elapsed_ms": elapsed_ms,
         "engine": engine_info,
     }
+    if denoise_info.get("applied") and NOISE_REDUCTION_WARNING not in warnings:
+        warnings.append(NOISE_REDUCTION_WARNING)
     return {"meta": meta, "notes": notes, "tab": tab, "analysis": analysis}
