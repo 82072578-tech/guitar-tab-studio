@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
-"""和弦解读（实验性）：chroma 模板匹配 + 分段 + 常用吉他按法。
+"""和弦解读（实验性）：谐波对消 chroma + 三音/七音判定 + 分段 + 常用吉他按法。
 
 设计约束：
 
 - 仅依赖标准库 + numpy，不下载模型；
 - 输入 22050 Hz 单声道 float64 波形，输出确定（同输入同输出，无随机数）；
 - 对单声部旋律只能推断"隐含和声"，对混音准确度有限，因此结果带 ``warnings``；
+- 先检出基频再对消谐波，避免把五次谐波听成三音、把三和弦听成强力和弦；
 - 返回结构（HTTP JSON）：
 
     {
@@ -50,15 +51,6 @@ QUALITY_LABELS: dict[str, str] = {
 
 #: 和弦性质 → 名称后缀。
 QUALITY_SUFFIX: dict[str, str] = {"major": "", "minor": "m", "7": "7", "m7": "m7", "5": "5"}
-
-#: 和弦模板（音级, 权重）。根音最重，三音/五音次之，七音最轻。
-_TEMPLATE_WEIGHTS: dict[str, tuple[tuple[int, float], ...]] = {
-    "major": ((0, 1.0), (4, 0.88), (7, 0.82)),
-    "minor": ((0, 1.0), (3, 0.88), (7, 0.82)),
-    "7": ((0, 1.0), (4, 0.82), (7, 0.78), (10, 0.68)),
-    "m7": ((0, 1.0), (3, 0.82), (7, 0.78), (10, 0.68)),
-    "5": ((0, 1.0), (7, 0.88)),
-}
 
 #: 常见开放和弦按法（6→1 弦绝对品位；``-1`` 不弹，``0`` 空弦）。仅标准调弦、capo=0。
 _OPEN_SHAPES: dict[tuple[str, str], tuple[int, ...]] = {
@@ -121,8 +113,11 @@ _MINOR_PROFILE = np.array(
 
 _CHROMA_FRAME = 4096
 _CHROMA_HOP = 1024
-_CHROMA_FMIN = 55.0
-_CHROMA_FMAX = 2200.0
+_F0_MIN = 70.0
+_F0_MAX = 720.0
+_BASS_FMAX = 250.0
+_CANCEL_HARMONICS = 6
+_MAX_NOTES_PER_FRAME = 6
 _SILENCE_RATIO = 0.06
 _MAX_PALETTE = 8
 _MAX_SEGMENTS = 400
@@ -139,18 +134,98 @@ def _rounded(value: float, digits: int = 3) -> float:
 
 
 @lru_cache(maxsize=4)
-def _spectrum_map(sr: int):
-    """返回（频谱下标, 每 bin 权重, 12 个音级掩码）。"""
+def _freq_axis(sr: int):
+    """返回该采样率下的 FFT 频率轴。"""
 
-    freqs = np.fft.rfftfreq(_CHROMA_FRAME, 1.0 / float(sr))
-    upper = min(_CHROMA_FMAX, 0.45 * float(sr))
-    keep = np.nonzero((freqs >= _CHROMA_FMIN) & (freqs <= upper))[0]
-    selected = freqs[keep]
-    midi = 69.0 + 12.0 * np.log2(selected / 440.0)
-    pitch_classes = np.mod(np.rint(midi).astype(np.int64), 12)
-    weights = 1.0 / np.sqrt(np.maximum(selected, _CHROMA_FMIN) / 110.0)
-    masks = tuple(pitch_classes == pc for pc in range(12))
-    return keep, weights, masks
+    return np.fft.rfftfreq(_CHROMA_FRAME, 1.0 / float(sr))
+
+
+def _parabolic_freq(magnitude: np.ndarray, index: int, sr: int) -> float:
+    left = float(magnitude[index - 1])
+    center = float(magnitude[index])
+    right = float(magnitude[index + 1])
+    denom = left - 2.0 * center + right
+    delta = 0.0 if abs(denom) < 1e-12 else 0.5 * (left - right) / denom
+    delta = float(min(0.5, max(-0.5, delta)))
+    return (float(index) + delta) * float(sr) / float(_CHROMA_FRAME)
+
+
+def _peak_indices(magnitude: np.ndarray, freqs: np.ndarray, fmin: float, fmax: float) -> np.ndarray:
+    if magnitude.size < 5:
+        return np.zeros(0, dtype=np.int64)
+    interior = np.arange(2, magnitude.size - 2)
+    mask = (
+        (magnitude[interior] >= magnitude[interior - 1])
+        & (magnitude[interior] >= magnitude[interior + 1])
+        & (magnitude[interior] >= magnitude[interior - 2])
+        & (freqs[interior] >= fmin)
+        & (freqs[interior] <= fmax)
+    )
+    return interior[mask]
+
+
+def _cancel_harmonics(residual: np.ndarray, f0: float, sr: int) -> None:
+    nyquist = 0.5 * float(sr)
+    for harmonic in range(1, _CANCEL_HARMONICS + 1):
+        freq = f0 * harmonic
+        if freq >= nyquist:
+            break
+        center = int(round(freq * _CHROMA_FRAME / float(sr)))
+        width = 2 if harmonic == 1 else 2 + harmonic // 2
+        low = max(0, center - width)
+        high = min(residual.size, center + width + 1)
+        residual[low:high] *= 0.05 if harmonic == 1 else 0.15
+
+
+def _frame_chroma(magnitude: np.ndarray, freqs: np.ndarray, sr: int) -> tuple[np.ndarray, np.ndarray]:
+    """单帧：检出基频、对消谐波，得到全频/低音 chroma。"""
+
+    chroma = np.zeros(12, dtype=np.float64)
+    bass = np.zeros(12, dtype=np.float64)
+    peak_max = float(magnitude.max()) if magnitude.size else 0.0
+    if peak_max < 1e-12:
+        return chroma, bass
+
+    residual = np.array(magnitude, dtype=np.float64, copy=True)
+    found: list[tuple[float, float, float]] = []
+    floor = 0.10 * peak_max
+    for _ in range(_MAX_NOTES_PER_FRAME):
+        peaks = _peak_indices(residual, freqs, _F0_MIN, min(_F0_MAX, 0.45 * float(sr)))
+        if peaks.size == 0:
+            break
+        best = int(peaks[int(np.argmax(residual[peaks]))])
+        amp = float(residual[best])
+        if amp < floor:
+            break
+        freq = _parabolic_freq(residual, best, sr)
+        if freq <= 0.0:
+            break
+        midi = 69.0 + 12.0 * math.log2(freq / 440.0)
+        if any(abs(midi - prev_midi) < 0.55 for prev_midi, _amp, _freq in found):
+            residual[max(0, best - 2) : best + 3] = 0.0
+            continue
+        found.append((midi, amp, freq))
+        _cancel_harmonics(residual, freq, sr)
+
+    if not found:
+        return chroma, bass
+    max_amp = max(item[1] for item in found)
+    for midi, amp, freq in found:
+        if amp < 0.16 * max_amp:
+            continue
+        pitch_class = int(round(midi)) % 12
+        weight = math.log1p(amp) / math.sqrt(max(freq, 80.0) / 110.0)
+        chroma[pitch_class] += weight
+        if freq <= _BASS_FMAX:
+            bass[pitch_class] += weight
+    return chroma, bass
+
+
+def _normalize_chroma(chroma: np.ndarray) -> np.ndarray:
+    total = float(chroma.sum())
+    if total < 1e-12:
+        return chroma
+    return chroma / total
 
 
 def _extract_frames(samples: np.ndarray, sr: int):
@@ -168,61 +243,115 @@ def _extract_frames(samples: np.ndarray, sr: int):
         frames = bounded_frames(samples, _CHROMA_FRAME, _CHROMA_HOP, count)
 
     window = np.hanning(_CHROMA_FRAME)
-    keep, weights, masks = _spectrum_map(int(sr))
+    freqs = _freq_axis(int(sr))
     chromas = np.zeros((count, 12), dtype=np.float64)
     rms = np.zeros(count, dtype=np.float64)
     for index in range(count):
-        frame = np.asarray(frames[index], dtype=np.float64) * window
-        rms[index] = math.sqrt(float(np.mean(frame * frame)))
-        magnitude = np.abs(np.fft.rfft(frame))[keep] * weights
-        for pc in range(12):
-            chromas[index, pc] = float(np.sum(magnitude[masks[pc]]))
+        raw = np.asarray(frames[index], dtype=np.float64)
+        windowed = raw * window
+        rms[index] = math.sqrt(float(np.mean(windowed * windowed)))
+        magnitude = np.abs(np.fft.rfft(windowed))
+        chroma, bass = _frame_chroma(magnitude, freqs, int(sr))
+        chroma = _normalize_chroma(chroma)
+        if float(bass.sum()) > 1e-12:
+            chroma = _normalize_chroma(0.82 * chroma + 0.18 * _normalize_chroma(bass))
+        chromas[index] = chroma
 
-    totals = chromas.sum(axis=1, keepdims=True)
-    totals[totals < 1e-12] = 1.0
-    chromas = chromas / totals
     centers = (np.arange(count, dtype=np.float64) * _CHROMA_HOP + _CHROMA_FRAME / 2.0) / float(sr)
     return centers, chromas, rms
 
 
-def _templates():
-    """返回 [(root_pc, quality, weights(12), non_mask(12))]。"""
-
-    entries = []
-    for quality, pairs in _TEMPLATE_WEIGHTS.items():
-        base = np.zeros(12, dtype=np.float64)
-        for pc, weight in pairs:
-            base[pc] = weight
-        for root in range(12):
-            weights = np.roll(base, root)
-            mask = weights > 0
-            entries.append((root, quality, weights, ~mask))
-    return entries
-
-
-_TEMPLATES = _templates()
-
-
 def _match_chroma(chroma: np.ndarray):
-    """返回（root_pc, quality, 得分, 次优得分）；全零 chroma 返回 ``None``。"""
+    """返回（root_pc, quality, 得分, 次优得分）；全零 chroma 返回 ``None``。
 
-    if float(chroma.sum()) < 1e-9:
+    先要求根音足够强，再按三音/七音是否真正出现判定性质，避免把弱泄漏听成七和弦，
+    也避免把已出现的三音忽略成强力和弦。
+    """
+
+    values = np.asarray(chroma, dtype=np.float64)
+    total = float(values.sum())
+    if total < 1e-9:
         return None
-    best = (-1.0, None, None)
-    second = -1.0
-    for root, quality, weights, non_mask in _TEMPLATES:
-        weight_sum = float(weights.sum())
-        score = float(np.dot(chroma, weights)) / weight_sum
-        if bool(np.any(non_mask)):
-            score -= 0.30 * float(np.mean(chroma[non_mask]))
-        if score > best[0]:
-            second = best[0]
-            best = (score, root, quality)
-        elif score > second:
-            second = score
-    if best[1] is None:
-        return None
-    return best[1], best[2], best[0], second
+    values = values / total
+    peak = float(values.max())
+    ranked: list[tuple[float, int, str]] = []
+    for root in range(12):
+        root_value = float(values[root])
+        fifth = float(values[(root + 7) % 12])
+        major_third = float(values[(root + 4) % 12])
+        minor_third = float(values[(root + 3) % 12])
+        flat_seventh = float(values[(root + 10) % 12])
+        major_seventh = float(values[(root + 11) % 12])
+        if root_value < max(0.07, 0.22 * peak):
+            continue
+        third_floor = max(0.055, 0.18 * max(root_value, fifth))
+        has_major = major_third >= third_floor and major_third >= minor_third + 0.025
+        has_minor = minor_third >= third_floor and minor_third >= major_third + 0.025
+        third = major_third if has_major else (minor_third if has_minor else 0.0)
+        seventh_floor = max(0.06, 0.28 * third) if third > 0.0 else 1.0
+        fifth_floor = max(0.05, 0.16 * root_value)
+        has_seventh = (
+            (has_major or has_minor)
+            and fifth >= fifth_floor
+            and flat_seventh >= seventh_floor
+            and flat_seventh >= major_seventh + 0.015
+            and flat_seventh >= 0.42 * third
+            and flat_seventh <= root_value * 1.20
+        )
+        if has_major and has_seventh:
+            quality, tones = "7", (0, 4, 7, 10)
+        elif has_minor and has_seventh:
+            quality, tones = "m7", (0, 3, 7, 10)
+        elif has_major:
+            quality, tones = "major", (0, 4, 7)
+        elif has_minor:
+            quality, tones = "minor", (0, 3, 7)
+        else:
+            quality, tones = "5", (0, 7)
+        tone_pcs = {(root + interval) % 12 for interval in tones}
+        mass = float(sum(values[pc] for pc in tone_pcs))
+        leftover = max(0.0, 1.0 - mass)
+        score = mass - 0.62 * leftover + 0.20 * root_value
+        if quality in ("7", "m7"):
+            score -= 0.04
+            if flat_seventh < 0.08:
+                score -= 0.08
+        ranked.append((score, root, quality))
+    if not ranked:
+        root = int(np.argmax(values))
+        return root, "5", float(values[root]), 0.0
+    ranked.sort(reverse=True)
+    best_score, best_root, best_quality = ranked[0]
+    second = ranked[1][0] if len(ranked) > 1 else 0.0
+    return best_root, best_quality, float(best_score), float(second)
+
+
+def _segment_confidence(chroma: np.ndarray, root: int, quality: str, best: float, second: float) -> float:
+    """把匹配得分与三音完整度映射到 0–1，避免正确和弦只给出一成多的置信。"""
+
+    values = np.asarray(chroma, dtype=np.float64)
+    total = float(values.sum())
+    if total < 1e-9:
+        return 0.0
+    values = values / total
+    intervals = {
+        "major": (0, 4, 7),
+        "minor": (0, 3, 7),
+        "7": (0, 4, 7, 10),
+        "m7": (0, 3, 7, 10),
+        "5": (0, 7),
+    }.get(quality, (0, 4, 7))
+    mass = float(sum(values[(root + interval) % 12] for interval in intervals))
+    margin = max(0.0, float(best) - float(second))
+    third_bonus = 0.0
+    if quality in ("major", "7"):
+        third_bonus = min(1.0, float(values[(root + 4) % 12]) / 0.12)
+    elif quality in ("minor", "m7"):
+        third_bonus = min(1.0, float(values[(root + 3) % 12]) / 0.12)
+    else:
+        third_bonus = 0.55
+    confidence = 0.42 * mass + 0.28 * min(1.0, margin / 0.18) + 0.18 * min(1.0, float(values[root]) / 0.18) + 0.12 * third_bonus
+    return _clamp(confidence)
 
 
 def _detect_key(chroma: np.ndarray):
@@ -248,7 +377,25 @@ def _detect_key(chroma: np.ndarray):
     if best is None:
         return None
     mode, tonic, corr = best
-    confidence = _clamp(0.5 + 2.5 * max(0.0, corr - second))
+    relative_tonic = (tonic + 9) % 12 if mode == "major" else (tonic + 3) % 12
+    relative_mode = "minor" if mode == "major" else "major"
+    nonrelative_second = -1.0
+    for mode_name, profile in (("major", _MAJOR_PROFILE), ("minor", _MINOR_PROFILE)):
+        for candidate in range(12):
+            if candidate == tonic and mode_name == mode:
+                continue
+            if candidate == relative_tonic and mode_name == relative_mode:
+                continue
+            expected = np.roll(profile, candidate)
+            denominator = float(np.std(global_chroma) * np.std(expected))
+            if denominator < 1e-12:
+                continue
+            candidate_corr = float(np.corrcoef(global_chroma, expected)[0, 1])
+            if candidate_corr > nonrelative_second:
+                nonrelative_second = candidate_corr
+    gap = max(0.0, corr - max(second, -1.0))
+    separated = max(0.0, corr - max(nonrelative_second, -1.0))
+    confidence = _clamp(0.40 + 0.38 * max(0.0, corr) + 0.70 * separated + 0.35 * gap)
     return {
         "name": NOTE_NAMES[tonic] + ("大调" if mode == "major" else "小调"),
         "tonic": NOTE_NAMES[tonic],
@@ -379,7 +526,7 @@ def detect_chords(
             raw.append({"start": start, "end": end, "root": None, "quality": "none", "confidence": 0.0})
             continue
         root, quality, best, second = match
-        confidence = _clamp(0.55 * best + 2.0 * max(0.0, best - second))
+        confidence = _segment_confidence(chroma, int(root), quality, best, second)
         raw.append(
             {
                 "start": start,

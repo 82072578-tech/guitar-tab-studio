@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
 
 import numpy as np
 
+from backend.audio_io import load_audio
 from backend.benchmark import render_sequence
 from backend.chords import chord_diagram, detect_chords
 from backend.effects import analyze_effects
@@ -56,8 +58,8 @@ class ChordDetectTest(unittest.TestCase):
         self.assertTrue(result["key"]["name"].endswith(("大调", "小调")))
 
     def test_expected_chord_roots(self) -> None:
-        expected = [(0.75, 7), (2.25, 2), (3.75, 4), (5.25, 0)]
-        for moment, root_pc in expected:
+        expected = [(0.75, 7, "G"), (2.25, 2, "D"), (3.75, 4, "Em"), (5.25, 0, "C")]
+        for moment, root_pc, name in expected:
             segment = None
             for entry in self.result["segments"]:
                 if entry["start"] <= moment < entry["end"]:
@@ -66,6 +68,13 @@ class ChordDetectTest(unittest.TestCase):
             self.assertIsNotNone(segment, f"{moment}s 处应有分段")
             self.assertIsNotNone(segment["root"], f"{moment}s 处不应是 N.C.：{segment}")
             self.assertEqual(segment["root"] % 12, root_pc, f"{moment}s 处根音不符：{segment}")
+            self.assertEqual(segment["name"], name, f"{moment}s 处和弦名不符：{segment}")
+            self.assertGreaterEqual(segment["confidence"], 0.70, segment)
+
+    def test_progression_keeps_triad_quality(self) -> None:
+        self.assertEqual(self.result["progression"][:4], ["G", "D", "Em", "C"])
+        self.assertGreaterEqual(self.result["confidence"], 0.70)
+        self.assertEqual([item["name"] for item in self.result["palette"][:4]], ["G", "D", "Em", "C"])
 
     def test_palette_diagrams(self) -> None:
         self.assertGreater(len(self.result["palette"]), 0)
@@ -108,6 +117,62 @@ class ChordDetectTest(unittest.TestCase):
             diagram = chord_diagram(root_pc, quality)
             self.assertEqual(len(diagram["frets"]), 6)
             self.assertTrue(any(fret >= 0 for fret in diagram["frets"]))
+
+
+class ChordQualityTest(unittest.TestCase):
+    def test_minor_triad_is_not_power_chord(self) -> None:
+        wave = _block_chords([(0.0, 1.6, [45, 52, 57, 60, 64])])  # Am
+        result = detect_chords(wave, bpm=60)
+        names = [entry["name"] for entry in result["segments"] if entry["name"] != "N.C."]
+        self.assertTrue(names)
+        self.assertTrue(all(name == "Am" for name in names), names)
+        self.assertGreaterEqual(result["confidence"], 0.70)
+
+    def test_seventh_chords_keep_quality(self) -> None:
+        wave = _block_chords(
+            [
+                (0.0, 1.5, [48, 52, 55, 58]),
+                (1.5, 1.5, [45, 48, 52, 55]),
+                (3.0, 1.5, [43, 47, 50, 53]),
+                (4.5, 1.5, [50, 53, 57, 60]),
+            ]
+        )
+        result = detect_chords(wave, bpm=80)
+        self.assertEqual(result["progression"][:4], ["C7", "Am7", "G7", "Dm7"])
+        self.assertGreaterEqual(result["confidence"], 0.70)
+
+    def test_power_chords_stay_power_chords(self) -> None:
+        wave = _block_chords(
+            [
+                (0.0, 1.6, [40, 47, 52]),
+                (1.6, 1.6, [45, 52, 57]),
+                (3.2, 1.6, [43, 50, 55]),
+                (4.8, 1.6, [50, 57, 62]),
+            ]
+        )
+        result = detect_chords(wave, bpm=75)
+        self.assertEqual(result["progression"][:4], ["E5", "A5", "G5", "D5"])
+
+    def test_acoustic_demo_progression_and_confidence(self) -> None:
+        demo = Path(__file__).resolve().parents[1] / "assets" / "demo_acoustic.wav"
+        samples, sr = load_audio(str(demo))
+        result = detect_chords(samples, sr=sr, bpm=60.0)
+        self.assertEqual(result["progression"], ["C", "Am", "F", "G"])
+        self.assertEqual(result["key"]["tonic"], "C")
+        self.assertEqual(result["key"]["mode"], "major")
+        self.assertGreaterEqual(result["confidence"], 0.80)
+        self.assertGreaterEqual(result["key"]["confidence"], 0.70)
+        for moment, name in ((1.0, "C"), (3.0, "Am"), (5.0, "F"), (7.0, "G")):
+            segment = next(entry for entry in result["segments"] if entry["start"] <= moment < entry["end"])
+            self.assertEqual(segment["name"], name, segment)
+            self.assertGreaterEqual(segment["confidence"], 0.80, segment)
+
+    def test_acoustic_demo_without_bpm_keeps_minor_quality(self) -> None:
+        demo = Path(__file__).resolve().parents[1] / "assets" / "demo_acoustic.wav"
+        samples, sr = load_audio(str(demo))
+        result = detect_chords(samples, sr=sr, bpm=None)
+        self.assertEqual(result["progression"], ["C", "Am", "F", "G"])
+        self.assertNotIn("A5", result["progression"])
 
 
 class EffectsAnalyzeTest(unittest.TestCase):
