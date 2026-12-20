@@ -467,7 +467,9 @@ class FrontendStaticTest(unittest.TestCase):
             self.assertIn(token, self.js_text, f"app.js 缺少结果一致性实现：{token}")
         self.assertIn("当前没有可用的效果器分析结果，无法导出 PDF。", self.js_text)
         self.assertIn("html[data-mode=\"acoustic\"] .effect-row", self.css_text)
-        self.assertIn("SPEC v1.3.1", self.index_text)
+        self.assertIn("SPEC v1.3.3", self.index_text)
+        self.assertIn("底噪抑制", self.index_text)
+        self.assertIn("底噪抑制", self.js_text)
 
     def test_frontend_has_no_absolute_filesystem_paths(self) -> None:
         for text, name in ((self.index_text, "index.html"), (self.css_text, "styles.css"), (self.js_text, "app.js")):

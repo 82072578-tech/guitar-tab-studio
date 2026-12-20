@@ -469,5 +469,79 @@ class SampleHistoryTest(unittest.TestCase):
             self.assertFalse(history.exists())
 
 
+class PlaybackAndDropHelpersTest(unittest.TestCase):
+    def test_find_active_position(self) -> None:
+        positions = [
+            {"start": 0.0, "duration": 0.2, "string": 1, "fret": 0},
+            {"start": 0.3, "duration": 0.2, "string": 2, "fret": 0},
+        ]
+        self.assertEqual(desktop.find_active_position(positions, 0.05), 0)
+        self.assertEqual(desktop.find_active_position(positions, 0.25), -1)
+        self.assertEqual(desktop.find_active_position(positions, 0.35), 1)
+        self.assertEqual(desktop.find_active_position([], 0.1), -1)
+
+    def test_tab_highlight_span_matches_ascii_cell(self) -> None:
+        from backend.tab import to_tab
+
+        notes = [{"start": 0.0, "duration": 0.4, "midi": 64, "velocity": 90, "confidence": 0.9}]
+        tab = to_tab(notes, tuning="standard", capo=0, quantize=16, bpm=120.0)
+        position = tab["positions"][0]
+        span = desktop.tab_highlight_span(tab, position)
+        self.assertIsNotNone(span)
+        line, start, end = span
+        self.assertEqual(line, position["string"] - 1)
+        cell = tab["ascii"][line][start:end]
+        self.assertTrue(cell.startswith(str(position["fret"])))
+
+    def test_parse_drop_payload_and_first_supported_audio(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            wav = Path(temp) / "riff clip.wav"
+            wav.write_bytes(b"RIFF" + b"\x00" * 12)
+            other = Path(temp) / "note.txt"
+            other.write_text("x", encoding="utf-8")
+            uri = wav.resolve().as_uri()
+            paths = desktop.parse_drop_payload(f"# comment\n{uri}\n")
+            self.assertEqual(desktop.first_supported_audio(paths), wav.resolve())
+            self.assertIsNone(desktop.first_supported_audio([other]))
+            braced = desktop.parse_drop_payload("{" + str(wav) + "}")
+            self.assertEqual(braced[0], wav)
+
+    def test_export_result_payload_sets_ok(self) -> None:
+        payload = desktop.export_result_payload({"meta": {"filename": "a.wav"}, "notes": []})
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["meta"]["filename"], "a.wav")
+
+    def test_playback_slice_and_wav_roundtrip(self) -> None:
+        import numpy as np
+        import wave
+
+        samples = np.linspace(-0.5, 0.5, 22050, dtype=np.float64)
+        begin, end = desktop.playback_slice_bounds(samples.size, 22050, 0.25)
+        self.assertEqual(begin, 5512)
+        self.assertEqual(end, 22050)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "slice.wav"
+            desktop.write_playback_wav(path, samples, 22050, 0.25)
+            with wave.open(str(path), "rb") as handle:
+                self.assertEqual(handle.getnchannels(), 1)
+                self.assertEqual(handle.getframerate(), 22050)
+                self.assertEqual(handle.getnframes(), 22050 - 5512)
+
+    def test_desktop_source_wires_playback_drop_and_json(self) -> None:
+        import inspect
+
+        source = inspect.getsource(desktop.DesktopApp)
+        for token in (
+            "def seek_playback(",
+            "def _on_waveform_click(",
+            "def export_json(",
+            "def _enable_drag_drop(",
+            "导出 JSON",
+            "底噪抑制",
+        ):
+            self.assertIn(token, source, token)
+        self.assertIn("enable_file_drop", inspect.getsource(desktop))
+
+
 if __name__ == "__main__":
     unittest.main()

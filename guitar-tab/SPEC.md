@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 |---|---|
-| 文档版本 | **v1.3.2**（2026-12-19，合入模式切换与效果器分析后的整体优化；§15 含 v1.2.1–v1.3.2） |
+| 文档版本 | **v1.3.3**（2026-12-20，底噪抑制、桌面播放联动与拖放导入；§15 含 v1.2.1–v1.3.3） |
 | 状态 | **冻结（Frozen）** —— 下游实现与验收的唯一契约来源 |
 | 负责人 | architect（需求与架构负责人） |
 | 适用范围 | 本地运行的「音频 → 电吉他单声部 TAB」工具，浏览器中文界面 |
@@ -308,7 +308,7 @@ def transcribe_file(src_path: str, tuning: str = "standard", capo: int = 0,
   - `instrument` ∈ `{"electric","acoustic"}`，默认 `electric`；`instrument_label` 为中文展示名（`电吉他` / `木吉他（原声）`）。
   - `tempo_source` ∈ `{"auto", "user"}`；`engine = {"name": "numpy"|"basic_pitch", "version": str, "fallback_reason": str|null}`。
   - `warnings`：中文短句列表（如“有 2 个音超出所选调弦的可弹音域，已从 TAB 省略”），无警告为 `[]`。
-- 流程：`load_audio` → `detect_onsets` → 音符提取（引擎选择，§10.2）→ 节奏（`estimate_tempo` 或用户 `bpm`）→ `assign_positions` → `to_tab`。
+- 流程：`load_audio` → **底噪抑制**（§25，干净音频跳过）→ `detect_onsets` → 音符提取（引擎选择，§10.2）→ 节奏（`estimate_tempo` 或用户 `bpm`）→ `assign_positions` → `to_tab`。效果器分析仍用抑制前的原始样本。
 - 校验顺序：`instrument ∈ INSTRUMENTS`（缺省 electric）→ `tuning ∈ TUNINGS` → `1 <= capo <= 12`？**注意**：`capo=0` 有效，因此 `0 <= capo <= CAPO_MAX`；`quantize ∈ QUANTIZE_CHOICES`；`bpm` 为 `None` 或 `30 <= bpm <= 300`；`engine ∈ {"auto","numpy","basic_pitch"}`。非法抛 `ValueError`（HTTP 400）。
 - `meta.elapsed_ms` 为本次转写耗时（int 毫秒），仅此字段允许非确定性。
 
@@ -902,6 +902,7 @@ v1 完成需同时满足：
 | **v1.3.0** | 2026-12-19 | 模式切换与 PDF 导出（§22）：三端新增木吉他/电吉他模式切换（木吉他重参数与和弦解读，电吉他重效果器参数）；新增 `backend/pdf_export.py` 与内嵌字体 `backend/pdf_font.py`、`POST /api/export/pdf`；Web/安卓/桌面导出六线 TAB 谱 PDF 与效果器参数表 PDF；Android 桥接 `saveBase64` 与新版本 2.6；全量 315 项通过；APK 2.6 10,980,657 字节，SHA-256 `2a7e68d5...`，versionCode 8，旧 2.5 删除（详见 §22.3） | 用户要求“增加切换模式功能……六线TAB谱导出为PDF格式……效果器参数增加导出参数表功能，格式也为PDF格式” |
 | **v1.3.1** | 2026-12-19 | 效果器分析改名与优化（§23）：界面/导出将「效果器估计」改为「效果器分析」；摘要按模式可读；延迟拒绝高强度重复乐句；切换模式或重新分析先清空旧效果器结果；失败提示中文。JSON 键集合不变 | 用户要求“效果器估计也改成效果器分析并且优化效果器分析功能” |
 | **v1.3.2** | 2026-12-19 | 整体优化（§24）：合入模式切换与效果器分析；分析中禁用导出；失败时仅保留与当前模式/参数一致的旧结果；效果器分析卡片与 PDF 补状态列；木吉他模式效果器配色跟随暖绿主题 | 用户要求“当前的模式切换和效果器分析完成之后，整体做优化” |
+| **v1.3.3** | 2026-12-20 | 底噪抑制与桌面播放联动（§25）：导入/录音后按需抑制工频哼声与宽带底噪；桌面试听联动波形/音符/TAB/指板；桌面拖放导入与 JSON 导出 | 用户要求优化网页与桌面实际功能 |
 | 待定 | — | basic-pitch 是否作为增强引擎实现 | 本机时间盒内 TensorFlow 安装未完成，待 captain 决定是否新增任务 |
 
 **关键决策记录**
@@ -996,8 +997,10 @@ v1 完成需同时满足：
 - 右栏：六线 TAB（只读 `Text` + 横竖滚动条，含导出 TXT/复制）、音符表、分析标签页（和弦解读 / 效果器分析 / 指板位置）。
 - **音符常态折叠**：默认只渲染前 `PREVIEW_NOTES = 5` 行；标题显示 `音符 · N`；「展开全部」仅增加 `Treeview` 行数，`height=5` 固定，出现内部滚动条。**展开/收起不改变窗口或卡片高度**（`toggle_notes` 只重填行）。
 - 参数修改需点「开始分析」重新分析（不做网页版的自动重算）；分析在后台线程执行，完成后经 `root.after` 回主线程刷新。
-- 试听：WAV 直接 `winsound.PlaySound`；其它格式先经 `audio_io.decode_to_wav` 转临时 WAV，退出时清理；播放时 TAB/指板不联动（与网页版不同，v1 桌面版限制）。
-- 快捷键：`Ctrl+O` 打开、`Ctrl+Enter` 分析、`F5` 载入示例。
+- 试听：先把当前波形写成临时 WAV，再交给系统播放器；支持暂停、点击波形定位，播放时联动波形指针、音符、TAB 列与指板。退出时清理临时文件。
+- 导入：打开文件对话框之外，窗口接受拖放音频（wav / mp3 / flac / m4a / ogg / webm）。
+- 导出：TXT、JSON（与网页相同的完整结果，含 `ok`）、六线 TAB PDF、效果器分析 PDF。
+- 快捷键：`Ctrl+O` 打开、`Ctrl+Enter` 分析、`F5` 载入示例、空格暂停/继续试听（输入框内不拦截）。
 
 ### 17.3 截图验收模式
 
@@ -1225,3 +1228,25 @@ guitar-tab\py.cmd desktop.py assets\demo_riff.wav --screenshot artifacts\desktop
 ### 24.3 非目标
 
 - 不改 DSP/TAB/和弦算法；不重建安卓 APK。
+
+## 25. 本地增量：底噪抑制与桌面播放联动（v1.3.3，向后兼容）
+
+> 本章在 v1.3.2 之上追加。不删除或重命名既有 JSON 键；`meta` 仍为 17 键。
+
+### 25.1 底噪抑制
+
+- 新增 `backend/denoise.py` 的 `reduce_noise_floor(samples, sr)`。
+- `transcribe_samples` 在起音 / 音高 / 和弦之前调用；网页上传、网页录音、桌面导入与 Pyodide 离线共用这一入口。
+- 仅在检出工频哼声（50/60 Hz）或宽带底噪时处理；干净示例与合成旋律保持原样。
+- 处理后若实际改写了样本，向 `meta.warnings` 追加「已做底噪抑制后再转写。」
+- `analysis.effects` 仍分析原始样本，保留底噪与噪声门参考。
+
+### 25.2 桌面播放与导入
+
+- 桌面试听与网页一样，用播放时钟驱动波形指针、当前音符、TAB 列和指板高亮。
+- 点击波形或音符可定位；暂停后保留当前位置。
+- 桌面窗口接受拖放导入；并补齐「导出 JSON」。
+
+### 25.3 非目标
+
+- 不做多轨降噪或机器学习分离；不重建安卓 APK。

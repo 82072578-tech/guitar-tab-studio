@@ -52,7 +52,7 @@
     electric: ['/assets/demo_riff.wav', '/static/demo.wav'],
     acoustic: ['/assets/demo_acoustic.wav', '/static/demo_acoustic.wav'],
   };
-  const STEP_NAMES = ['decode', 'onset', 'pitch', 'tab'];
+  const STEP_NAMES = ['decode', 'denoise', 'onset', 'pitch', 'tab'];
   const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
   const VERSION = '1.0.0';
   const EFFECT_PARAM_LABELS = {
@@ -107,15 +107,15 @@
     acoustic: 'BPM 留空 = 自动检测（30–300）；量化只影响 TAB 渲染列。木吉他模式优先看调弦、变调夹与和弦，DADGAD / Open D / Open G 更常用。',
   };
   const MODE_UPLOAD_HINT = {
-    electric: '选择文件后会自动分析一次；切换模式会清空旧结果并按当前模式重算。电吉他模式适合拾音或效果器录音，重点看效果器分析与 TAB。',
-    acoustic: '选择文件后会自动分析一次；切换模式会清空旧结果并按当前模式重算。木吉他模式适合原声弹唱或指弹，重点看和弦、调弦与指法。',
+    electric: '选择文件后会自动分析一次；导入或录音后会先做底噪抑制再转写。切换模式会清空旧结果并按当前模式重算。电吉他模式适合拾音或效果器录音，重点看效果器分析与 TAB。',
+    acoustic: '选择文件后会自动分析一次；导入或录音后会先做底噪抑制再转写。切换模式会清空旧结果并按当前模式重算。木吉他模式适合原声弹唱或指弹，重点看和弦、调弦与指法。',
   };
   const KEEP_WORDS = [
     '效果器分析', '和弦解读', '建议效果链', '开放调弦', '电吉他模式', '木吉他模式',
     '自动检测', '效果器', '和弦', '解读',
     '建议', '效果链', '调弦', '变调夹', '指法', '指板', '音色', '参考', '失真',
     '延迟', '混响', '木吉他', '电吉他', '模式', '参数', '优先', '进行', '查看',
-    '六线', '分析', '录音', '弹唱', '指弹',
+    '六线', '分析', '录音', '弹唱', '指弹', '底噪抑制',
   ].sort(function (a, b) { return b.length - a.length; });
   const HINT_BREAK_AFTER = '：，、；。';
   const SAMPLE_HISTORY_LIMIT = 5;
@@ -751,7 +751,7 @@
     state.controller = controller;
     setBusy(true, '正在请求转写…');
     hideError();
-    setStatus('正在分析：解码 → 起音 → 音高 → TAB…（30 秒音频通常在 2 秒内完成）');
+    setStatus('正在分析：解码 → 底噪抑制 → 起音 → 音高 → TAB…（30 秒音频通常在 2 秒内完成）');
     const startedAt = (window.performance && performance.now) ? performance.now() : Date.now();
     const query = new URLSearchParams();
     query.set('filename', state.file.name || 'upload.wav');

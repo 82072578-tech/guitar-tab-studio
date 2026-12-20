@@ -1,7 +1,7 @@
 # GuitarTab Studio —— 音频转电吉他 / 木吉他 TAB（本地离线版）
 
 把一首音乐音频（`.wav` / `.mp3` / `.flac` / `.m4a` / `.ogg` / `.webm`）变成**电吉他或木吉他的六线 ASCII TAB + 指板位置**：
-服务端用 Python 3.10+（推荐 3.12）+ numpy（可选 scipy / soundfile / librosa）完成解码、起音检测、单音旋律提取、
+服务端用 Python 3.10+（推荐 3.12）+ numpy（可选 scipy / soundfile / librosa）完成解码、底噪抑制、起音检测、单音旋律提取、
 吉他指法动态规划与 TAB 渲染；浏览器端提供中文单页界面（波形、音符表、TAB、指板、播放高亮、TXT/JSON/PDF 导出），
 并新增可折叠结果卡片、和弦解读与效果器分析（实验性/启发式，仅供参考；含逐项依据、建议信号链与风险提示）。
 
@@ -145,12 +145,13 @@ guitar-tab\py.cmd desktop.py path\to\audio.wav
 
 - 原生 **Tkinter** 窗口，不启动 HTTP 服务、不依赖浏览器；与网页版共用同一后端分析代码，结果一致。
 - **高 DPI 清晰渲染**：启动即启用 DPI 感知，并按系统缩放统一放大字体、控件与画布（150% 时窗口约 1860×1110），不再被 Windows 整窗位图拉伸而发虚；100%/125%/150% 均按同一设计比例布局。
-- 顶部按钮：试听 / 打开音频 / 载入示例 / 开始分析；快捷键：`Ctrl+O` 打开、`Ctrl+Enter` 分析、`F5` 载入示例。
+- 顶部按钮：试听 / 打开音频 / 载入示例 / 开始分析；快捷键：`Ctrl+O` 打开、`Ctrl+Enter` 分析、`F5` 载入示例、空格暂停/继续试听。
+- 可把音频文件拖进窗口导入；分析前会按需做底噪抑制。
 - 效果器标签页显示置信度、逐项等级与依据、建议效果链（● 启用 / ○ 未启用，灰显为未启用）与风险提示；旧版分析结果（无 `details`/`chain`）仍可正常显示。
 - 右侧为六线 TAB、音符表、和弦解读 / 效果器分析 / 指板位置三个标签页；左侧为音频信息、参数、摘要与波形。
 - **音符常态折叠**：默认只展示前 5 行（标题显示总条数），点「展开全部」只加载更多行，
   列表高度固定、内部滚动——展开不会拉长窗口或推挤下方内容。
-- 试听：Windows 用 `winsound`；macOS 用 `afplay`；Linux 依次尝试 `paplay`/`aplay`/`ffplay`（均缺失时提示改用网页版）。wav 直接播放，mp3 等先经 ffmpeg 转临时 wav；播放时 TAB/指板不联动（v1）。
+- 试听：Windows 用 `winsound`；macOS 用 `afplay`；Linux 依次尝试 `paplay`/`aplay`/`ffplay`（均缺失时提示改用网页版）。播放前写成临时 WAV，支持暂停、点击波形定位，并联动波形指针、音符、TAB 与指板。可导出 TXT / JSON / PDF。
 - 启动：Windows 用 `start-desktop.cmd`；macOS/Linux 用 `sh guitar-tab/start-desktop.sh`（也支持 `GUITARTAB_PYTHONW`/`GT_PYTHONW` 与 `.venv`）。
 - 截图验收（开发用）：
 
@@ -252,7 +253,7 @@ guitar-tab/
 guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab -p "test_*.py" -v
 ```
 
-当前全量 **323 项**测试覆盖 Web/分析、桌面、移植性、PDF、模式切换与效果器分析契约。
+当前全量 **335 项**测试覆盖 Web/分析、桌面、移植性、PDF、模式切换、效果器分析与底噪抑制契约。
 本轮合入模式切换与效果器分析后，继续做结果一致性、导出与界面优化。
 
 安卓离线版没有 JVM/真机单测：`build_apk.ps1` 构建后检查 APK 内资源（`assets/www`，含 `pyodide/` 与 `backend/`）、
@@ -440,7 +441,7 @@ t9 评审共 15 条（F1–F15），t14 修复 F1/F2/F3/F5–F9/F15，t10 完成
 
 ## 13. 版本
 
-- 当前文档版本：SPEC v1.3.0；产品版本 `1.0.0`。
+- 当前文档版本：SPEC v1.3.3；产品版本 `1.0.0`。
 - 移动端增量（本次本地扩展）：`start-mobile.cmd` / `run.py --lan`、手机单列布局与录音上传、PWA manifest/图标、`.webm` 支持；
   未改动 SPEC 接口、DSP 参数与验收阈值，全量 241 项测试通过（截图见 `artifacts/mobile/`）。
 - 分析增量（本次本地扩展）：可折叠结果卡片、和弦解读（chroma 模板 + Krumhansl 调性 + 吉他按法图）、
