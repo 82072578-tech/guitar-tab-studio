@@ -112,7 +112,7 @@ public final class LocalBridge {
 
     @JavascriptInterface
     public String appInfo() {
-        return "GuitarTabStudio/2.7 offline";
+        return "GuitarTabStudio/2.8 offline";
     }
 
     private String writeToDownloads(String name, byte[] payload) throws IOException {

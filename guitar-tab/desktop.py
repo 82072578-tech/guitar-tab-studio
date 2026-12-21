@@ -18,12 +18,14 @@ import argparse
 import json
 import os
 import platform
+import queue
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import traceback
 import uuid
 import wave
 import tkinter as tk
@@ -845,6 +847,75 @@ def delete_sample(sample_id: str, directory: Path | str | None = None) -> list[d
 _DROP_KEEPALIVE: list[object] = []
 
 
+class UiCallbackQueue:
+    """后台线程 → Tk 主线程的安全回调队列。
+
+    Tk 不是线程安全的：工作线程只允许调用 :meth:`post` 入队，
+    由主线程通过 ``after`` 定时调用 :meth:`drain` 执行回调。单个回调
+    抛错不会打断队列，剩余回调留待下一次 drain。
+    """
+
+    def __init__(self) -> None:
+        self._items: "queue.Queue" = queue.Queue()
+
+    def post(self, callback) -> None:
+        self._items.put(callback)
+
+    def drain(self) -> int:
+        failed = 0
+        while True:
+            try:
+                callback = self._items.get_nowait()
+            except queue.Empty:
+                return failed
+            try:
+                callback()
+            except Exception:  # noqa: BLE001 - 回调错误记录后继续处理后续 UI 更新
+                failed += 1
+                traceback.print_exc()
+
+
+# 强制顶层窗口连同所有子 HWND 立即重绘（Windows Tk 8.6 在遮挡/移动后
+# 偶发部分子控件不刷新，表现为黑块或半截文字）。
+RDW_INVALIDATE = 0x0001
+RDW_ERASE = 0x0004
+RDW_ALLCHILDREN = 0x0080
+RDW_UPDATENOW = 0x0100
+GA_ROOT = 2
+
+
+def _force_windows_repaint(root: tk.Misc) -> bool:
+    """让 Tk 顶层窗口及其全部子窗口同步重绘；非 Windows 直接返回 False。"""
+
+    if not sys.platform.startswith("win"):
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+        user32.GetAncestor.restype = wintypes.HWND
+        user32.RedrawWindow.argtypes = [
+            wintypes.HWND,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            wintypes.UINT,
+        ]
+        user32.RedrawWindow.restype = wintypes.BOOL
+        root.update_idletasks()
+        hwnd = int(root.winfo_id())
+        wrapper = user32.GetAncestor(hwnd, GA_ROOT)
+        target = int(wrapper) if wrapper else hwnd
+        flags = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW
+        user32.RedrawWindow(target, None, None, flags)
+        user32.RedrawWindow(hwnd, None, None, flags)
+        root.update_idletasks()
+        return True
+    except Exception:  # noqa: BLE001 - 重绘是兜底能力，失败不能影响主流程
+        return False
+
+
 def enable_file_drop(widget: tk.Misc, callback) -> bool:
     """让窗口接收音频文件拖放。成功返回 True。"""
 
@@ -1179,6 +1250,12 @@ class DesktopApp:
         self._active_index = -1
         self._play_wav_path: str | None = None
         self._worker: threading.Thread | None = None
+        self._closed = False
+        self._ui_queue = UiCallbackQueue()
+        self._ui_poll_after: str | None = None
+        self._repaint_after: str | None = None
+        self._repaint_watchdog_after: str | None = None
+        self._waveform_seq = 0
 
         self._full_note_rows: list[tuple[str, ...]] = []
         self.history_dir = history_directory()
@@ -1197,6 +1274,8 @@ class DesktopApp:
         self._bind_events()
         self._enable_drag_drop()
         self._clear_results()
+        self._start_ui_queue_poll()
+        self._start_repaint_watchdog()
         self._set_status("就绪：打开或拖入音频，也可载入示例，然后点击「开始分析」。")
 
     # -- 初始化 ----------------------------------------------------------
@@ -1509,6 +1588,7 @@ class DesktopApp:
             self._draw_waveform()
         if hasattr(self, "fret_canvas"):
             self._draw_fretboard()
+        self._schedule_native_repaint(70)
 
     def _mode_accent(self) -> str:
         mode = normalize_play_mode(self.mode_var.get()) or DEFAULT_INSTRUMENT
@@ -2267,11 +2347,88 @@ class DesktopApp:
 
     # -- 事件 ------------------------------------------------------------
 
+    def _post_ui(self, callback) -> None:
+        """线程安全：后台线程只把回调排入队列，由主线程轮询执行。"""
+
+        self._ui_queue.post(callback)
+
+    def _start_ui_queue_poll(self) -> None:
+        if self._ui_poll_after is None and not self._closed:
+            try:
+                self._ui_poll_after = self.root.after(40, self._drain_ui_queue)
+            except tk.TclError:
+                self._ui_poll_after = None
+
+    def _drain_ui_queue(self) -> None:
+        self._ui_poll_after = None
+        if self._closed:
+            return
+        self._ui_queue.drain()
+        if not self._closed:
+            try:
+                self._ui_poll_after = self.root.after(40, self._drain_ui_queue)
+            except tk.TclError:
+                self._ui_poll_after = None
+
+    def _start_repaint_watchdog(self) -> None:
+        if not sys.platform.startswith("win") or self._closed:
+            return
+        try:
+            self._repaint_watchdog_after = self.root.after(3500, self._repaint_watchdog)
+        except tk.TclError:
+            self._repaint_watchdog_after = None
+
+    def _repaint_watchdog(self) -> None:
+        self._repaint_watchdog_after = None
+        if self._closed:
+            return
+        try:
+            if self.root.state() != "iconic":
+                _force_windows_repaint(self.root)
+        except tk.TclError:
+            pass
+        if not self._closed:
+            try:
+                self._repaint_watchdog_after = self.root.after(3500, self._repaint_watchdog)
+            except tk.TclError:
+                self._repaint_watchdog_after = None
+
+    def _on_window_paint_event(self, _event=None) -> None:
+        self._schedule_native_repaint(60)
+
+    def _on_window_configure(self, _event=None) -> None:
+        self._schedule_native_repaint(90)
+
+    def _schedule_native_repaint(self, delay_ms: int = 80) -> None:
+        if self._closed or not sys.platform.startswith("win"):
+            return
+        try:
+            if self._repaint_after is not None:
+                self.root.after_cancel(self._repaint_after)
+        except (tk.TclError, ValueError):
+            pass
+        try:
+            self._repaint_after = self.root.after(delay_ms, self._force_native_repaint)
+        except tk.TclError:
+            self._repaint_after = None
+
+    def _force_native_repaint(self) -> None:
+        self._repaint_after = None
+        if self._closed:
+            return
+        try:
+            _force_windows_repaint(self.root)
+        except tk.TclError:
+            pass
+
     def _bind_events(self) -> None:
         self.root.bind("<Control-o>", lambda _event: self.choose_file())
         self.root.bind("<Control-Return>", lambda _event: self.start_analysis())
         self.root.bind("<F5>", lambda _event: self.load_demo())
         self.root.bind("<space>", self._on_space)
+        for sequence in ("<Map>", "<Visibility>", "<FocusIn>", "<Expose>"):
+            self.root.bind(sequence, self._on_window_paint_event, add="+")
+        self.root.bind("<Configure>", self._on_window_configure, add="+")
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
 
     def _enable_drag_drop(self) -> None:
@@ -2358,12 +2515,21 @@ class DesktopApp:
             self.root.after(120, self.start_analysis)
 
     def _load_waveform_async(self, path: Path) -> None:
+        self._waveform_seq += 1
+        seq = self._waveform_seq
+
+        def apply(samples, sr: int) -> None:
+            if self._closed or seq != self._waveform_seq:
+                return
+            self._set_waveform(samples, sr)
+
         def worker() -> None:
             try:
                 samples, sr = load_audio(str(path))
-                self.root.after(0, lambda: self._set_waveform(samples, sr))
+                payload = (samples, sr)
             except Exception:
-                self.root.after(0, lambda: self._set_waveform(None, 0))
+                payload = (None, 0)
+            self._post_ui(lambda result=payload: apply(*result))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -2426,9 +2592,9 @@ class DesktopApp:
                     bpm=params["bpm"],
                     engine="auto",
                 )
-                self.root.after(0, lambda r=result, s=seq: self._on_result(r, s))
+                self._post_ui(lambda r=result, s=seq: self._on_result(r, s))
             except Exception as exc:  # noqa: BLE001 - GUI 边界统一提示
-                self.root.after(0, lambda e=exc, s=seq: self._on_error(e, s))
+                self._post_ui(lambda e=exc, s=seq: self._on_error(e, s))
 
         self._worker = threading.Thread(target=worker, daemon=True)
         self._worker.start()
@@ -2548,6 +2714,7 @@ class DesktopApp:
         self._active_index = -1
         self._apply_mode_ui()
         self._update_play_state()
+        self._schedule_native_repaint(90)
 
     def _render_stats(self, meta: dict) -> None:
         tuning_key = meta.get("tuning")
@@ -2650,6 +2817,7 @@ class DesktopApp:
                 wrap.pack_forget()
             if not self.effects_empty.winfo_manager():
                 self.effects_empty.pack(side="bottom", fill="x")
+            self._schedule_native_repaint(90)
             return
         if self.effects_empty.winfo_manager():
             self.effects_empty.pack_forget()
@@ -2681,6 +2849,7 @@ class DesktopApp:
                 self.effect_percent[index].set(0)
                 self._effect_meter_state[index] = {"percent": 0, "unknown": True}
             self._draw_effect_meter(index)
+        self._schedule_native_repaint(90)
 
     # -- 绘制 ------------------------------------------------------------
 
@@ -3188,8 +3357,18 @@ class DesktopApp:
         self._update_action_state()
         if hasattr(self, "play_btn"):
             self.play_btn.configure(text="▶ 试听")
+        self._schedule_native_repaint(90)
 
     def on_close(self) -> None:
+        self._closed = True
+        for attr in ("_ui_poll_after", "_repaint_after", "_repaint_watchdog_after"):
+            after_id = getattr(self, attr, None)
+            if after_id is not None:
+                try:
+                    self.root.after_cancel(after_id)
+                except (tk.TclError, ValueError):
+                    pass
+                setattr(self, attr, None)
         self._stop_playback()
         if self._temp_playback:
             try:
@@ -3211,6 +3390,168 @@ class DesktopApp:
 # 入口
 # ---------------------------------------------------------------------------
 
+SINGLE_INSTANCE_NAME = r"Local\GuitarTabStudioDesktop"
+_SINGLE_INSTANCE_HANDLE = None
+_SINGLE_INSTANCE_FILE = None
+
+
+def _acquire_single_instance(name: str = SINGLE_INSTANCE_NAME) -> bool:
+    """获取桌面版单实例锁；已有实例时返回 False。
+
+    Windows 使用命名互斥体（按登录会话隔离），其它平台使用临时目录文件锁。
+    锁机制在当前平台不可用时返回 True，保证应用仍可启动。
+    """
+
+    global _SINGLE_INSTANCE_HANDLE, _SINGLE_INSTANCE_FILE
+    if sys.platform.startswith("win"):
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+            kernel32.CreateMutexW.restype = wintypes.HANDLE
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+            mutex = kernel32.CreateMutexW(None, False, name)
+            if not mutex:
+                return True
+            if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+                kernel32.CloseHandle(mutex)
+                return False
+            _SINGLE_INSTANCE_HANDLE = (kernel32, mutex)
+            return True
+        except Exception:  # noqa: BLE001 - 锁不可用时不能阻止启动
+            return True
+    try:
+        import fcntl
+
+        safe = "".join(ch if ch.isalnum() else "-" for ch in name)
+        lock_path = Path(tempfile.gettempdir()) / f"guitartab-studio-{safe}.lock"
+        handle = open(lock_path, "a+", encoding="utf-8")
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            handle.close()
+            return False
+        _SINGLE_INSTANCE_FILE = handle
+        return True
+    except Exception:  # noqa: BLE001 - 锁不可用时不能阻止启动
+        return True
+
+
+def _release_single_instance() -> None:
+    """释放单实例锁（主窗口退出时调用；进程崩溃时由系统自动回收）。"""
+
+    global _SINGLE_INSTANCE_HANDLE, _SINGLE_INSTANCE_FILE
+    handle = _SINGLE_INSTANCE_HANDLE
+    _SINGLE_INSTANCE_HANDLE = None
+    if handle is not None:
+        try:
+            kernel32, mutex = handle
+            kernel32.CloseHandle(mutex)
+        except Exception:  # noqa: BLE001
+            pass
+    file_handle = _SINGLE_INSTANCE_FILE
+    _SINGLE_INSTANCE_FILE = None
+    if file_handle is not None:
+        try:
+            import fcntl
+
+            fcntl.flock(file_handle.fileno(), fcntl.LOCK_UN)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            file_handle.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _focus_existing_window(title_prefix: str = APP_TITLE) -> bool:
+    """把已运行实例的主窗口恢复并切到前台；非 Windows 或未找到返回 False。"""
+
+    if not sys.platform.startswith("win"):
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
+        user32.EnumWindows.restype = wintypes.BOOL
+        user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        user32.IsWindowVisible.restype = wintypes.BOOL
+        user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
+        user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetWindowTextW.restype = ctypes.c_int
+        user32.IsIconic.argtypes = [wintypes.HWND]
+        user32.IsIconic.restype = wintypes.BOOL
+        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.ShowWindow.restype = wintypes.BOOL
+        user32.BringWindowToTop.argtypes = [wintypes.HWND]
+        user32.BringWindowToTop.restype = wintypes.BOOL
+        user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        user32.SetForegroundWindow.restype = wintypes.BOOL
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.SwitchToThisWindow.argtypes = [wintypes.HWND, wintypes.BOOL]
+        user32.SwitchToThisWindow.restype = None
+
+        found: list[int] = []
+
+        def _visit(hwnd, _lparam):
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length <= 0:
+                return True
+            buffer = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buffer, length + 1)
+            if buffer.value.startswith(title_prefix):
+                found.append(int(hwnd))
+                return False
+            return True
+
+        callback = WNDENUMPROC(_visit)
+        user32.EnumWindows(callback, 0)
+        if not found:
+            return False
+        hwnd = found[0]
+        user32.ShowWindow(hwnd, 9 if user32.IsIconic(hwnd) else 5)  # SW_RESTORE / SW_SHOW
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+        if int(user32.GetForegroundWindow() or 0) != hwnd:
+            user32.SwitchToThisWindow(hwnd, True)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _notify_already_running() -> None:
+    message = (
+        "GuitarTab Studio 已在运行，已尝试切换到已打开的窗口。\n"
+        "如仍未看到窗口，请从任务栏点击 GuitarTab Studio 图标。"
+    )
+    if sys.platform.startswith("win"):
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.MessageBoxW.argtypes = [
+                wintypes.HWND,
+                wintypes.LPCWSTR,
+                wintypes.LPCWSTR,
+                wintypes.UINT,
+            ]
+            user32.MessageBoxW.restype = ctypes.c_int
+            user32.MessageBoxW(None, message, APP_TITLE, 0x40)
+            return
+        except Exception:  # noqa: BLE001
+            pass
+    print(message, file=sys.stderr)
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="GuitarTab Studio 桌面版（Tkinter，不依赖浏览器）")
@@ -3219,6 +3560,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--expand-notes", action="store_true", help="截图前展开音符列表")
     parser.add_argument("--tab", choices=("chords", "effects", "fretboard"), default="chords", help="截图前选择分析标签页")
     parser.add_argument("--instrument", choices=("electric", "acoustic"), default=None, help="指定乐器（默认电吉他）")
+    parser.add_argument(
+        "--allow-multiple",
+        action="store_true",
+        help="允许同时启动多个桌面实例（仅调试/对比用）",
+    )
     return parser
 
 
@@ -3390,6 +3736,19 @@ def _capture_window(root: tk.Tk, path: str) -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    guarded = not args.screenshot and not args.allow_multiple
+    if guarded and not _acquire_single_instance():
+        if not _focus_existing_window():
+            _notify_already_running()
+        return 0
+    try:
+        return _run_desktop(args)
+    finally:
+        if guarded:
+            _release_single_instance()
+
+
+def _run_desktop(args: argparse.Namespace) -> int:
     _enable_dpi_awareness()
     try:
         root = tk.Tk()

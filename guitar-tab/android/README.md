@@ -1,12 +1,12 @@
-# GuitarTab Studio · 安卓离线版（APK 2.7）
+﻿# GuitarTab Studio · 安卓离线版（APK 2.8）
 
 本目录是安卓安装包的源码与构建脚本。产物：
 
 ```
-guitar-tab/dist/GuitarTabStudio-android-2.7-offline.apk
+guitar-tab/dist/GuitarTabStudio-android-2.8-offline.apk
 ```
 
-- 包名：`com.guitartab.studio`；versionCode 9 / versionName 2.7
+- 包名：`com.guitartab.studio`；versionCode 10 / versionName 2.8
 - minSdk 24（Android 7.0）/ targetSdk 34；debug 签名（APK Signature Scheme v2/v3）
 - 大小 10,997,116 字节；SHA-256 见 `guitar-tab/dist/SHA256SUMS.txt`
 
@@ -15,7 +15,7 @@ guitar-tab/dist/GuitarTabStudio-android-2.7-offline.apk
 - **完全离线**：APK 内置 Pyodide 0.28.2（CPython 3.13.2 + numpy 2.2.5，WebAssembly）与全部前端/后端代码；
   安装后不需要电脑、不需要联网、不需要局域网服务，音频分析与 TAB 生成全部在手机上完成。
 - 界面与桌面版/网页版一致：TAB、音符（默认折叠 5 行）、指板、和弦解读、效果器分析、播放高亮、乐器（电吉他/木吉他）、调弦（7 套）/变调夹/量化/BPM、卡片折叠。
-- 同步 v1.3.1–v1.3.3：底噪抑制（`backend/denoise.py`）、效果器分析改名与优化、分析/导出状态与模式一致性改进、转写精度与和弦解读改进。
+- 同步 v1.3.1–v1.3.5：底噪抑制（`backend/denoise.py`）、效果器分析改名与优化、分析/导出状态与模式一致性改进、转写精度与和弦解读改进；`MainActivity` 使用 `singleTask` + `onNewIntent`，同一时间只保留一个离线实例（再次打开回到当前页面，不叠加 WebView/内存占用）。
 - 演奏模式切换：顶部「电吉他模式 / 木吉他模式」可自由切换，并同步乐器参数与重新分析；电吉他模式优先展示效果器分析，木吉他模式优先展示参数与和弦解读、效果器分析仅作辅助参考。内置 `demo_acoustic.wav` 示例。
 - 支持 wav / mp3 / flac / m4a / ogg / webm 上传，支持手机麦克风录音（本地 `127.0.0.1` 属于安全上下文）。
 - 样本历史：最近成功选择的 5 个音频自动保存在本机浏览器 IndexedDB（`gts-samples`），可在「1 · 选择音频」卡片的历史列表重新载入或逐条删除；示例音频不会占用名额。
@@ -23,12 +23,12 @@ guitar-tab/dist/GuitarTabStudio-android-2.7-offline.apk
 
 ## 2. 安装
 
-1. 把 `GuitarTabStudio-android-2.7-offline.apk` 传到手机（数据线、微信文件传输、网盘均可）。
+1. 把 `GuitarTabStudio-android-2.8-offline.apk` 传到手机（数据线、微信文件传输、网盘均可）。
 2. 在手机上点开 APK，按提示允许「安装未知应用」。
    - APK 使用 **debug 签名**（仅自用/内测）。Play Protect 若提示未知来源，请选择仍要安装。
 3. 安装后桌面出现「GuitarTab Studio」图标，首次打开会花几秒加载内置 Python 引擎（界面会显示「离线引擎 · 本机运行 · 无需电脑」）。
 
-> 旧版 1.0/2.0/2.1/2.2/2.3/2.4/2.5/2.6 已从 `dist/` 删除；包名相同，安装 2.7 会覆盖旧版。
+> 旧版 1.0/2.0/2.1/2.2/2.3/2.4/2.5/2.6/2.7 已从 `dist/` 删除；包名相同，安装 2.8 会覆盖旧版。
 
 ## 3. 使用
 
@@ -74,7 +74,7 @@ powershell -ExecutionPolicy Bypass -File guitar-tab\android\build_apk.ps1
 1. `stage_www.ps1`：先清空 `android/assets/www/`，再把 `frontend/`（index.html、styles.css、app.js、offline.js、manifest、图标、demo.wav）、
    `backend/`（含 `constants.py`、`frames.py`、`denoise.py`、`pipeline.py`、`offline_entry.py`、`pdf_export.py`、`pdf_font.py`）与 `assets/demo_riff.wav`、`assets/demo_acoustic.wav`
    复制到 `android/assets/www/`，并复制 `pyodide/` 运行时（见下）。
-2. `aapt2 compile/link`（资源 + Manifest，版本从 `AndroidManifest.xml` 读取：versionCode 9 / versionName 2.7；
+2. `aapt2 compile/link`（资源 + Manifest，版本从 `AndroidManifest.xml` 读取：versionCode 10 / versionName 2.8；
    可用 `GT_ANDROID_VERSION_CODE` / `GT_ANDROID_VERSION_NAME` 覆盖）。
 3. `javac`（android.jar）→ `d8` → 写入 `classes.dex`。
 4. 以正斜杠路径把 `assets/www/**` 写入 APK（避免 Windows 下 aapt2 生成反斜杠资源名）。
@@ -104,9 +104,9 @@ powershell -ExecutionPolicy Bypass -File guitar-tab\android\build_apk.ps1
 
 ```powershell
 # 签名
-& "...\build-tools\34.0.0\apksigner.bat" verify --verbose dist\GuitarTabStudio-android-2.7-offline.apk
+& "...\build-tools\34.0.0\apksigner.bat" verify --verbose dist\GuitarTabStudio-android-2.8-offline.apk
 # 清单/版本/权限
-& "...\build-tools\34.0.0\aapt2.exe" dump badging dist\GuitarTabStudio-android-2.7-offline.apk
+& "...\build-tools\34.0.0\aapt2.exe" dump badging dist\GuitarTabStudio-android-2.8-offline.apk
 # 类
 & "...\build-tools\34.0.0\dexdump.exe" classes.dex | findstr "MainActivity AssetServer LocalBridge"
 ```
@@ -127,6 +127,11 @@ powershell -ExecutionPolicy Bypass -File guitar-tab\android\build_apk.ps1
 
 ## 7. 版本记录
 
+- **2.8 桌面稳定性与单实例同步（2026-12-21）**：安卓 `AndroidManifest.xml` 的 `MainActivity` 增加 `android:launchMode="singleTask"` 并在 `onNewIntent` 中回到当前页面，避免重复打开多个离线实例/WebView；关于对话框更新到 2.8 并说明单实例策略；`LocalBridge.appInfo()` 为 `GuitarTabStudio/2.8 offline`。
+  APK `dist/GuitarTabStudio-android-2.8-offline.apk`，10,997,116 字节，
+  SHA-256 `3FE866EDBC9BE6209CDA67A2B22AE2EDEBB56A4E153ADD6ADF6294B0CDD28234`；versionCode 10 / versionName 2.8，
+  minSdk 24 / targetSdk 34，debug v2/v3；`aapt2` 验证 `launchMode=2`（singleTask），内置 Pyodide 0.28.2 + numpy 2.2.5 与新版 Web 资源（34 个 www 条目，页脚 SPEC v1.3.5，无测试页）；
+  全量 355 项测试通过；旧 `2.7` APK 与 `.idsig` 已删除。
 - **2.7 同步 v1.3.1–v1.3.3 与离线打包修复（2026-12-21）**：同步底噪抑制（`backend/denoise.py`）、效果器分析优化、转写精度/和弦解读改进与桌面播放联动等上游更新；
   修复 `frontend/offline.js` 的 `BACKEND_FILES` 与 `android/stage_www.ps1` 遗漏 `denoise.py` 导致离线引擎启动失败的问题；
   APK `dist/GuitarTabStudio-android-2.7-offline.apk`，10,997,116 字节，

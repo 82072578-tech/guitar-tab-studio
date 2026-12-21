@@ -8,8 +8,11 @@
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
+import threading
 import unittest
+import uuid
 from pathlib import Path
 from unittest import mock
 
@@ -585,6 +588,120 @@ class PlaybackAndDropHelpersTest(unittest.TestCase):
             "DragFinish.argtypes",
             "DragAcceptFiles.argtypes",
             "ctypes.cast(new_proc, ctypes.c_void_p)",
+        ):
+            self.assertIn(token, source, token)
+
+
+class SingleInstanceAndStabilityTest(unittest.TestCase):
+    """桌面版单实例锁、线程安全回调队列与 Windows 重绘加固契约。"""
+
+    def tearDown(self) -> None:
+        desktop._release_single_instance()
+
+    def test_allow_multiple_flag(self) -> None:
+        parser = desktop.build_parser()
+        self.assertFalse(parser.parse_args([]).allow_multiple)
+        self.assertTrue(parser.parse_args(["--allow-multiple"]).allow_multiple)
+        self.assertFalse(parser.parse_args(["--screenshot", "x.png"]).allow_multiple)
+
+    def test_single_instance_lock_blocks_second_and_releases(self) -> None:
+        name = f"Local\\GuitarTabStudioTest-{os.getpid()}-{uuid.uuid4().hex[:10]}"
+        desktop._release_single_instance()
+        self.assertTrue(desktop._acquire_single_instance(name))
+        try:
+            # 第二实例必须拿不到锁（Windows 命名互斥体已存在）。
+            self.assertFalse(desktop._acquire_single_instance(name))
+        finally:
+            desktop._release_single_instance()
+        # 释放后应可再次启动。
+        self.assertTrue(desktop._acquire_single_instance(name))
+        desktop._release_single_instance()
+
+    def test_ui_callback_queue_preserves_order_and_survives_errors(self) -> None:
+        callbacks = desktop.UiCallbackQueue()
+        seen: list[int] = []
+
+        def boom() -> None:
+            raise RuntimeError("boom")
+
+        callbacks.post(lambda: seen.append(1))
+        callbacks.post(boom)
+        callbacks.post(lambda: seen.append(3))
+        with mock.patch("desktop.traceback.print_exc"):
+            failed = callbacks.drain()
+        self.assertEqual(seen, [1, 3])
+        self.assertEqual(failed, 1)
+        self.assertEqual(callbacks.drain(), 0)
+
+    def test_ui_callback_queue_accepts_worker_thread_posts(self) -> None:
+        callbacks = desktop.UiCallbackQueue()
+        seen: list[int] = []
+        done = threading.Event()
+
+        def producer() -> None:
+            for index in range(60):
+                callbacks.post(lambda value=index: seen.append(value))
+            done.set()
+
+        thread = threading.Thread(target=producer)
+        thread.start()
+        self.assertTrue(done.wait(3.0))
+        thread.join(3.0)
+        callbacks.drain()
+        self.assertEqual(seen, list(range(60)))
+
+    def test_desktop_source_has_single_instance_and_repaint_guards(self) -> None:
+        import inspect
+
+        source = inspect.getsource(desktop)
+        for token in (
+            "SINGLE_INSTANCE_NAME",
+            "CreateMutexW",
+            "ERROR_ALREADY_EXISTS",
+            "def _focus_existing_window",
+            "EnumWindows.argtypes",
+            "def _force_windows_repaint",
+            "RedrawWindow.argtypes",
+            "RedrawWindow.restype",
+            "RDW_ALLCHILDREN",
+            "RDW_UPDATENOW",
+            "class UiCallbackQueue",
+            "def _post_ui",
+            "def _drain_ui_queue",
+            "def _schedule_native_repaint",
+            "def _repaint_watchdog",
+            "--allow-multiple",
+        ):
+            self.assertIn(token, source, token)
+        worker_source = inspect.getsource(desktop.DesktopApp._load_waveform_async) + inspect.getsource(
+            desktop.DesktopApp.start_analysis
+        )
+        # 工作线程禁止直接调用 Tk（root.after），只能通过主线程队列投递。
+        self.assertNotIn("self.root.after", worker_source)
+        self.assertIn("self._post_ui(", worker_source)
+        main_source = inspect.getsource(desktop.main)
+        self.assertIn("_acquire_single_instance", main_source)
+        self.assertIn("_release_single_instance", main_source)
+        self.assertIn("allow_multiple", main_source)
+        # 最小化/遮挡恢复后以及模式切换/渲染后要触发强制重绘。
+        app_source = inspect.getsource(desktop.DesktopApp)
+        for token in ("<Map>", "<Visibility>", "<FocusIn>", "<Configure>", "_schedule_native_repaint("):
+            self.assertIn(token, app_source, token)
+
+    @unittest.skipUnless(sys.platform.startswith("win"), "Windows 原生重绘接口")
+    def test_force_repaint_requires_native_signatures(self) -> None:
+        import inspect
+
+        source = inspect.getsource(desktop._force_windows_repaint)
+        for token in (
+            "GetAncestor.argtypes",
+            "GetAncestor.restype",
+            "RedrawWindow.argtypes",
+            "RedrawWindow.restype",
+            "RDW_INVALIDATE",
+            "RDW_ERASE",
+            "RDW_ALLCHILDREN",
+            "RDW_UPDATENOW",
         ):
             self.assertIn(token, source, token)
 

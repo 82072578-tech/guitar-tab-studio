@@ -203,8 +203,14 @@ class FrontendContractTest(unittest.TestCase):
         for token in ("saveBase64", "application/pdf", "Base64.decode"):
             self.assertIn(token, bridge, f"LocalBridge 缺少 PDF 保存契约：{token}")
         manifest = _read_text(ROOT / "android" / "AndroidManifest.xml")
-        self.assertIn('android:versionName="2.7"', manifest)
-        self.assertIn('GuitarTabStudio/2.7 offline', bridge)
+        self.assertIn('android:versionName="2.8"', manifest)
+        self.assertIn('android:versionCode="10"', manifest)
+        self.assertIn('android:launchMode="singleTask"', manifest)
+        self.assertIn('GuitarTabStudio/2.8 offline', bridge)
+        main_activity = _read_text(
+            ROOT / "android" / "java" / "com" / "guitartab" / "studio" / "MainActivity.java"
+        )
+        self.assertIn("protected void onNewIntent(Intent intent)", main_activity)
 
     def test_demo_assets_are_valid_wav_and_identical(self) -> None:
         for path in (DEMO, DEMO_FALLBACK):

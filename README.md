@@ -23,8 +23,8 @@ guitar-tab\start-desktop.cmd    :: Windows 桌面版
 依赖：Python 3.10+（推荐 3.12；`py.cmd`/`py.sh` 会自动发现解释器，也可使用 DSH 内置 Python）+ numpy + ffmpeg（非 WAV 格式需要，可选）。
 可选增强：`guitar-tab\setup_deps.cmd`（Windows）/ `guitar-tab/setup_deps.sh`（POSIX）安装 scipy / soundfile / librosa。
 
-**Android 安装包**：[guitar-tab/dist/GuitarTabStudio-android-2.7-offline.apk](guitar-tab/dist/GuitarTabStudio-android-2.7-offline.apk)
-（10,997,116 字节，versionCode 9 / versionName 2.7，debug 签名 v2/v3，SHA-256 见 [SHA256SUMS.txt](guitar-tab/dist/SHA256SUMS.txt)）。
+**Android 安装包**：[guitar-tab/dist/GuitarTabStudio-android-2.8-offline.apk](guitar-tab/dist/GuitarTabStudio-android-2.8-offline.apk)
+（10,997,116 字节，versionCode 10 / versionName 2.8，debug 签名 v2/v3，SHA-256 见 [SHA256SUMS.txt](guitar-tab/dist/SHA256SUMS.txt)）。
 
 ## 功能
 
@@ -38,6 +38,7 @@ guitar-tab\start-desktop.cmd    :: Windows 桌面版
 - PDF 导出（纯标准库 + 内嵌 Noto Sans SC 子集，三端一致）：六线 TAB 谱 PDF、效果器分析 PDF；在线、Pyodide 离线与桌面版均可用
 - 样本历史：最近成功选择的 5 个音频保存在本机，可重新载入或逐条删除（Web/安卓用 IndexedDB，桌面端使用本机历史目录）
 - 可折叠结果卡片；响应式移动布局；桌面版高 DPI 清晰渲染
+- 桌面版单实例（重复打开聚焦已有窗口）与界面稳定性（主线程 UI 回调队列、过期结果丢弃、Windows 原生重绘与空闲 watchdog，修复局部黑屏/文字残缺）；安卓端 `singleTask` 避免重复打开多个离线实例
 
 ## 文档
 
@@ -61,7 +62,7 @@ guitar-tab\start-desktop.cmd    :: Windows 桌面版
 guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab
 ```
 
-当前 **349 项**测试通过（本机 Windows 11，Python 3.12.14 + numpy 2.3.5；含 PDF 生成/API、模式切换、效果器分析、桌面布局与拖放、底噪抑制、转写精度与和弦解读契约）。Android 侧无真机/模拟器，交付前完成构建、签名、APK 资源检查与桌面 Chromium 离线同构验证。
+当前 **355 项**测试通过（本机 Windows 11，Python 3.12.14 + numpy 2.3.5；含 PDF 生成/API、模式切换、效果器分析、桌面布局与拖放、底噪抑制、转写精度与和弦解读契约、桌面单实例与界面稳定性）。Android 侧无真机/模拟器，交付前完成构建、签名、APK 资源检查与桌面 Chromium 离线同构验证。
 
 ## 许可
 

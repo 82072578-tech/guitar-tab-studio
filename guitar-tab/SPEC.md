@@ -1,8 +1,8 @@
-# GuitarTab Studio 规格说明书（SPEC）
+﻿# GuitarTab Studio 规格说明书（SPEC）
 
 | 项目 | 内容 |
 |---|---|
-| 文档版本 | **v1.3.4**（2026-12-21，同步 v1.3.1–v1.3.3、安卓 APK 2.7 补建、桌面拖放修复；§15 含 v1.2.1–v1.3.4） |
+| 文档版本 | **v1.3.5**（2026-12-21，桌面界面稳定性与单实例、安卓 `singleTask` 与 APK 2.8；§15 含 v1.2.1–v1.3.5） |
 | 状态 | **冻结（Frozen）** —— 下游实现与验收的唯一契约来源 |
 | 负责人 | architect（需求与架构负责人） |
 | 适用范围 | 本地运行的「音频 → 电吉他单声部 TAB」工具，浏览器中文界面 |
@@ -904,6 +904,7 @@ v1 完成需同时满足：
 | **v1.3.2** | 2026-12-19 | 整体优化（§24）：合入模式切换与效果器分析；分析中禁用导出；失败时仅保留与当前模式/参数一致的旧结果；效果器分析卡片与 PDF 补状态列；木吉他模式效果器配色跟随暖绿主题 | 用户要求“当前的模式切换和效果器分析完成之后，整体做优化” |
 | **v1.3.3** | 2026-12-20 | 底噪抑制与桌面播放联动（§25）：导入/录音后按需抑制工频哼声与宽带底噪；桌面试听联动波形/音符/TAB/指板；桌面拖放导入与 JSON 导出 | 用户要求优化网页与桌面实际功能 |
 | **v1.3.4** | 2026-12-21 | 同步上游 `6904e83`（v1.3.1–v1.3.3）到开发/发布/安装三处；修复 Windows 桌面拖放 WndProc 64 位 ctypes 签名（黑屏/崩溃）；离线 `BACKEND_FILES` 与 `stage_www.ps1` 补 `denoise.py`；重建安卓 APK 2.7/versionCode 9（10,997,116 字节，SHA-256 `c32b63ae...`，34 个 www 条目），删除旧 2.6 APK 并重装桌面版；全量 349 项测试通过（详见 §26） | 用户要求“检查更新，若未更新，则更新”，并明确“可删除旧版，再安装新版” |
+| **v1.3.5** | 2026-12-21 | 桌面界面稳定性与单实例（§27）：`desktop.py` 增加单实例锁（Windows 互斥体/POSIX 文件锁）+ 聚焦已有窗口、线程安全 UI 回调队列、分析/波形过期结果丢弃、Windows 原生强制重绘与 3.5 秒空闲重绘 watchdog、窗口映射/恢复/焦点/配置事件重绘；安卓 `MainActivity` 增加 `launchMode=singleTask` 与 `onNewIntent`；全量 355 项通过；APK 2.8/versionCode 10（10,997,116 字节，SHA-256 `55538f34...`，34 个 www 条目，`launchMode=2`），旧 2.7 APK 删除（详见 §27） | 用户要求“优化界面稳定性（出现部分黑屏），并检查为何可以双开，并优化” |
 | 待定 | — | basic-pitch 是否作为增强引擎实现 | 本机时间盒内 TensorFlow 安装未完成，待 captain 决定是否新增任务 |
 
 **关键决策记录**
@@ -1274,3 +1275,33 @@ guitar-tab\py.cmd desktop.py assets\demo_riff.wav --screenshot artifacts\desktop
 ### 26.3 非目标
 
 - 不改写上游 v1.3.1–v1.3.3 的算法与 JSON 契约；无 Android 真机/模拟器安装测试；既有 PDF 契约保持不变。
+
+---
+
+## 27. 本地增量：桌面界面稳定性与单实例（v1.3.5，向后兼容）
+
+> 本章在 v1.3.4 基础上追加。不改动 HTTP/JSON/PDF/DSP 契约与现有算法，仅增强桌面端与安卓壳的窗口生命周期可靠性。
+
+### 27.1 桌面版（`guitar-tab/desktop.py`）
+
+- **单实例**：Windows 使用命名互斥体 `Local\GuitarTabStudioDesktop`（`CreateMutexW`，`ERROR_ALREADY_EXISTS=183` 判定重复启动），POSIX 使用 `fcntl.flock` 锁定临时目录下的 `guitartab_studio_desktop.lock`。重复启动时不再创建第二个 Tk 窗口，而是调用 `ShowWindow(SW_RESTORE)` + `BringWindowToTop` + `SetForegroundWindow`（兜底 `SwitchToThisWindow`）聚焦已有窗口，并输出“GuitarTab Studio 已在运行”。新增 `--allow-multiple`（仅调试用）与 `--screenshot`（不参与锁）。若运行中的实例异常退出导致互斥体/锁文件被系统释放，下一次启动会自动重新获取。启动器 `start-desktop.cmd` 仍用 `pythonw` 后台启动，无需改动。
+- **线程安全 UI**：`UiCallbackQueue` 将波形解码、分析 worker 的结果通过 `queue.Queue` 交给主线程 40 ms 轮询处理；worker 不再直接调用 `root.after`。`_waveform_seq` 与分析序号共同丢弃过期结果；单个 UI 回调异常不会中断队列。
+- **重绘稳定性**：Windows 下通过 `ctypes` 调用 `RedrawWindow(hwnd, None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW)`（同时覆盖 wrapper 与 client 窗口）强制重绘所有子控件；在根窗口 `<Map>/<Visibility>/<FocusIn>/<Expose>` 与 `<Configure>` 事件后防抖调度，并以 3.5 秒周期 watchdog 兜底（最小化期间跳过）。模式切换、结果渲染、效果器刷新、清空结果后也会调度重绘。此机制针对 Tk 8.6.12 在 Windows 11 上偶发子控件未收到 `WM_PAINT` 导致的局部黑块/文字残缺。
+- 兼容：非 Windows 下 `_force_windows_repaint` 为空操作；`--screenshot` 仍可在无交互环境下使用。
+
+### 27.2 安卓离线版（`guitar-tab/android`）
+
+- `AndroidManifest.xml`：`MainActivity` 增加 `android:launchMode="singleTask"`，重复点击图标回到已有任务；`MainActivity.java` 覆写 `onNewIntent` 并将 intent 设为 `Intent.ACTION_MAIN` 后回到当前 WebView；关于对话框标题更新为 2.8 并说明“同一时间仅运行一个离线实例”。
+- 版本：versionCode 10 / versionName 2.8；`LocalBridge.appInfo()` 为 `GuitarTabStudio/2.8 offline`；`frontend/index.html` 页脚 SPEC v1.3.5。
+- APK：`dist/GuitarTabStudio-android-2.8-offline.apk`，10,997,116 字节，SHA-256 `3fe866edbc9be6209cda67a2b22ae2edebb56a4e153add6adf6294b0cdd28234`，debug v2/v3，APK 共 45 条目 / www 34 条目（含 `denoise.py`、`pdf_export.py`、`pdf_font.py`），`aapt2` 验证 `launchMode=2`（singleTask）；`SHA256SUMS.txt` 同步；旧 `2.7` APK 与 `.idsig` 删除。
+
+### 27.3 测试与验收
+
+- `tests/test_desktop_ui.py` 新增 `SingleInstanceAndStabilityTest` 6 项（`--allow-multiple`、互斥体阻塞与释放、队列顺序与异常恢复、跨线程投递、源码契约、Windows 原生重绘签名），桌面测试共 46 项。
+- `tests/test_frontend_contract.py` 更新 `versionName="2.8"`、`versionCode="10"`、`launchMode="singleTask"`、`GuitarTabStudio/2.8 offline`；`tests/test_ui_static.py` 断言 SPEC v1.3.5。全量 **355 项**测试通过（Windows 11、Python 3.12.14、numpy 2.3.5）。
+- 运行验证：150% DPI 截图（1872×1140）与自动分析结果完整；watchdog 周期内无崩溃；连续两次启动桌面版，第二个进程立即退出并把焦点交给已有窗口（进程数保持 1 个有效实例）；安卓离线静态运行 `?offline=1` 验证 31 音符与 TAB/效果器 PDF 导出（沿用 2.7 同一流程）。
+- 截图：`artifacts/` 下桌面 5 张与网页/移动/离线截图按当前界面重新生成。
+
+### 27.4 非目标
+
+- 不修改上游 v1.3.1–v1.3.4 的算法、JSON 键集合、PDF 格式与 HTTP 路由；不做 Android 真机/模拟器安装测试；不做多窗口并行实例。
