@@ -1269,7 +1269,7 @@ guitar-tab\py.cmd desktop.py assets\demo_riff.wav --screenshot artifacts\desktop
 - 新增 1 项桌面回归 `test_windows_file_drop_declares_native_signatures`（`tests/test_desktop_ui.py`）；`test_frontend_contract.py` 断言 `denoise.py` 同时存在于离线脚本与 stage_www.ps1、安卓 2.7 契约；`test_ui_static.py` 断言 SPEC v1.3.4；全量 **349 项**测试通过（Windows 11、Python 3.12.14、numpy 2.3.5；`Ran 349 tests in 34.804s, OK`）。
 - 安卓 `dist/GuitarTabStudio-android-2.7-offline.apk`：**10,997,116 字节**，SHA-256 `c32b63ae945667b7456cde87d097aee77bba0d3094f52e82d1f99d0c54d6f3a5`，versionCode 9/versionName 2.7，debug v2/v3 验证通过，APK 共 45 条目 / www 34 条目（含 `denoise.py`、`pdf_export.py`、`pdf_font.py`、`demo_riff.wav`、`demo_acoustic.wav`、Pyodide），无 `__pycache__`/测试页；`SHA256SUMS.txt` 同步；旧 2.6 APK 删除。
 - 离线 Chromium（staged `android/assets/www` + `?offline=1&debug=1`）：Pyodide 0.28.2 / Python 3.13.2 / numpy 2.2.5 就绪，`demo_riff.wav` 转写 31 音符、4 小节，`GTSOffline.exportPdf('tab')` 1,367,119 字节 / 457 ms、`exportPdf('effects')` 1,370,871 字节 / 197 ms。
-- 文档：README、android/README、本 SPEC 与发布根 README 同步 2.7/349 项；截图见 `artifacts/`（2026-12-19 生成，界面与 2.7 一致）。
+- 文档：README、android/README、本 SPEC 与发布根 README 同步 2.7/349 项；截图见 `artifacts/`（2026-12-21 重新生成，界面与 2.7 一致）。
 
 ### 26.3 非目标
 
