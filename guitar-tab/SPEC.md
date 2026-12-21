@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 |---|---|
-| 文档版本 | **v1.3.3**（2026-12-20，底噪抑制、桌面播放联动与拖放导入；§15 含 v1.2.1–v1.3.3） |
+| 文档版本 | **v1.3.4**（2026-12-21，同步 v1.3.1–v1.3.3、安卓 APK 2.7 补建、桌面拖放修复；§15 含 v1.2.1–v1.3.4） |
 | 状态 | **冻结（Frozen）** —— 下游实现与验收的唯一契约来源 |
 | 负责人 | architect（需求与架构负责人） |
 | 适用范围 | 本地运行的「音频 → 电吉他单声部 TAB」工具，浏览器中文界面 |
@@ -903,6 +903,7 @@ v1 完成需同时满足：
 | **v1.3.1** | 2026-12-19 | 效果器分析改名与优化（§23）：界面/导出将「效果器估计」改为「效果器分析」；摘要按模式可读；延迟拒绝高强度重复乐句；切换模式或重新分析先清空旧效果器结果；失败提示中文。JSON 键集合不变 | 用户要求“效果器估计也改成效果器分析并且优化效果器分析功能” |
 | **v1.3.2** | 2026-12-19 | 整体优化（§24）：合入模式切换与效果器分析；分析中禁用导出；失败时仅保留与当前模式/参数一致的旧结果；效果器分析卡片与 PDF 补状态列；木吉他模式效果器配色跟随暖绿主题 | 用户要求“当前的模式切换和效果器分析完成之后，整体做优化” |
 | **v1.3.3** | 2026-12-20 | 底噪抑制与桌面播放联动（§25）：导入/录音后按需抑制工频哼声与宽带底噪；桌面试听联动波形/音符/TAB/指板；桌面拖放导入与 JSON 导出 | 用户要求优化网页与桌面实际功能 |
+| **v1.3.4** | 2026-12-21 | 同步上游 `6904e83`（v1.3.1–v1.3.3）到开发/发布/安装三处；修复 Windows 桌面拖放 WndProc 64 位 ctypes 签名（黑屏/崩溃）；离线 `BACKEND_FILES` 与 `stage_www.ps1` 补 `denoise.py`；重建安卓 APK 2.7/versionCode 9（10,997,116 字节，SHA-256 `c32b63ae...`，34 个 www 条目），删除旧 2.6 APK 并重装桌面版；全量 349 项测试通过（详见 §26） | 用户要求“检查更新，若未更新，则更新”，并明确“可删除旧版，再安装新版” |
 | 待定 | — | basic-pitch 是否作为增强引擎实现 | 本机时间盒内 TensorFlow 安装未完成，待 captain 决定是否新增任务 |
 
 **关键决策记录**
@@ -1250,4 +1251,26 @@ guitar-tab\py.cmd desktop.py assets\demo_riff.wav --screenshot artifacts\desktop
 
 ### 25.3 非目标
 
-- 不做多轨降噪或机器学习分离；不重建安卓 APK。
+- 不做多轨降噪或机器学习分离；v1.3.3 当时未重建安卓 APK（v1.3.4 补建 2.7，见 §26）。
+
+## 26. 本地增量：同步上游与安卓 2.7 补建（v1.3.4，向后兼容）
+
+> 本章在 v1.3.3 基础上追加。不改动上游 v1.3.1–v1.3.3 的接口、JSON 键与算法，只做跨端同步、Windows 修复与打包补齐。
+
+### 26.1 同步与修复
+
+- 同步 origin/main `6904e83`（PR #3–#9，v1.3.1 效果器分析改名与优化、v1.3.2 整体优化、v1.3.3 底噪抑制与桌面播放联动/拖放/JSON 导出、转写精度与和弦解读改进）到开发版、发布副本与安装版。
+- Windows 桌面修复：`_enable_windows_file_drop` 为 `CallWindowProcW`（`argtypes=[c_void_p, HWND, UINT, WPARAM, LPARAM]`，`restype=c_ssize_t`）、`DragQueryFileW`、`DragFinish`、`DragAcceptFiles`、`Get/SetWindowLongPtrW`（及 32 位 `Get/SetWindowLongW`）声明 ctypes 签名，并以 `ctypes.cast(new_proc, ctypes.c_void_p)` 传函数指针；修复 64 位 Windows 每个窗口消息转发时 `OverflowError: int too long to convert` 导致的崩溃/黑屏。
+- 安卓离线补包：`frontend/offline.js` 的 `BACKEND_FILES` 与 `android/stage_www.ps1` 的 `$backendFiles` 均新增 `denoise.py`，否则 `backend/pipeline.py` 顶层导入失败。APK 版本升至 2.7/versionCode 9，MainActivity 标题 2.7，`LocalBridge.appInfo()` 为 `GuitarTabStudio/2.7 offline`；网页页脚 SPEC v1.3.4。
+- 按用户“可删除旧版，再安装新版”的明确许可，删除旧 2.6 APK 与 `.idsig`，清理旧版残留后重装桌面版。
+
+### 26.2 测试与验收
+
+- 新增 1 项桌面回归 `test_windows_file_drop_declares_native_signatures`（`tests/test_desktop_ui.py`）；`test_frontend_contract.py` 断言 `denoise.py` 同时存在于离线脚本与 stage_www.ps1、安卓 2.7 契约；`test_ui_static.py` 断言 SPEC v1.3.4；全量 **349 项**测试通过（Windows 11、Python 3.12.14、numpy 2.3.5；`Ran 349 tests in 34.804s, OK`）。
+- 安卓 `dist/GuitarTabStudio-android-2.7-offline.apk`：**10,997,116 字节**，SHA-256 `c32b63ae945667b7456cde87d097aee77bba0d3094f52e82d1f99d0c54d6f3a5`，versionCode 9/versionName 2.7，debug v2/v3 验证通过，APK 共 45 条目 / www 34 条目（含 `denoise.py`、`pdf_export.py`、`pdf_font.py`、`demo_riff.wav`、`demo_acoustic.wav`、Pyodide），无 `__pycache__`/测试页；`SHA256SUMS.txt` 同步；旧 2.6 APK 删除。
+- 离线 Chromium（staged `android/assets/www` + `?offline=1&debug=1`）：Pyodide 0.28.2 / Python 3.13.2 / numpy 2.2.5 就绪，`demo_riff.wav` 转写 31 音符、4 小节，`GTSOffline.exportPdf('tab')` 1,367,119 字节 / 457 ms、`exportPdf('effects')` 1,370,871 字节 / 197 ms。
+- 文档：README、android/README、本 SPEC 与发布根 README 同步 2.7/349 项；截图见 `artifacts/`（2026-12-19 生成，界面与 2.7 一致）。
+
+### 26.3 非目标
+
+- 不改写上游 v1.3.1–v1.3.3 的算法与 JSON 契约；无 Android 真机/模拟器安装测试；既有 PDF 契约保持不变。

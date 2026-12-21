@@ -13,7 +13,7 @@
 - **模式切换**：顶栏两块模式卡片分别写明电吉他（冷蓝，效果器分析优先）与木吉他（暖绿，和弦/参数优先）。当前模式、可做事项和重点卡片会一起切换。切换后立即清除另一种模式的旧结果，再按当前模式重新分析；分析、谱面、效果器分析和导出都跟当前模式走。同一会话记住当前模式。PDF 标明当前是木吉他还是电吉他。
 - **PDF 导出**：六线 TAB 谱 PDF（曲目信息、和弦解读、分小节六线谱、分析提示）与效果器分析 PDF（置信度、建议效果链、6 项参数与分项依据、特征明细、风险提示）；Web/安卓/桌面均可导出，中文可检索复制。
 - **环境适配**：Windows（`.cmd`）与 POSIX（`.sh`：macOS/Linux）启动器自动发现 Python + numpy 与 ffmpeg；网页端显示当前环境（在线/离线引擎、安全上下文、录音能力），录音失败自动降级；桌面版在 macOS/Linux 自动选择 `afplay`/`paplay`/`aplay`/`ffplay` 试听。
-- **安卓离线版**：`android/` 提供 WebView + Pyodide 离线 APK（`dist/GuitarTabStudio-android-2.6-offline.apk`，音频分析全部在手机上完成，见 `android/README.md`）。
+- **安卓离线版**：`android/` 提供 WebView + Pyodide 离线 APK（`dist/GuitarTabStudio-android-2.7-offline.apk`，音频分析全部在手机上完成，见 `android/README.md`）。
 - **单声部**：v1 面向“主导旋律/单音 solo”；复音混音只做最佳努力，并在 `meta.warnings` 中说明。
 
 ---
@@ -118,13 +118,13 @@ guitar-tab\py.cmd run.py --lan
 
 **方式 C：安装安卓离线版 APK（推荐：手机上完全离线分析）**
 
-APK 位于 `guitar-tab/dist/GuitarTabStudio-android-2.6-offline.apk`（约 9.1 MiB）。安装后**不再需要电脑**：
+APK 位于 `guitar-tab/dist/GuitarTabStudio-android-2.7-offline.apk`（约 10.5 MiB）。安装后**不再需要电脑**：
 APP 内置 Python 3.13（Pyodide/WebAssembly）与 numpy，音频解码、TAB、和弦解读、效果器分析全部在手机本地完成；
 支持 wav / mp3 / flac / m4a / ogg / webm 与手机录音，TXT/JSON/PDF 导出保存到系统「下载/GuitarTab」；支持木吉他/电吉他模式切换与两类 PDF 导出。
 首次打开需几秒加载内置引擎；建议 Android 8+ 且「Android System WebView」可更新（需支持 WebAssembly）。
 详细安装、导出路径与限制见 `android/README.md`。
 
-> 说明：APK 使用 debug 签名（自用/内测）；旧版 APK（1.0 局域网客户端、2.0/2.1/2.2/2.3/2.4/2.5 离线版）已按清理规则删除，避免误装。
+> 说明：APK 使用 debug 签名（自用/内测）；旧版 APK（1.0 局域网客户端、2.0–2.6 离线版）已按清理规则删除，避免误装。
 
 **添加到主屏幕（PWA）**：页面提供 `manifest.webmanifest` 与 192/512/maskable/Apple Touch 图标，
 Android Chrome 菜单、iPhone Safari「分享 → 添加到主屏幕」可生成独立图标；v1 不注册 service worker，
@@ -206,7 +206,7 @@ guitar-tab/
 ├── start-mobile.cmd         # 手机访问：py.cmd run.py --lan（监听 0.0.0.0 并打印局域网地址）
 ├── start-desktop.cmd        # 桌面版启动（pythonw + desktop.py，无控制台窗口）
 ├── android/                 # 安卓离线版源码：WebView 壳、本地资源服务器、Pyodide 打包与 APK 构建脚本
-├── dist/                    # 交付安装包（GuitarTabStudio-android-2.6-offline.apk）与 SHA256SUMS
+├── dist/                    # 交付安装包（GuitarTabStudio-android-2.7-offline.apk）与 SHA256SUMS
 ├── desktop.py               # 桌面版（Tkinter）：原生窗口、折叠音符、分析标签页、截图验收模式
 ├── setup_deps.cmd           # 可选依赖安装（创建 .venv，网络失败不阻塞）
 ├── requirements.txt         # numpy 必选 + scipy/soundfile/librosa 可选增强（锁定版本）
@@ -254,7 +254,7 @@ guitar-tab/
 guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab -p "test_*.py" -v
 ```
 
-当前全量 **348 项**测试覆盖 Web/分析、桌面、移植性、PDF、模式切换、效果器分析、桌面布局、底噪抑制、转写精度与和弦解读契约。
+当前全量 **349 项**测试覆盖 Web/分析、桌面、移植性、PDF、模式切换、效果器分析、桌面布局、底噪抑制、转写精度与和弦解读契约。
 本轮合入模式切换与效果器分析后，继续做结果一致性、导出与界面优化。
 
 安卓离线版没有 JVM/真机单测：`build_apk.ps1` 构建后检查 APK 内资源（`assets/www`，含 `pyodide/` 与 `backend/`）、
@@ -342,7 +342,7 @@ http://127.0.0.1:8765/?debug=1
 - **运行期离线**：页面不引用任何 CDN/外部字体/远程脚本；只有首次 `setup_deps.cmd` 需要联网。
 - **本地安全**：默认仅绑定 `127.0.0.1`；上传限制 64 MB；临时目录响应前删除；文件名只取 basename 且仅用于展示。
 - **手机访问**：默认仍只监听本机；只有 `start-mobile.cmd` / `--lan` 才监听 `0.0.0.0`，且服务没有登录鉴权，请只在可信局域网临时使用。局域网普通 http 下浏览器会禁用麦克风（见 §1.4），文件上传不受影响。
-- **安卓离线版（2.6）**：WebView + Pyodide/CPython 3.13 + numpy，全部计算在手机本地完成；单文件 APK，无需联网/电脑；
+- **安卓离线版（2.7）**：WebView + Pyodide/CPython 3.13 + numpy，全部计算在手机本地完成；单文件 APK，无需联网/电脑；
   支持电吉他/木吉他与 7 套调弦、模式切换与两类 PDF 导出。
   限制：WebView 必须支持 WebAssembly（旧机型需更新 Android System WebView）；首次加载约数秒；内存占用约 300 MB；
   导出 TXT/JSON/PDF 到「下载/GuitarTab」；APK 为 debug 签名（自用/内测）；本机无真机可做安装验证（详见 `android/README.md`）。
@@ -442,7 +442,7 @@ t9 评审共 15 条（F1–F15），t14 修复 F1/F2/F3/F5–F9/F15，t10 完成
 
 ## 13. 版本
 
-- 当前文档版本：SPEC v1.3.3；产品版本 `1.0.0`。
+- 当前文档版本：SPEC v1.3.4；产品版本 `1.0.0`。
 - 移动端增量（本次本地扩展）：`start-mobile.cmd` / `run.py --lan`、手机单列布局与录音上传、PWA manifest/图标、`.webm` 支持；
   未改动 SPEC 接口、DSP 参数与验收阈值，全量 241 项测试通过（截图见 `artifacts/mobile/`）。
 - 分析增量（本次本地扩展）：可折叠结果卡片、和弦解读（chroma 模板 + Krumhansl 调性 + 吉他按法图）、
@@ -503,6 +503,10 @@ t9 评审共 15 条（F1–F15），t14 修复 F1/F2/F3/F5–F9/F15，t10 完成
   六线 TAB 谱 PDF 与效果器参数表 PDF（安卓桥接 `saveBase64` 保存到「下载/GuitarTab」）。全量 **315 项**测试通过。
   安卓重建为 `dist/GuitarTabStudio-android-2.6-offline.apk`（versionCode 8 / versionName 2.6，10,980,657 字节，
   SHA-256 `2a7e68d5…`），旧 `2.5` APK 已删除；三端与安装版同步。
+- 同步上游与安卓 2.7 补建（本次，v1.3.4，2026-12-21）：同步 origin/main `6904e83`（v1.3.1 效果器分析改名与优化、v1.3.2 整体优化、v1.3.3 底噪抑制 `backend/denoise.py`、桌面播放联动/拖放/JSON 导出、转写精度与和弦解读改进），
+  开发版、发布副本与安装版三处文件一致；修复 Windows 桌面拖放 WndProc 在 64 位下未声明 ctypes 签名导致的崩溃/黑屏，并补上离线 `BACKEND_FILES` 与 `stage_www.ps1` 遗漏的 `denoise.py`。
+  全量 **349 项**测试通过。安卓重建为 `dist/GuitarTabStudio-android-2.7-offline.apk`（versionCode 9 / versionName 2.7，10,997,116 字节，
+  SHA-256 `c32b63ae945667b7456cde87d097aee77bba0d3094f52e82d1f99d0c54d6f3a5`，34 个 www 条目），旧 `2.6` APK 已删除；桌面安装版已删除旧版并重新安装。
 - 变更历史见 `SPEC.md` §15；环境勘察见 `docs/ENV.md`。
 
 ---

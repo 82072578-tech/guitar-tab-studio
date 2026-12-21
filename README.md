@@ -23,8 +23,8 @@ guitar-tab\start-desktop.cmd    :: Windows 桌面版
 依赖：Python 3.10+（推荐 3.12；`py.cmd`/`py.sh` 会自动发现解释器，也可使用 DSH 内置 Python）+ numpy + ffmpeg（非 WAV 格式需要，可选）。
 可选增强：`guitar-tab\setup_deps.cmd`（Windows）/ `guitar-tab/setup_deps.sh`（POSIX）安装 scipy / soundfile / librosa。
 
-**Android 安装包**：[guitar-tab/dist/GuitarTabStudio-android-2.6-offline.apk](guitar-tab/dist/GuitarTabStudio-android-2.6-offline.apk)
-（10,980,657 字节，versionCode 8 / versionName 2.6，debug 签名 v2/v3，SHA-256 见 [SHA256SUMS.txt](guitar-tab/dist/SHA256SUMS.txt)）。
+**Android 安装包**：[guitar-tab/dist/GuitarTabStudio-android-2.7-offline.apk](guitar-tab/dist/GuitarTabStudio-android-2.7-offline.apk)
+（10,997,116 字节，versionCode 9 / versionName 2.7，debug 签名 v2/v3，SHA-256 见 [SHA256SUMS.txt](guitar-tab/dist/SHA256SUMS.txt)）。
 
 ## 功能
 
@@ -61,7 +61,7 @@ guitar-tab\start-desktop.cmd    :: Windows 桌面版
 guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab
 ```
 
-当前 **348 项**测试通过（本机 Linux，Python 3.12.3 + numpy 1.26.4；含 PDF 生成/API、模式切换、效果器分析、桌面布局、底噪抑制、转写精度与和弦解读契约）。Android 侧无真机/模拟器，交付前完成构建、签名、APK 资源检查与桌面 Chromium 离线同构验证。
+当前 **349 项**测试通过（本机 Windows 11，Python 3.12.14 + numpy 2.3.5；含 PDF 生成/API、模式切换、效果器分析、桌面布局与拖放、底噪抑制、转写精度与和弦解读契约）。Android 侧无真机/模拟器，交付前完成构建、签名、APK 资源检查与桌面 Chromium 离线同构验证。
 
 ## 许可
 

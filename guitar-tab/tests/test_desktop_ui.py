@@ -572,6 +572,22 @@ class PlaybackAndDropHelpersTest(unittest.TestCase):
             self.assertIn(token, source, token)
         self.assertIn("enable_file_drop", inspect.getsource(desktop))
 
+    def test_windows_file_drop_declares_native_signatures(self) -> None:
+        """64 位 Windows 未声明 argtypes 会把 HWND/函数指针截断为 32 位。"""
+        import inspect
+
+        source = inspect.getsource(desktop._enable_windows_file_drop)
+        for token in (
+            "CallWindowProcW.argtypes",
+            "CallWindowProcW.restype",
+            "DragQueryFileW.argtypes",
+            "DragQueryFileW.restype",
+            "DragFinish.argtypes",
+            "DragAcceptFiles.argtypes",
+            "ctypes.cast(new_proc, ctypes.c_void_p)",
+        ):
+            self.assertIn(token, source, token)
+
 
 if __name__ == "__main__":
     unittest.main()

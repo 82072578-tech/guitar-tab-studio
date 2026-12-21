@@ -883,6 +883,20 @@ def _enable_windows_file_drop(widget: tk.Misc, callback) -> bool:
     shell32 = ctypes.windll.shell32
     WM_DROPFILES = 0x0233
     GWL_WNDPROC = -4
+    shell32.DragAcceptFiles.argtypes = [wintypes.HWND, wintypes.BOOL]
+    shell32.DragAcceptFiles.restype = None
+    shell32.DragQueryFileW.argtypes = [wintypes.HANDLE, wintypes.UINT, wintypes.LPWSTR, wintypes.UINT]
+    shell32.DragQueryFileW.restype = wintypes.UINT
+    shell32.DragFinish.argtypes = [wintypes.HANDLE]
+    shell32.DragFinish.restype = None
+    user32.CallWindowProcW.argtypes = [
+        ctypes.c_void_p,
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+    ]
+    user32.CallWindowProcW.restype = ctypes.c_ssize_t
     try:
         shell32.DragAcceptFiles(hwnd, True)
     except Exception:
@@ -893,11 +907,13 @@ def _enable_windows_file_drop(widget: tk.Misc, callback) -> bool:
     if ctypes.sizeof(ctypes.c_void_p) == 8:
         get_long = user32.GetWindowLongPtrW
         set_long = user32.SetWindowLongPtrW
-        get_long.restype = ctypes.c_void_p
-        set_long.restype = ctypes.c_void_p
     else:
         get_long = user32.GetWindowLongW
         set_long = user32.SetWindowLongW
+    get_long.argtypes = [wintypes.HWND, ctypes.c_int]
+    get_long.restype = ctypes.c_void_p
+    set_long.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+    set_long.restype = ctypes.c_void_p
     old_proc = get_long(hwnd, GWL_WNDPROC)
 
     def _handler(handle, message, wparam, lparam):
@@ -918,7 +934,7 @@ def _enable_windows_file_drop(widget: tk.Misc, callback) -> bool:
         return user32.CallWindowProcW(old_proc, handle, message, wparam, lparam)
 
     new_proc = WNDPROC(_handler)
-    set_long(hwnd, GWL_WNDPROC, new_proc)
+    set_long(hwnd, GWL_WNDPROC, ctypes.cast(new_proc, ctypes.c_void_p))
     _DROP_KEEPALIVE.extend((new_proc, old_proc, callback))
     return True
 

@@ -14,6 +14,7 @@
     '__init__.py',
     'constants.py',
     'frames.py',
+    'denoise.py',
     'onset.py',
     'pitch.py',
     'tab.py',

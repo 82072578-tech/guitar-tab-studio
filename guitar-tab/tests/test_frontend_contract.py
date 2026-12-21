@@ -194,11 +194,17 @@ class FrontendContractTest(unittest.TestCase):
         offline = _read_text(FRONTEND / "offline.js")
         for token in ("exportPdf", "PDF_MODULES", "pdf_export.py", "pdf_font.py"):
             self.assertIn(token, offline, f"offline.js 缺少 PDF 契约：{token}")
+        stage = _read_text(ROOT / "android" / "stage_www.ps1")
+        for token in ("'denoise.py'",):
+            self.assertIn(token, offline, f"offline.js 缺少底噪模块：{token}")
+        for token in ('"denoise.py"',):
+            self.assertIn(token, stage, f"stage_www.ps1 缺少底噪模块：{token}")
         bridge = _read_text(ROOT / "android" / "java" / "com" / "guitartab" / "studio" / "LocalBridge.java")
         for token in ("saveBase64", "application/pdf", "Base64.decode"):
             self.assertIn(token, bridge, f"LocalBridge 缺少 PDF 保存契约：{token}")
         manifest = _read_text(ROOT / "android" / "AndroidManifest.xml")
-        self.assertIn('android:versionName="2.6"', manifest)
+        self.assertIn('android:versionName="2.7"', manifest)
+        self.assertIn('GuitarTabStudio/2.7 offline', bridge)
 
     def test_demo_assets_are_valid_wav_and_identical(self) -> None:
         for path in (DEMO, DEMO_FALLBACK):
