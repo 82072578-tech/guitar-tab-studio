@@ -334,16 +334,108 @@ def resolve_demo_path(root: Path | None = None, instrument: str = DEFAULT_INSTRU
     return None
 
 
+_TECH_COLORS: dict[str, str] = {
+    "slide_up": "#ffb45c",
+    "slide_down": "#ffb45c",
+    "hammer_on": "#3dd6b5",
+    "pull_off": "#3dd6b5",
+    "bend": "#ff8577",
+    "vibrato": "#b993ff",
+    "palm_mute": "#9fb0c3",
+}
+
+_FINGER_SHORT: dict[int, str] = {
+    0: "0空",
+    1: "1食",
+    2: "2中",
+    3: "3无",
+    4: "4小",
+}
+
+
+def technique_events(result: dict | None) -> list[dict]:
+    """返回可用的细化指法事件列表；缺失或不可用时返回 ``[]``。"""
+    if not isinstance(result, dict):
+        return []
+    tech = ((result.get("analysis") or {}).get("techniques")) or {}
+    if not isinstance(tech, dict) or not tech.get("available"):
+        return []
+    events = tech.get("events")
+    return [item for item in events if isinstance(item, dict)] if isinstance(events, list) else []
+
+
+def technique_summary_line(techniques: dict | None, active_index: int = -1) -> str:
+    """生成 TAB 顶部的技巧/指法摘要行（激活音符时显示单音详情）。"""
+    if not isinstance(techniques, dict) or not techniques.get("available"):
+        return ""
+    events = techniques.get("events") or []
+    if active_index >= 0 and isinstance(events, list):
+        target = None
+        for idx, item in enumerate(events):
+            if not isinstance(item, dict):
+                continue
+            ev_idx = int(item.get("index", idx))
+            if ev_idx == active_index:
+                target = item
+                break
+        if target is not None:
+            parts = [
+                f"#{int(target.get('index', active_index)) + 1} {midi_to_name(target.get('midi'))}",
+                f"{target.get('string', '—')}弦{target.get('fret', '—')}品",
+            ]
+            finger = target.get("finger")
+            if isinstance(finger, int):
+                if finger == 0:
+                    parts.append("空弦")
+                else:
+                    fl = str(target.get("finger_label") or "").strip()
+                    parts.append(f"{finger}指（{fl}）" if fl else f"{finger}指")
+            hand_span = target.get("hand_span") or []
+            if isinstance(hand_span, (list, tuple)) and len(hand_span) == 2:
+                parts.append(f"把位 {hand_span[0]}–{hand_span[1]}品" + ("（换把）" if target.get("shift") else ""))
+            techs = target.get("techniques") or []
+            if isinstance(techs, list) and techs:
+                first = techs[0] if isinstance(techs[0], dict) else {}
+                sym = str(first.get("symbol") or "").strip()
+                label = str(first.get("label") or "").strip()
+                reason = str(first.get("reason") or "").strip()
+                tag = f"{sym} {label}".strip()
+                if reason:
+                    tag = f"{tag}（{reason}）"
+                if tag:
+                    parts.append(tag)
+            return " · ".join(parts)
+    return str(techniques.get("summary") or "").strip()
+
+
 def note_rows(result: dict | None, limit: int | None = None) -> list[tuple[str, ...]]:
     """把转写结果转成表格行：``(#, 音名, 开始, 时长, 弦/品, 力度)``。"""
     if not result:
         return []
     notes = result.get("notes") or []
     positions = (result.get("tab") or {}).get("positions") or []
+    events = technique_events(result)
+    event_map = {int(ev.get("index", idx)): ev for idx, ev in enumerate(events)}
     rows: list[tuple[str, ...]] = []
     for index, note in enumerate(notes):
+        ev = event_map.get(index)
         position = positions[index] if index < len(positions) else None
-        if position:
+        if ev is not None:
+            string = ev.get("string")
+            fret = ev.get("fret")
+            parts = [f"{string} 弦 {fret} 品"]
+            finger = ev.get("finger")
+            if isinstance(finger, int):
+                parts.append("空弦" if finger == 0 else f"{finger}指")
+            techs = ev.get("techniques") or []
+            if isinstance(techs, list) and techs and isinstance(techs[0], dict):
+                sym = str(techs[0].get("symbol") or "").strip()
+                label = str(techs[0].get("label") or "").strip()
+                tag = f"{sym} {label}".strip()
+                if tag:
+                    parts.append(tag)
+            fingering = " · ".join(parts)
+        elif position:
             string = position.get("string")
             fret = position.get("fret")
             fingering = f"{string} 弦 {fret} 品"
@@ -1249,6 +1341,8 @@ class DesktopApp:
         self._play_offset = 0.0
         self._play_started = 0.0
         self._active_index = -1
+        self._tab_view_mode = "refined"
+        self.technique_summary_var = tk.StringVar(value="")
         self._play_wav_path: str | None = None
         self._worker: threading.Thread | None = None
         self._closed = False
@@ -2054,8 +2148,21 @@ class DesktopApp:
             head, text="导出 PDF", style="Ghost.TButton", command=self.export_tab_pdf, state="disabled"
         )
         self.export_pdf_btn.pack(side="right", padx=(6, 0))
+        self.tab_view_btn = ttk.Button(
+            head, text="技巧标注", style="Ghost.TButton", command=self.toggle_tab_view, state="disabled"
+        )
+        self.tab_view_btn.pack(side="right", padx=(6, 0))
 
         body = card._body  # type: ignore[attr-defined]
+        self.technique_summary_label = tk.Label(
+            body,
+            textvariable=self.technique_summary_var,
+            bg=PANEL,
+            fg=MUTED,
+            font=(FONT, 8),
+            anchor="w",
+        )
+        self.technique_summary_label.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         self.tab_text = tk.Text(
             body,
             height=5,
@@ -2074,10 +2181,10 @@ class DesktopApp:
         ysb = ttk.Scrollbar(body, orient="vertical", command=self.tab_text.yview)
         xsb = ttk.Scrollbar(body, orient="horizontal", command=self.tab_text.xview)
         self.tab_text.configure(yscrollcommand=ysb.set, xscrollcommand=xsb.set)
-        self.tab_text.grid(row=0, column=0, sticky="nsew")
-        ysb.grid(row=0, column=1, sticky="ns")
-        xsb.grid(row=1, column=0, sticky="ew")
-        body.grid_rowconfigure(0, weight=1)
+        self.tab_text.grid(row=1, column=0, sticky="nsew")
+        ysb.grid(row=1, column=1, sticky="ns")
+        xsb.grid(row=2, column=0, sticky="ew")
+        body.grid_rowconfigure(1, weight=1)
         body.grid_columnconfigure(0, weight=1)
         self.tab_text.insert("1.0", "载入音频并分析后，这里显示六线 TAB。\n\n提示：默认只显示可见区域，可用右侧滚动条查看长曲。")
         self.tab_text.configure(state="disabled")
@@ -2826,6 +2933,10 @@ class DesktopApp:
             self.export_btn.configure(state="disabled")
         if hasattr(self, "export_pdf_btn"):
             self.export_pdf_btn.configure(state="disabled")
+        if hasattr(self, "tab_view_btn"):
+            self.tab_view_btn.configure(state="disabled")
+        if hasattr(self, "technique_summary_var"):
+            self.technique_summary_var.set("")
         if hasattr(self, "export_effects_pdf_btn"):
             self.export_effects_pdf_btn.configure(state="disabled")
         self._set_status("正在分析：解码 → 底噪抑制 → 起音 → 音高 → 指法 → 和弦/效果器分析…")
@@ -2958,6 +3069,8 @@ class DesktopApp:
         if hasattr(self, "export_json_btn"):
             self.export_json_btn.configure(state="normal")
         self.export_pdf_btn.configure(state="normal")
+        if hasattr(self, "tab_view_btn"):
+            self.tab_view_btn.configure(state="normal")
         effects = analysis.get("effects") or {}
         self.export_effects_pdf_btn.configure(state="normal" if effects.get("available") else "disabled")
         warnings = [str(item) for item in (meta.get("warnings") or []) if str(item).strip()]
@@ -2984,14 +3097,40 @@ class DesktopApp:
         self.stat_vars["engine"].set(str(engine))
         self.stat_vars["elapsed"].set(f"{meta.get('elapsed_ms', '—')} ms")
 
+    def _current_techniques(self) -> dict:
+        analysis = (self.result or {}).get("analysis") or {}
+        tech = analysis.get("techniques") or {}
+        return tech if isinstance(tech, dict) else {}
+
+    def _displayed_tab_lines(self, tab: dict) -> list[str]:
+        tech = self._current_techniques()
+        annotated = tech.get("annotated_ascii") or []
+        if self._tab_view_mode == "refined" and tech.get("available") and isinstance(annotated, list) and len(annotated) == 6:
+            return [str(line) for line in annotated]
+        return [str(line) for line in (tab.get("ascii") or [])]
+
+    def toggle_tab_view(self) -> None:
+        self._tab_view_mode = "standard" if self._tab_view_mode == "refined" else "refined"
+        if hasattr(self, "tab_view_btn"):
+            self.tab_view_btn.configure(text="技巧标注" if self._tab_view_mode == "refined" else "标准 TAB")
+        if self.result is not None:
+            tab = (self.result or {}).get("tab") or {}
+            self._render_tab(tab)
+            self._draw_fretboard()
+            self._sync_playhead_views()
+
     def _render_tab(self, tab: dict) -> None:
-        lines = tab.get("ascii") or []
+        lines = self._displayed_tab_lines(tab)
         text = "\n".join(lines) if lines else "（没有可显示的 TAB）"
         self.tab_text.configure(state="normal")
         self.tab_text.delete("1.0", "end")
         self.tab_text.insert("1.0", text)
         self.tab_text.tag_configure("playhead", background=self._mode_accent(), foreground="#04121f")
         self.tab_text.configure(state="disabled")
+        if hasattr(self, "technique_summary_var"):
+            self.technique_summary_var.set(technique_summary_line(self._current_techniques(), self._active_index))
+        if hasattr(self, "tab_view_btn"):
+            self.tab_view_btn.configure(text="技巧标注" if self._tab_view_mode == "refined" else "标准 TAB")
         # measures 统计（若可用）
         measures = tab.get("measures") or []
         if measures:
@@ -3149,6 +3288,20 @@ class DesktopApp:
         canvas.create_text(right_x, label_y, text=f"{total}", fill="#5b6c84", anchor="e", font=(FONT, 8))
         duration = self.wave_duration or 0.0
         if duration > 0:
+            # 在波形顶部绘制技巧色标细条
+            for ev in technique_events(self.result):
+                techs = ev.get("techniques") or []
+                if not techs or not isinstance(techs[0], dict):
+                    continue
+                t_type = str(techs[0].get("type") or "")
+                color = _TECH_COLORS.get(t_type)
+                if not color:
+                    continue
+                ev_start = max(0.0, float(ev.get("start") or 0.0))
+                ev_dur = max(0.03, float(ev.get("duration") or 0.03))
+                x1 = int(round(max(0.0, min(1.0, ev_start / duration)) * (width - 1)))
+                x2 = max(x1 + self._s(3), int(round(max(0.0, min(1.0, (ev_start + ev_dur) / duration)) * (width - 1))))
+                canvas.create_rectangle(x1, 0, min(width, x2), self._s(4), fill=color, outline="")
             ratio = max(0.0, min(1.0, self._current_playhead() / duration))
             x = int(round(ratio * (width - 1)))
             canvas.create_line(x, 0, x, height, fill="#f2f7fe", width=2)
@@ -3163,7 +3316,22 @@ class DesktopApp:
         if width < 40 or height < 40:
             return
         tab = (self.result or {}).get("tab") or {}
-        points = fretboard_points(tab)
+        tech = self._current_techniques()
+        events = technique_events(self.result) if self._tab_view_mode == "refined" else []
+        if events:
+            points = []
+            seen_pts: set[tuple[int, int]] = set()
+            for ev in events:
+                try:
+                    s_num = int(ev.get("string"))
+                    f_num = int(ev.get("fret"))
+                except (TypeError, ValueError):
+                    continue
+                if 1 <= s_num <= 6 and 0 <= f_num <= MAX_FRET and (s_num, f_num) not in seen_pts:
+                    seen_pts.add((s_num, f_num))
+                    points.append((s_num, f_num))
+        else:
+            points = fretboard_points(tab)
         tuning_key = ((self.result or {}).get("meta") or {}).get("tuning") or "standard"
         names = TUNINGS.get(tuning_key, {}).get("names", ("e", "B", "G", "D", "A", "E"))
         left, right = self._s(34), width - self._s(16)
@@ -3182,9 +3350,61 @@ class DesktopApp:
             if fret > 0:
                 canvas.create_text(x - step / 2, top - self._s(14), text=str(fret), fill="#6b7f96", font=(FONT, 7))
         active = None
-        positions = tab.get("positions") or []
-        if 0 <= self._active_index < len(positions):
-            active = positions[self._active_index]
+        active_event = None
+        if events:
+            for idx, ev in enumerate(events):
+                if int(ev.get("index", idx)) == self._active_index:
+                    active_event = ev
+                    active = ev
+                    break
+        if active is None:
+            positions = tab.get("positions") or []
+            if 0 <= self._active_index < len(positions):
+                active = positions[self._active_index]
+
+        # 左手 4 品把位框
+        if active_event is not None:
+            hand_span = active_event.get("hand_span") or []
+            if isinstance(hand_span, (list, tuple)) and len(hand_span) == 2:
+                try:
+                    span_lo = max(1, int(hand_span[0]))
+                    span_hi = min(MAX_FRET, int(hand_span[1]))
+                    bx1 = left + (span_lo - 1) * step
+                    bx2 = left + span_hi * step
+                    canvas.create_rectangle(
+                        bx1,
+                        top - self._s(8),
+                        bx2,
+                        bottom + self._s(8),
+                        outline=self._mode_accent(),
+                        dash=(3, 2),
+                        width=1,
+                    )
+                except (TypeError, ValueError):
+                    pass
+
+        # 激活音符的滑音 / 击勾弦同弦路径连线
+        if active_event is not None:
+            for tr in tech.get("transitions") or []:
+                if not isinstance(tr, dict):
+                    continue
+                if tr.get("from_index") != self._active_index and tr.get("to_index") != self._active_index:
+                    continue
+                try:
+                    t_str = int(tr.get("string"))
+                    f1 = int(tr.get("from_fret"))
+                    f2 = int(tr.get("to_fret"))
+                except (TypeError, ValueError):
+                    continue
+                if not 1 <= t_str <= 6:
+                    continue
+                ty = top + (t_str - 1) * string_gap
+                tx1 = left - self._s(12) if f1 == 0 else left + f1 * step - step * 0.15
+                tx2 = left - self._s(12) if f2 == 0 else left + f2 * step - step * 0.15
+                t_type = str(tr.get("type") or "")
+                line_color = _TECH_COLORS.get(t_type, self._mode_accent())
+                canvas.create_line(tx1, ty, tx2, ty, fill=line_color, width=3)
+
         for string, fret in points:
             y = top + (string - 1) * string_gap
             if fret == 0:
@@ -3208,6 +3428,16 @@ class DesktopApp:
                 width=2 if is_active else 1,
             )
             canvas.create_text(x, y, text=str(fret), fill="#04121f", font=(FONT, 8, "bold"))
+            if is_active and active_event is not None:
+                finger = active_event.get("finger")
+                if isinstance(finger, int) and finger in _FINGER_SHORT:
+                    canvas.create_text(
+                        x,
+                        y - radius - self._s(7),
+                        text=_FINGER_SHORT[finger],
+                        fill="#f2f7fe",
+                        font=(FONT, 7, "bold"),
+                    )
         if not points:
             canvas.create_text(width / 2, top + (bottom - top) / 2, text="分析后显示指板位置", fill="#4b5f7a", font=(FONT, 9))
 
@@ -3340,13 +3570,17 @@ class DesktopApp:
         self._active_index = index
         self._draw_waveform()
         self._draw_fretboard()
+        position = positions[index] if 0 <= index < len(positions) else None
+        if self._tab_view_mode == "refined":
+            for idx, ev in enumerate(technique_events(self.result)):
+                if int(ev.get("index", idx)) == index:
+                    position = ev
+                    break
         if changed:
             self._render_notes()
-            position = positions[index] if 0 <= index < len(positions) else None
-            self._highlight_tab_position(position)
-        else:
-            position = positions[index] if 0 <= index < len(positions) else None
-            self._highlight_tab_position(position)
+        if hasattr(self, "technique_summary_var"):
+            self.technique_summary_var.set(technique_summary_line(self._current_techniques(), self._active_index))
+        self._highlight_tab_position(position)
 
     def _highlight_tab_position(self, position: dict | None) -> None:
         tab_widget = getattr(self, "tab_text", None)
@@ -3354,7 +3588,10 @@ class DesktopApp:
             return
         tab_widget.configure(state="normal")
         tab_widget.tag_remove("playhead", "1.0", "end")
-        span = tab_highlight_span((self.result or {}).get("tab") or {}, position)
+        tab = (self.result or {}).get("tab") or {}
+        display_lines = self._displayed_tab_lines(tab)
+        tab_for_span = dict(tab, ascii=display_lines) if len(display_lines) == 6 else tab
+        span = tab_highlight_span(tab_for_span, position)
         if span is not None:
             line, start, end = span
             tab_widget.tag_add("playhead", f"{line + 1}.{start}", f"{line + 1}.{end}")
@@ -3581,6 +3818,8 @@ class DesktopApp:
             self.export_json_btn.configure(state="normal" if result_ok else "disabled")
         if hasattr(self, "export_pdf_btn"):
             self.export_pdf_btn.configure(state="normal" if result_ok else "disabled")
+        if hasattr(self, "tab_view_btn"):
+            self.tab_view_btn.configure(state="normal" if result_ok else "disabled")
         if hasattr(self, "export_effects_pdf_btn"):
             self.export_effects_pdf_btn.configure(
                 state="normal" if result_ok and effects.get("available") else "disabled"
@@ -3607,6 +3846,10 @@ class DesktopApp:
         if hasattr(self, "export_json_btn"):
             self.export_json_btn.configure(state="disabled")
         self.export_pdf_btn.configure(state="disabled")
+        if hasattr(self, "tab_view_btn"):
+            self.tab_view_btn.configure(state="disabled")
+        if hasattr(self, "technique_summary_var"):
+            self.technique_summary_var.set("")
         self.export_effects_pdf_btn.configure(state="disabled")
         if hasattr(self, "analysis_warnings_var"):
             self.analysis_warnings_var.set("")

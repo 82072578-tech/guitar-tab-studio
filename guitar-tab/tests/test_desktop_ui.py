@@ -729,6 +729,55 @@ class SingleInstanceAndStabilityTest(unittest.TestCase):
         self.assertNotIn("self.root.after", callback_source)
         self.assertIn("self._post_ui(", callback_source)
 
+    def test_note_rows_with_techniques_and_summary_line(self) -> None:
+        base = _fixture()
+        self.assertEqual(desktop.technique_events(base), [])
+        self.assertEqual(desktop.note_rows(base)[0][4], "1 弦 0 品")
+        self.assertEqual(desktop.technique_summary_line(None), "")
+
+        enriched = _fixture()
+        tech = {
+            "available": True,
+            "summary": "主把位 5–8 品；检出技巧：上滑音 1。",
+            "events": [
+                {
+                    "index": 0,
+                    "midi": 64,
+                    "string": 1,
+                    "fret": 0,
+                    "finger": 0,
+                    "finger_label": "空弦",
+                    "hand_span": [5, 8],
+                    "shift": False,
+                    "techniques": [],
+                },
+                {
+                    "index": 1,
+                    "midi": 59,
+                    "string": 2,
+                    "fret": 5,
+                    "finger": 1,
+                    "finger_label": "食指",
+                    "hand_span": [5, 8],
+                    "shift": True,
+                    "techniques": [
+                        {"type": "slide_up", "symbol": "/", "label": "上滑音", "reason": "连续上滑"}
+                    ],
+                },
+            ],
+        }
+        enriched["analysis"]["techniques"] = tech
+        rows = desktop.note_rows(enriched)
+        self.assertEqual(rows[0][4], "1 弦 0 品 · 空弦")
+        self.assertEqual(rows[1][4], "2 弦 5 品 · 1指 · / 上滑音")
+        self.assertEqual(desktop.technique_summary_line(tech), "主把位 5–8 品；检出技巧：上滑音 1。")
+        active_line = desktop.technique_summary_line(tech, active_index=1)
+        self.assertIn("#2 B3", active_line)
+        self.assertIn("2弦5品", active_line)
+        self.assertIn("1指（食指）", active_line)
+        self.assertIn("换把", active_line)
+        self.assertIn("/ 上滑音（连续上滑）", active_line)
+
 
 if __name__ == "__main__":
     unittest.main()
