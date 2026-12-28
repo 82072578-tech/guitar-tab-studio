@@ -8,13 +8,15 @@
 - **本地运行**：默认只监听 `127.0.0.1`；可选 `--lan` 让同一局域网的手机访问（见 §1.4），无需云服务、账号或数据库。
 - **离线运行**：启动后不访问任何 CDN / 外部网络；前端零构建（原生 HTML/CSS/JS）。
 - **手机可用**：响应式单列布局、PWA 图标/主屏幕、麦克风录音或手机录音后上传。
-- **样本历史**：最近成功选择的 5 个音频自动保存在本机（Web/安卓用浏览器 IndexedDB，桌面复制到本机历史目录），可一键重新载入或逐条删除，不上传网络。
+- **样本历史**：最近成功选择的 5 个音频自动保存在本机（Web/安卓用浏览器 IndexedDB v2，自动兼容 v1 升级、展示时长/BPM/模式/技巧数摘要、同模式同参数零请求即时恢复、配额异常自动降级；桌面复制到本机历史目录），可一键重新载入或逐条删除，不上传网络。
+- **细化指法与技巧识别**：新增 `backend/techniques.py` 识别上/下滑音（`/` `\`）、击弦（`h`）、勾弦（`p`）、推弦（`b`）、揉弦（`~`）、闷音（`PM`），完成同弦对齐、左手 4 品把位框、0–4 手指分配与 3 字符对齐的技巧标注 TAB；`frontend/app.js` 支持波形/TAB/指板/音符表四向联动高亮、把位框与技巧路径显示、技巧分类筛选、乐句循环及 `←`/`→`/`Esc` 快捷键。
+- **独立 UI 前端包**：`dist/GuitarTabStudio-ui-standalone.zip`（由 `tools/package_ui.py` 生成）附带零依赖 `ui-adapter.js`，支持双击离线预览或接入真实后端。
 - **电吉他 / 木吉他**：可选乐器模式；木吉他按原声模式给出和弦、指板与音色参考（效果器参数标注为“仅作音色参考”）。
 - **模式切换**：顶栏两块模式卡片分别写明电吉他（冷蓝，效果器分析优先）与木吉他（暖绿，和弦/参数优先）。当前模式、可做事项和重点卡片会一起切换。切换后立即清除另一种模式的旧结果，再按当前模式重新分析；分析、谱面、效果器分析和导出都跟当前模式走。同一会话记住当前模式。PDF 标明当前是木吉他还是电吉他。
 - **PDF 导出**：六线 TAB 谱 PDF（曲目信息、和弦解读、分小节六线谱、分析提示）与效果器分析 PDF（置信度、建议效果链、6 项参数与分项依据、特征明细、风险提示）；Web/安卓/桌面均可导出，中文可检索复制。
 - **环境适配**：Windows（`.cmd`）与 POSIX（`.sh`：macOS/Linux）启动器自动发现 Python + numpy 与 ffmpeg；网页端显示当前环境（在线/离线引擎、安全上下文、录音能力），录音失败自动降级；桌面版在 macOS/Linux 自动选择 `afplay`/`paplay`/`aplay`/`ffplay` 试听。
 - **桌面版稳定性**：单实例运行（重复打开会聚焦已有窗口）、分析/波形回调统一回主线程、窗口恢复/切换/移动后强制重绘，避免 Windows 上 Tk 子控件出现局部黑块；监听异常断开后自动重新抢占单实例锁。
-- **安卓离线版**：`android/` 提供 WebView + Pyodide 离线 APK（`dist/GuitarTabStudio-android-2.8-offline.apk`，音频分析全部在手机上完成，见 `android/README.md`）。
+- **安卓离线版**：`android/` 提供 WebView + Pyodide 离线 APK（`dist/GuitarTabStudio-android-2.9-offline.apk`，音频分析全部在手机上完成，内置原生 `AudioRecord` 录音，见 `android/README.md`）。
 - **单声部**：v1 面向“主导旋律/单音 solo”；复音混音只做最佳努力，并在 `meta.warnings` 中说明。
 
 ---
@@ -119,13 +121,13 @@ guitar-tab\py.cmd run.py --lan
 
 **方式 C：安装安卓离线版 APK（推荐：手机上完全离线分析）**
 
-APK 位于 `guitar-tab/dist/GuitarTabStudio-android-2.8-offline.apk`（约 10.5 MiB）。安装后**不再需要电脑**：
+APK 位于 `guitar-tab/dist/GuitarTabStudio-android-2.9-offline.apk`（约 10.5 MiB）。安装后**不再需要电脑**：
 APP 内置 Python 3.13（Pyodide/WebAssembly）与 numpy，音频解码、TAB、和弦解读、效果器分析全部在手机本地完成；
-支持 wav / mp3 / flac / m4a / ogg / webm 与手机录音，TXT/JSON/PDF 导出保存到系统「下载/GuitarTab」；支持木吉他/电吉他模式切换与两类 PDF 导出。
+支持 wav / mp3 / flac / m4a / ogg / webm 与原生麦克风录音（直出 WAV，不依赖 WebView 编码），TXT/JSON/PDF 导出保存到系统「下载/GuitarTab」；支持木吉他/电吉他模式切换与两类 PDF 导出。
 首次打开需几秒加载内置引擎；建议 Android 8+ 且「Android System WebView」可更新（需支持 WebAssembly）。
 详细安装、导出路径与限制见 `android/README.md`。
 
-> 说明：APK 使用 debug 签名（自用/内测）；旧版 APK（1.0 局域网客户端、2.0–2.7 离线版）已按清理规则删除，避免误装。
+> 说明：APK 使用 debug 签名（自用/内测）；旧版 APK（1.0 局域网客户端、2.0–2.8 离线版）已按清理规则删除，避免误装。
 
 **添加到主屏幕（PWA）**：页面提供 `manifest.webmanifest` 与 192/512/maskable/Apple Touch 图标，
 Android Chrome 菜单、iPhone Safari「分享 → 添加到主屏幕」可生成独立图标；v1 不注册 service worker，
@@ -147,7 +149,8 @@ guitar-tab\py.cmd desktop.py path\to\audio.wav
 - 原生 **Tkinter** 窗口，不启动 HTTP 服务、不依赖浏览器；与网页版共用同一后端分析代码，结果一致。
 - 布局与网页美化对齐：实色底、1px 边框、收紧间距、模式卡片（电声/原声说明）以及效果器分析两列卡片。电吉他冷蓝 `#4eb6e8`、木吉他暖绿 `#6fbf8d` 保持不变。
 - **高 DPI 清晰渲染**：启动即启用 DPI 感知，并按系统缩放统一放大字体、控件与画布（150% 时窗口约 1860×1110），不再被 Windows 整窗位图拉伸而发虚；100%/125%/150% 均按同一设计比例布局。
-- 顶部按钮：试听 / 打开音频 / 载入示例 / 开始分析；快捷键：`Ctrl+O` 打开、`Ctrl+Enter` 分析、`F5` 载入示例、空格暂停/继续试听。
+- 顶部按钮：试听 / 录音 / 打开音频 / 载入示例 / 开始分析；快捷键：`Ctrl+O` 打开、`Ctrl+Enter` 分析、`F5` 载入示例、空格暂停/继续试听。
+- 可直接点击「● 录音」通过系统麦克风录音（Windows 走 `winmm.dll` 直出 WAV，macOS/Linux 走 `ffmpeg`/`arecord`），实时显示音量电平条并支持取消；停止后自动加入样本历史并分析。
 - 可把音频文件拖进窗口导入；分析前会按需做底噪抑制。
 - **单实例与界面稳定**：同一时间只运行一个桌面版实例；再次双击快捷方式会恢复并聚焦已有窗口，不会叠加两个窗口。波形与分析的线程回调统一进入主线程队列，过期的分析/波形结果自动丢弃；窗口恢复、切换、移动或空闲 3.5 秒后会触发 Windows 原生 `RedrawWindow` 重绘，修复 Tk 子控件局部黑块/文字残缺。
 - 效果器标签页显示置信度、逐项等级与依据、建议效果链（● 启用 / ○ 未启用，灰显为未启用）与风险提示；旧版分析结果（无 `details`/`chain`）仍可正常显示。
@@ -208,13 +211,14 @@ guitar-tab/
 ├── start-mobile.cmd         # 手机访问：py.cmd run.py --lan（监听 0.0.0.0 并打印局域网地址）
 ├── start-desktop.cmd        # 桌面版启动（pythonw + desktop.py，无控制台窗口）
 ├── android/                 # 安卓离线版源码：WebView 壳、本地资源服务器、Pyodide 打包与 APK 构建脚本
-├── dist/                    # 交付安装包（GuitarTabStudio-android-2.8-offline.apk）与 SHA256SUMS
+├── dist/                    # 交付安装包（GuitarTabStudio-android-2.9-offline.apk）与 SHA256SUMS
 ├── desktop.py               # 桌面版（Tkinter）：原生窗口、折叠音符、分析标签页、截图验收模式
 ├── setup_deps.cmd           # 可选依赖安装（创建 .venv，网络失败不阻塞）
 ├── requirements.txt         # numpy 必选 + scipy/soundfile/librosa 可选增强（锁定版本）
 ├── run.py                   # HTTP 服务启动器（端口回退、自动开浏览器）
 ├── backend/
 │   ├── audio_io.py          # 解码：wav 标准库；mp3/flac/m4a/ogg 走 ffmpeg → 22050Hz mono 临时 WAV
+│   ├── mic_record.py        # 跨平台纯标准库麦克风录音（Windows waveIn / macOS ffmpeg / Linux arecord）
 │   ├── onset.py             # 起音检测（谱通量 + 峰值）与 BPM 估计
 │   ├── pitch.py             # YIN 音高追踪、八度纠错、音符切分
 │   ├── tab.py               # 四套调弦 + capo、指法 DP、六线 ASCII TAB
@@ -256,7 +260,7 @@ guitar-tab/
 guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab -p "test_*.py" -v
 ```
 
-当前全量 **355 项**测试覆盖 Web/分析、桌面、移植性、PDF、模式切换、效果器分析、桌面布局、单实例/界面稳定性、底噪抑制、转写精度与和弦解读契约。
+当前全量 **370 项**测试覆盖 Web/分析、桌面、录音输入、移植性、PDF、模式切换、效果器分析、桌面布局、单实例/界面稳定性、底噪抑制、转写精度与和弦解读契约。
 本轮合入模式切换与效果器分析后，继续做结果一致性、导出与界面优化。
 
 安卓离线版没有 JVM/真机单测：`build_apk.ps1` 构建后检查 APK 内资源（`assets/www`，含 `pyodide/` 与 `backend/`）、
@@ -344,7 +348,7 @@ http://127.0.0.1:8765/?debug=1
 - **运行期离线**：页面不引用任何 CDN/外部字体/远程脚本；只有首次 `setup_deps.cmd` 需要联网。
 - **本地安全**：默认仅绑定 `127.0.0.1`；上传限制 64 MB；临时目录响应前删除；文件名只取 basename 且仅用于展示。
 - **手机访问**：默认仍只监听本机；只有 `start-mobile.cmd` / `--lan` 才监听 `0.0.0.0`，且服务没有登录鉴权，请只在可信局域网临时使用。局域网普通 http 下浏览器会禁用麦克风（见 §1.4），文件上传不受影响。
-- **安卓离线版（2.8）**：WebView + Pyodide/CPython 3.13 + numpy，全部计算在手机本地完成；单文件 APK，无需联网/电脑；
+- **安卓离线版（2.9）**：WebView + Pyodide/CPython 3.13 + numpy，全部计算在手机本地完成；内置原生 `AudioRecord` 录音（直出 WAV）；单文件 APK，无需联网/电脑；
   支持电吉他/木吉他与 7 套调弦、模式切换与两类 PDF 导出。
   限制：WebView 必须支持 WebAssembly（旧机型需更新 Android System WebView）；首次加载约数秒；内存占用约 300 MB；
   导出 TXT/JSON/PDF 到「下载/GuitarTab」；APK 为 debug 签名（自用/内测）；本机无真机可做安装验证（详见 `android/README.md`）。
@@ -444,7 +448,7 @@ t9 评审共 15 条（F1–F15），t14 修复 F1/F2/F3/F5–F9/F15，t10 完成
 
 ## 13. 版本
 
-- 当前文档版本：SPEC v1.3.5；产品版本 `1.0.0`。
+- 当前文档版本：SPEC v1.3.6；产品版本 `1.0.0`。
 - 移动端增量（本次本地扩展）：`start-mobile.cmd` / `run.py --lan`、手机单列布局与录音上传、PWA manifest/图标、`.webm` 支持；
   未改动 SPEC 接口、DSP 参数与验收阈值，全量 241 项测试通过（截图见 `artifacts/mobile/`）。
 - 分析增量（本次本地扩展）：可折叠结果卡片、和弦解读（chroma 模板 + Krumhansl 调性 + 吉他按法图）、
@@ -510,6 +514,8 @@ t9 评审共 15 条（F1–F15），t14 修复 F1/F2/F3/F5–F9/F15，t10 完成
   全量 **349 项**测试通过。安卓重建为 `dist/GuitarTabStudio-android-2.7-offline.apk`（versionCode 9 / versionName 2.7，10,997,116 字节，
   SHA-256 `c32b63ae945667b7456cde87d097aee77bba0d3094f52e82d1f99d0c54d6f3a5`，34 个 www 条目），旧 `2.6` APK 已删除；桌面安装版已删除旧版并重新安装。
 - 桌面界面稳定性与单实例（本次，v1.3.5，2026-12-21）：修复 Windows 上桌面版局部黑屏/文字块缺失与可双开问题。`desktop.py` 新增 Windows 命名互斥体 + POSIX 文件锁的单实例保护（再次启动聚焦已有窗口，监听断开后自动重新锁），线程安全的 `UiCallbackQueue` 让波形/分析回调在主线程执行，过期分析/波形结果丢弃，窗口映射/恢复/前台/配置变化与 3.5 秒空闲时通过 `RedrawWindow` 强制重绘；新增 6 项桌面测试。安卓 `MainActivity` 改为 `singleTask`，重复打开不再叠加离线实例；版本 2.8/versionCode 10。全量 **355 项**测试通过。安卓重建为 `dist/GuitarTabStudio-android-2.8-offline.apk`（10,997,116 字节，SHA-256 `3fe866edbc9be6209cda67a2b22ae2edebb56a4e153add6adf6294b0cdd28234`，34 个 www 条目），旧 `2.7` APK 与 `.idsig` 已删除；截图已同步更新。
+- 语音 / 麦克风录音输入修复与三端升级（本次，v1.3.6，2026-12-28）：Web 端录音优先改为 Web Audio PCM 16-bit WAV（`MediaRecorder` 兜底），修复 `recordExtension` 扩展名映射、`recordPending` 权限双击竞态、录音期文件导入/模式切换冲突、麦克风拔出/`pagehide` 清理、`setBusy` 禁用策略与实时音量电平条/取消/低音量提醒；`offline.js` 补齐 `WAVE_FORMAT_EXTENSIBLE`（`0xFFFE`）、流式 `0xFFFFFFFF` 裁剪、`AudioContext.resume()` 与纯 JS 线性重采样回退；后端补充 `.webm` MIME 与过短/过长中文错误细分；新增 `backend/mic_record.py` 并为桌面版接入「● 录音」；安卓新增 `NativeAudioRecorder`（原生 `AudioRecord` 直出 WAV）、补充 `MODIFY_AUDIO_SETTINGS` 与 `onPermissionRequestCanceled`，升至 `dist/GuitarTabStudio-android-2.9-offline.apk`（11,009,404 字节，SHA-256 `18f67c5b3dbe77bcf2f9b08f7bdb6aef28af301112b9d05de679afc2b8080a22`，versionCode 11/versionName 2.9，45 条目/www 34 条目），旧 `2.8` APK 已删除；全量 **370 项**测试通过。
+- 细化指法、技巧识别、`app.js` 四向联动与 IndexedDB v2 缓存（本次增量，2026-12-28）：`pitch.py` 提取 `extract_notes_with_contour` 复用 YIN 轮廓；新增纯标准库 + 可选 numpy 模块 `backend/techniques.py`（滑音 `/` `\`、击弦 `h`、勾弦 `p`、推弦 `b`、揉弦 `~`、闷音 `PM`、同弦对齐、左手 4 品把位框、0–4 指号与 3 字符对齐 `annotated_ascii`），接入 `pipeline.py`（`analysis["techniques"]`）、`offline.js` 与 `stage_www.ps1`；`frontend/index.html`、`styles.css` 与 `app.js` 升级技巧筛选条、实时指法条、技巧标注/标准 TAB 切换、乐句 A-B 循环、四向联动高亮与 IndexedDB v2 即时缓存恢复（兼容 v1 升级与配额降级）；同步 `tools/package_ui.py` 并生成 `dist/GuitarTabStudio-ui-standalone.zip`（13 个文件，717,756 字节）。新增 `tests/test_techniques.py`（9 项），`test_tab.py` + `test_techniques.py` + `test_ui_static.py` 共 **102 项**通过，Node DOM / Fake IndexedDB 行为校验通过（注：安卓 `2.9` APK 基于 v1.3.6 构建，尚未重打技巧识别模块）。
 - 变更历史见 `SPEC.md` §15；环境勘察见 `docs/ENV.md`。
 
 ---

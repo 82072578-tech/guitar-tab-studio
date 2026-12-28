@@ -36,6 +36,7 @@ from urllib.parse import unquote, urlparse
 
 from backend.audio_io import AudioDecodeError, SUPPORTED_EXTS, load_audio
 from backend.constants import DEFAULT_INSTRUMENT, INSTRUMENTS
+from backend.mic_record import RecorderError, create_recorder, recording_support
 from backend.tab import CELL_WIDTH, DEFAULT_QUANTIZE, MAX_FRET, QUANTIZE_CHOICES, TUNINGS
 from backend.transcribe import transcribe_file
 
@@ -1256,6 +1257,11 @@ class DesktopApp:
         self._repaint_after: str | None = None
         self._repaint_watchdog_after: str | None = None
         self._waveform_seq = 0
+        self._recorder = None
+        self._recording = False
+        self._record_tick_after: str | None = None
+        self._record_temp_dir: str | None = None
+        self._record_level = 0.0
 
         self._full_note_rows: list[tuple[str, ...]] = []
         self.history_dir = history_directory()
@@ -1314,6 +1320,7 @@ class DesktopApp:
     def _init_vars(self) -> None:
         self.file_var = tk.StringVar(value="未选择音频文件")
         self.file_meta_var = tk.StringVar(value="支持 wav / mp3 / flac / m4a / ogg / webm，最大 64 MB")
+        self.record_status_var = tk.StringVar(value="")
         self.status_var = tk.StringVar(value="就绪")
         self.engine_var = tk.StringVar(value="")
         self.instrument_var = tk.StringVar(value=INSTRUMENT_ITEMS[0][0])
@@ -1418,6 +1425,24 @@ class DesktopApp:
             bordercolor=[("active", "#3d5166"), ("disabled", BORDER_SOFT)],
         )
         style.configure(
+            "Record.TButton",
+            background="#3a1920",
+            foreground="#ffd7d7",
+            borderwidth=1,
+            relief="solid",
+            bordercolor="#ff7a7a",
+            lightcolor="#ff7a7a",
+            darkcolor="#ff7a7a",
+            padding=(self._s(10), self._s(5)),
+            font=(FONT, 9, "bold"),
+        )
+        style.map(
+            "Record.TButton",
+            background=[("active", "#4d212a"), ("pressed", "#2d1218"), ("disabled", PANEL)],
+            foreground=[("active", "#ffeaea"), ("disabled", "#55657d")],
+            bordercolor=[("active", "#ff9494"), ("disabled", BORDER_SOFT)],
+        )
+        style.configure(
             "TCombobox",
             fieldbackground=INSET,
             background=CARD,
@@ -1493,6 +1518,9 @@ class DesktopApp:
         self.mode_var.set(mode)
         self._apply_mode_ui()
         if not changed:
+            return
+        if self._recording:
+            self._set_status("正在录音，请先停止或取消录音后再切换模式。")
             return
         current_result = result_instrument(self.result)
         if self.result is not None and current_result != mode:
@@ -1792,6 +1820,8 @@ class DesktopApp:
         self.demo_btn.pack(side="right", padx=(8, 0))
         self.open_btn = ttk.Button(header, text="打开音频", style="Ghost.TButton", command=self.choose_file)
         self.open_btn.pack(side="right", padx=(8, 0))
+        self.record_btn = ttk.Button(header, text="● 录音", style="Ghost.TButton", command=self.toggle_recording)
+        self.record_btn.pack(side="right", padx=(8, 0))
         self.play_btn = ttk.Button(header, text="▶ 试听", style="Ghost.TButton", command=self.toggle_playback, state="disabled")
         self.play_btn.pack(side="right", padx=(8, 0))
 
@@ -1807,8 +1837,26 @@ class DesktopApp:
         body = audio_card._body  # type: ignore[attr-defined]
         tk.Label(body, textvariable=self.file_var, bg=PANEL, fg=TEXT, anchor="w", font=(FONT, 10, "bold"), wraplength=250).pack(fill="x")
         tk.Label(body, textvariable=self.file_meta_var, bg=PANEL, fg=MUTED, anchor="w", font=(FONT, 8), wraplength=250, justify="left").pack(fill="x", pady=(4, 0))
+        self.record_panel = tk.Frame(body, bg=INSET, highlightbackground="#5b2a34", highlightthickness=1, padx=8, pady=6)
+        record_top = tk.Frame(self.record_panel, bg=INSET)
+        record_top.pack(fill="x")
+        self.record_status_label = tk.Label(
+            record_top,
+            textvariable=self.record_status_var,
+            bg=INSET,
+            fg="#ffd7d7",
+            anchor="w",
+            font=(FONT, 8, "bold"),
+        )
+        self.record_status_label.pack(side="left", fill="x", expand=True)
+        self.record_cancel_btn = self._mini_button(record_top, "取消", self.cancel_recording)
+        self.record_cancel_btn.pack(side="right", padx=(6, 0))
+        self.record_level_canvas = tk.Canvas(self.record_panel, bg=INSET, height=6, highlightthickness=0)
+        self.record_level_canvas.pack(fill="x", pady=(6, 0))
+        self.record_level_canvas.bind("<Configure>", lambda _event: self._draw_record_level())
         hist_row = tk.Frame(body, bg=PANEL)
         hist_row.pack(fill="x", pady=(8, 0))
+        self._history_row = hist_row
         tk.Label(hist_row, textvariable=self.history_count_var, bg=PANEL, fg=MUTED, font=(FONT, 8)).pack(side="left")
         self.history_box = ttk.Combobox(hist_row, textvariable=self.history_var, state="readonly", width=12, values=())
         self.history_box.pack(side="left", fill="x", expand=True, padx=(6, 0))
@@ -2325,6 +2373,9 @@ class DesktopApp:
         self.history_count_var.set(f"历史 {len(entries)}/{HISTORY_LIMIT}")
 
     def history_load_selected(self) -> None:
+        if self._recording:
+            self._set_status("正在录音，请先停止或取消录音后再载入历史样本。")
+            return
         index = self.history_box.current()
         if index < 0 or index >= len(self._history_paths):
             return
@@ -2433,6 +2484,9 @@ class DesktopApp:
 
     def _enable_drag_drop(self) -> None:
         def handle(paths) -> None:
+            if self._recording:
+                self._set_status("正在录音，请先停止或取消录音后再拖入音频。")
+                return
             parsed = paths if paths and isinstance(paths[0], Path) else parse_drop_payload(paths)
             chosen = first_supported_audio(parsed)
             if chosen is None:
@@ -2455,14 +2509,206 @@ class DesktopApp:
             klass = ""
         if klass in {"Entry", "TEntry", "TCombobox", "Text"}:
             return None
-        if self.result is None:
+        if self._recording or self.result is None:
             return None
         self.toggle_playback()
         return "break"
 
+    # -- 录音 ------------------------------------------------------------
+
+    def toggle_recording(self) -> None:
+        if self._recording:
+            self.stop_recording()
+        else:
+            self.start_recording()
+
+    def _draw_record_level(self) -> None:
+        canvas = getattr(self, "record_level_canvas", None)
+        if canvas is None:
+            return
+        try:
+            canvas.delete("all")
+            width = max(1, canvas.winfo_width())
+            height = max(1, canvas.winfo_height())
+        except tk.TclError:
+            return
+        mode = normalize_play_mode(self.mode_var.get()) or DEFAULT_INSTRUMENT
+        track = METER_TRACK_ACOUSTIC if mode == "acoustic" else METER_TRACK
+        canvas.create_rectangle(0, 0, width, height, fill=track, outline="")
+        level = max(0.0, min(1.0, float(self._record_level or 0.0)))
+        fill_w = int(round(width * level))
+        if fill_w > 0:
+            color = "#ff7a7a" if level >= 0.92 else self._mode_accent()
+            canvas.create_rectangle(0, 0, fill_w, height, fill=color, outline="")
+
+    def _show_record_panel(self, visible: bool) -> None:
+        panel = getattr(self, "record_panel", None)
+        if panel is None:
+            return
+        if visible:
+            if not panel.winfo_manager():
+                anchor = getattr(self, "_history_row", None)
+                if anchor is not None and anchor.winfo_manager():
+                    panel.pack(fill="x", pady=(6, 0), before=anchor)
+                else:
+                    panel.pack(fill="x", pady=(6, 0))
+        elif panel.winfo_manager():
+            panel.pack_forget()
+
+    def _cancel_record_tick(self) -> None:
+        handle = getattr(self, "_record_tick_after", None)
+        if handle is not None:
+            try:
+                self.root.after_cancel(handle)
+            except (tk.TclError, ValueError):
+                pass
+            self._record_tick_after = None
+
+    def _reset_record_ui(self) -> None:
+        self._cancel_record_tick()
+        self._recording = False
+        self._record_level = 0.0
+        self.record_status_var.set("")
+        self._show_record_panel(False)
+        self._draw_record_level()
+        if hasattr(self, "record_btn"):
+            self.record_btn.configure(text="● 录音", style="Ghost.TButton")
+        self._update_action_state()
+
+    def _on_record_auto_stop(self) -> None:
+        self._post_ui(lambda: self.stop_recording() if self._recording else None)
+
+    def _on_record_error(self, message: str) -> None:
+        self._post_ui(lambda text=message: self._handle_record_error(text))
+
+    def _handle_record_error(self, message: str) -> None:
+        recorder = self._recorder
+        self._recorder = None
+        if recorder is not None:
+            try:
+                recorder.cancel()
+            except Exception:
+                pass
+        self._reset_record_ui()
+        detail = str(message or "未知录音错误").strip()
+        self._set_status("录音失败：" + detail)
+        self._set_hint("录音失败")
+        if not self._closed:
+            messagebox.showerror("录音失败", detail, parent=self.root)
+
+    def _on_record_tick(self) -> None:
+        self._record_tick_after = None
+        if not self._recording or self._recorder is None:
+            return
+        elapsed = float(getattr(self._recorder, "elapsed_s", 0.0))
+        level = float(getattr(self._recorder, "current_level", 0.0))
+        self._record_level = level
+        label = format_duration(elapsed)
+        self.record_btn.configure(text=f"■ 停止 {label}")
+        self.record_status_var.set(f"录音中 {label} · 音量 {int(round(level * 100))}%（最长 5 分钟）")
+        self._draw_record_level()
+        if not self._closed and self._recording:
+            try:
+                self._record_tick_after = self.root.after(100, self._on_record_tick)
+            except tk.TclError:
+                self._record_tick_after = None
+
+    def start_recording(self) -> None:
+        if self._recording:
+            return
+        if self.busy:
+            self._set_status("正在分析中，请稍候再开始录音。")
+            return
+        supported, reason = recording_support()
+        if not supported:
+            self._set_status("无法录音：" + reason)
+            messagebox.showerror("无法录音", reason, parent=self.root)
+            return
+        self._stop_playback()
+        recorder = create_recorder(
+            on_auto_stop=self._on_record_auto_stop,
+            on_error=self._on_record_error,
+        )
+        try:
+            recorder.start()
+        except Exception as exc:  # noqa: BLE001
+            try:
+                recorder.cancel()
+            except Exception:
+                pass
+            detail = str(exc).strip() or "无法打开麦克风。"
+            self._set_status("录音失败：" + detail)
+            messagebox.showerror("录音失败", detail, parent=self.root)
+            return
+        self._recorder = recorder
+        self._recording = True
+        self._record_level = 0.0
+        self.record_btn.configure(text="■ 停止 0.0 s", style="Record.TButton")
+        self.record_status_var.set("录音中 0.0 s · 音量 0%（最长 5 分钟）")
+        self._show_record_panel(True)
+        self._draw_record_level()
+        self._update_action_state()
+        self._set_status("正在录音…再次点击「停止」结束并自动分析，或点「取消」丢弃。")
+        self._set_hint("录音中…")
+        self._cancel_record_tick()
+        try:
+            self._record_tick_after = self.root.after(100, self._on_record_tick)
+        except tk.TclError:
+            self._record_tick_after = None
+
+    def stop_recording(self) -> None:
+        recorder = self._recorder
+        if not self._recording or recorder is None:
+            self._reset_record_ui()
+            return
+        self._recorder = None
+        self._reset_record_ui()
+        if not self._record_temp_dir:
+            self._record_temp_dir = tempfile.mkdtemp(prefix="guitartab-rec-")
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        target = Path(self._record_temp_dir) / f"录音_{stamp}.wav"
+        try:
+            info = recorder.stop(target)
+        except RecorderError as exc:
+            detail = str(exc).strip() or "录音失败。"
+            self._set_status("录音失败：" + detail)
+            self._set_hint("录音失败")
+            messagebox.showerror("录音失败", detail, parent=self.root)
+            return
+        except Exception as exc:  # noqa: BLE001
+            detail = str(exc).strip() or "保存录音失败。"
+            self._set_status("录音失败：" + detail)
+            self._set_hint("录音失败")
+            messagebox.showerror("录音失败", detail, parent=self.root)
+            return
+        max_peak = float(info.get("max_peak", 0.0))
+        duration = float(info.get("duration", 0.0))
+        self.load_path(target, auto_analyze=True, remember=True)
+        if max_peak < 0.002:
+            self._set_status(
+                f"录音完成（{format_duration(duration)}），但音量极低（接近静音），请检查麦克风输入音量或是否静音。"
+            )
+        else:
+            self._set_status(f"录音完成（{format_duration(duration)}），正在自动分析…")
+
+    def cancel_recording(self) -> None:
+        recorder = self._recorder
+        self._recorder = None
+        if recorder is not None:
+            try:
+                recorder.cancel()
+            except Exception:
+                pass
+        self._reset_record_ui()
+        self._set_status("已取消本次录音。")
+        self._set_hint("已取消录音")
+
     # -- 文件与参数 ------------------------------------------------------
 
     def choose_file(self) -> None:
+        if self._recording:
+            self._set_status("正在录音，请先停止或取消录音后再选择文件。")
+            return
         path = filedialog.askopenfilename(
             title="选择音频文件",
             filetypes=[
@@ -2474,6 +2720,9 @@ class DesktopApp:
             self.load_path(Path(path))
 
     def load_demo(self) -> None:
+        if self._recording:
+            self._set_status("正在录音，请先停止或取消录音后再载入示例。")
+            return
         instrument_key = dict(INSTRUMENT_ITEMS).get(self.instrument_var.get(), DEFAULT_INSTRUMENT)
         path = resolve_demo_path(instrument=instrument_key)
         if path is None:
@@ -2554,6 +2803,9 @@ class DesktopApp:
     # -- 分析 ------------------------------------------------------------
 
     def start_analysis(self) -> None:
+        if self._recording:
+            self._set_status("正在录音，请先停止或取消录音后再分析。")
+            return
         if self.busy or self.audio_path is None:
             return
         try:
@@ -3308,12 +3560,18 @@ class DesktopApp:
 
     def _update_action_state(self) -> None:
         has_audio = self.audio_path is not None
+        recording = bool(getattr(self, "_recording", False))
         current = normalize_play_mode(self.mode_var.get()) or DEFAULT_INSTRUMENT
-        result_ok = self.result is not None and result_instrument(self.result) == current and not self.busy
+        result_ok = self.result is not None and result_instrument(self.result) == current and not self.busy and not recording
         effects = ((self.result or {}).get("analysis") or {}).get("effects") or {}
-        self.analyze_btn.configure(state="normal" if has_audio and not self.busy else "disabled")
-        self.open_btn.configure(state="disabled" if self.busy else "normal")
-        self.demo_btn.configure(state="disabled" if self.busy else "normal")
+        self.analyze_btn.configure(state="normal" if has_audio and not self.busy and not recording else "disabled")
+        self.open_btn.configure(state="disabled" if (self.busy or recording) else "normal")
+        self.demo_btn.configure(state="disabled" if (self.busy or recording) else "normal")
+        if hasattr(self, "record_btn"):
+            self.record_btn.configure(state="disabled" if (self.busy and not recording) else "normal")
+        if hasattr(self, "history_load_btn"):
+            has_history = bool(getattr(self, "history_entries", []))
+            self.history_load_btn.configure(state="disabled" if (self.busy or recording or not has_history) else "normal")
         self.play_btn.configure(state="normal" if result_ok else "disabled")
         if hasattr(self, "copy_btn"):
             self.copy_btn.configure(state="normal" if result_ok else "disabled")
@@ -3361,7 +3619,7 @@ class DesktopApp:
 
     def on_close(self) -> None:
         self._closed = True
-        for attr in ("_ui_poll_after", "_repaint_after", "_repaint_watchdog_after"):
+        for attr in ("_ui_poll_after", "_repaint_after", "_repaint_watchdog_after", "_record_tick_after"):
             after_id = getattr(self, attr, None)
             if after_id is not None:
                 try:
@@ -3369,7 +3627,17 @@ class DesktopApp:
                 except (tk.TclError, ValueError):
                     pass
                 setattr(self, attr, None)
+        if self._recorder is not None:
+            try:
+                self._recorder.cancel()
+            except Exception:
+                pass
+            self._recorder = None
+        self._recording = False
         self._stop_playback()
+        if self._record_temp_dir:
+            shutil.rmtree(self._record_temp_dir, ignore_errors=True)
+            self._record_temp_dir = None
         if self._temp_playback:
             try:
                 os.unlink(self._temp_playback)

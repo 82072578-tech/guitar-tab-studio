@@ -90,6 +90,7 @@ class LauncherScriptsTest(unittest.TestCase):
             ROOT / "start.sh",
             ROOT / "start-mobile.sh",
             ROOT / "backend" / "audio_io.py",
+            ROOT / "backend" / "mic_record.py",
             ROOT / "desktop.py",
             ROOT / "android" / "build_apk.ps1",
             ROOT / "android" / "tools" / "make_icons.py",

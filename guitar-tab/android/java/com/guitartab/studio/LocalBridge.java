@@ -25,9 +25,9 @@ import java.nio.charset.StandardCharsets;
  */
 public final class LocalBridge {
 
-    private final Activity activity;
+    private final MainActivity activity;
 
-    LocalBridge(Activity activity) {
+    LocalBridge(MainActivity activity) {
         this.activity = activity;
     }
 
@@ -112,7 +112,32 @@ public final class LocalBridge {
 
     @JavascriptInterface
     public String appInfo() {
-        return "GuitarTabStudio/2.8 offline";
+        return "GuitarTabStudio/2.9 offline";
+    }
+
+    @JavascriptInterface
+    public void startNativeRecord() {
+        activity.startNativeRecordFromJs();
+    }
+
+    @JavascriptInterface
+    public void stopNativeRecord() {
+        activity.stopNativeRecordFromJs();
+    }
+
+    @JavascriptInterface
+    public void cancelNativeRecord() {
+        activity.cancelNativeRecordFromJs();
+    }
+
+    @JavascriptInterface
+    public double getNativeRecordLevel() {
+        return activity.getNativeRecordLevel();
+    }
+
+    @JavascriptInterface
+    public boolean isNativeRecording() {
+        return activity.isNativeRecording();
     }
 
     private String writeToDownloads(String name, byte[] payload) throws IOException {

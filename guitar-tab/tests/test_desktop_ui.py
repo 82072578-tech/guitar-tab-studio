@@ -705,6 +705,30 @@ class SingleInstanceAndStabilityTest(unittest.TestCase):
         ):
             self.assertIn(token, source, token)
 
+    def test_desktop_recording_wiring_and_thread_safety(self) -> None:
+        import inspect
+
+        source = inspect.getsource(desktop.DesktopApp)
+        for token in (
+            "def toggle_recording(",
+            "def start_recording(",
+            "def stop_recording(",
+            "def cancel_recording(",
+            "def _on_record_auto_stop(",
+            "def _on_record_error(",
+            "self.record_btn",
+            "self.record_panel",
+            "self.record_level_canvas",
+            "recording_support(",
+            "create_recorder(",
+        ):
+            self.assertIn(token, source, token)
+        callback_source = inspect.getsource(desktop.DesktopApp._on_record_auto_stop) + inspect.getsource(
+            desktop.DesktopApp._on_record_error
+        )
+        self.assertNotIn("self.root.after", callback_source)
+        self.assertIn("self._post_ui(", callback_source)
+
 
 if __name__ == "__main__":
     unittest.main()

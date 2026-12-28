@@ -905,6 +905,7 @@ v1 完成需同时满足：
 | **v1.3.3** | 2026-12-20 | 底噪抑制与桌面播放联动（§25）：导入/录音后按需抑制工频哼声与宽带底噪；桌面试听联动波形/音符/TAB/指板；桌面拖放导入与 JSON 导出 | 用户要求优化网页与桌面实际功能 |
 | **v1.3.4** | 2026-12-21 | 同步上游 `6904e83`（v1.3.1–v1.3.3）到开发/发布/安装三处；修复 Windows 桌面拖放 WndProc 64 位 ctypes 签名（黑屏/崩溃）；离线 `BACKEND_FILES` 与 `stage_www.ps1` 补 `denoise.py`；重建安卓 APK 2.7/versionCode 9（10,997,116 字节，SHA-256 `c32b63ae...`，34 个 www 条目），删除旧 2.6 APK 并重装桌面版；全量 349 项测试通过（详见 §26） | 用户要求“检查更新，若未更新，则更新”，并明确“可删除旧版，再安装新版” |
 | **v1.3.5** | 2026-12-21 | 桌面界面稳定性与单实例（§27）：`desktop.py` 增加单实例锁（Windows 互斥体/POSIX 文件锁）+ 聚焦已有窗口、线程安全 UI 回调队列、分析/波形过期结果丢弃、Windows 原生强制重绘与 3.5 秒空闲重绘 watchdog、窗口映射/恢复/焦点/配置事件重绘；安卓 `MainActivity` 增加 `launchMode=singleTask` 与 `onNewIntent`；全量 355 项通过；APK 2.8/versionCode 10（10,997,116 字节，SHA-256 `55538f34...`，34 个 www 条目，`launchMode=2`），旧 2.7 APK 删除（详见 §27） | 用户要求“优化界面稳定性（出现部分黑屏），并检查为何可以双开，并优化” |
+| **v1.3.6** | 2026-12-28 | 语音 / 麦克风录音输入审查修复与三端升级（§28）：Web 端改用 Web Audio PCM 16-bit WAV 优先（`MediaRecorder` 兜底），修复 `recordExtension`、`recordPending` 竞态、录音时文件导入/模式切换冲突、麦克风断开/离开页面清理、`setBusy` 禁用策略与实时音量电平条/取消/低音量提醒；`offline.js` 支持 `WAVE_FORMAT_EXTENSIBLE`（`0xFFFE`）、`0xFFFFFFFF` 流式 chunk 裁剪、`AudioContext.resume()` 与纯 JS 线性重采样回退；后端补齐 `.webm` MIME 与过短/过长 `AudioDecodeError` 中文细分；新增纯标准库跨平台桌面录音 `backend/mic_record.py` 并接入 `desktop.py`；安卓新增原生 `NativeAudioRecorder`（直出 WAV）、补 `MODIFY_AUDIO_SETTINGS` 权限与 `onPermissionRequestCanceled`，升至 APK 2.9/versionCode 11（11,009,404 字节，SHA-256 `18f67c5b...`），旧 2.8 APK 删除；全量 370 项通过（详见 §28） | 用户要求“检查语音输入功能，并修复更新” |
 | 待定 | — | basic-pitch 是否作为增强引擎实现 | 本机时间盒内 TensorFlow 安装未完成，待 captain 决定是否新增任务 |
 
 **关键决策记录**
@@ -1305,3 +1306,42 @@ guitar-tab\py.cmd desktop.py assets\demo_riff.wav --screenshot artifacts\desktop
 ### 27.4 非目标
 
 - 不修改上游 v1.3.1–v1.3.4 的算法、JSON 键集合、PDF 格式与 HTTP 路由；不做 Android 真机/模拟器安装测试；不做多窗口并行实例。
+
+---
+
+## 28. 本地增量：语音 / 麦克风录音输入修复与三端升级（v1.3.6，向后兼容）
+
+> 本章在 v1.3.5 基础上追加。不改动转写输出 JSON 键集合与既有 HTTP 路由。
+
+### 28.1 网页与离线解码（`frontend/index.html`、`styles.css`、`app.js`、`offline.js`）
+
+- **主路径升级为 PCM WAV**：浏览器录音优先使用 Web Audio（`MediaStreamAudioSourceNode -> ScriptProcessorNode(4096, 1, 1) -> GainNode(0)`）采集并编码 16-bit 单声道 WAV（`encodePcmWav`），免去后端 `ffmpeg` 依赖并避免 Chromium `MediaRecorder` WebM 缺少时长头与有损 Opus 压缩；采样率 > 48 kHz 时按整数倍降采样，体积上限 60 MB，失败或不支持时自动回退 `MediaRecorder`。
+- **缺陷修复**：`recordExtension` 按真实 MIME 映射 `wav`/`webm`/`m4a`/`ogg`/`mp3`/`flac`；`MediaRecorder` 在 `stop` 时读取实时 `recorder.mimeType` 并兼容 `start(250)` 回退 `start()`；新增 `recordPending` 锁防止双击权限弹窗泄漏轨道；`setBusy` 期间禁用录音按钮；录音/请求权限期间拦截文件上传、拖放、示例、历史载入、分析与模式切换；开始录音时自动暂停 `<audio>`；监听音轨 `ended`（麦克风拔出保留已录部分并自动分析）与 `pagehide` 清理。
+- **交互增强**：将 `#record-status` 上移至 `.upload-actions` 正下方的 `#record-panel` 内，新增实时音量电平条（`#record-meter` / `#record-meter-bar` / `#record-level`）、取消按钮（`#btn-record-cancel`）与接近静音提醒（峰值 < 0.002）。
+- **离线解码加固（`offline.js`）**：`decodeWav` 支持 `WAVE_FORMAT_EXTENSIBLE`（`0xFFFE`）与 `0xFFFFFFFF` 流式 chunk 裁剪；`decodeWithWebAudio` 在 `suspended` 状态下自动 `resume()` 并给出可读中文失败提示；`OfflineAudioContext` 缺失或异常时回退纯 JS `resampleLinear`。
+
+### 28.2 后端错误细分（`backend/app.py`）
+
+- `_STATIC_MIME` 补齐 `".webm": "audio/webm"`。
+- `_transcribe` 捕获 `AudioDecodeError` 时细分「过短（< 0.05 秒）」与「过长（> 600 秒）」中文提示，仍不泄露临时目录路径，其余损坏音频维持原通用提示。
+
+### 28.3 桌面端麦克风录音（`backend/mic_record.py`、`desktop.py`）
+
+- 新增纯标准库模块 `backend/mic_record.py`：Windows 端通过 `winmm.dll` + `CALLBACK_EVENT`（`_pack_ = 1` 结构体与显式 `argtypes`/`restype`，禁止 `CALLBACK_FUNCTION`）采集 16-bit 单声道 WAV，支持 22050 → 44100 → 48000 Hz 自动回退；macOS 使用 `ffmpeg -f avfoundation`；Linux 使用 `arecord` 或 `ffmpeg -f pulse`。
+- `desktop.py` 顶栏新增「● 录音」按钮与隐藏式录音状态面板（实时电平条 + 取消按钮，空闲时不改变原布局）；录音完成后写入临时目录并经 `load_path(..., auto_analyze=True, remember=True)` 加入样本历史并自动分析；所有后台回调经 `_post_ui` 回到主线程。
+
+### 28.4 安卓原生录音（`guitar-tab/android/`，APK 2.9）
+
+- `AndroidManifest.xml` 新增 `android.permission.MODIFY_AUDIO_SETTINGS`，版本升至 `versionCode="11"` / `versionName="2.9"`。
+- 新增 `NativeAudioRecorder.java`（Android `AudioRecord` 直出 16-bit 单声道 WAV，依次尝试 22050/44100/48000/16000 Hz，支持实时电平、5 分钟 / 60 MB 上限与自动清理）；`AssetServer.java` 仅只读提供当前 `/_recording/<token>.wav`；`LocalBridge.java` 暴露 `startNativeRecord` / `stopNativeRecord` / `cancelNativeRecord` / `getNativeRecordLevel` / `isNativeRecording` 并更新 `appInfo()` 为 `GuitarTabStudio/2.9 offline`。
+- `MainActivity.java` 修复 `onPermissionRequest`（仅授予 `RESOURCE_AUDIO_CAPTURE`、拒绝被覆盖的旧请求并捕获 `IllegalStateException`）、实现 `onPermissionRequestCanceled`、将 `setMediaPlaybackRequiresUserGesture` 设为 `false`，并在 `onDestroy` 释放录音器与待处理回调。
+- 产物：`dist/GuitarTabStudio-android-2.9-offline.apk`（**11,009,404 字节**，SHA-256 `18f67c5b3dbe77bcf2f9b08f7bdb6aef28af301112b9d05de679afc2b8080a22`，debug v2/v3，45 条目 / www 34 条目，`launchMode=2`）；旧 `2.8` APK 已删除；独立 UI 包同步刷新（`704,760` 字节，SHA-256 `0aa042b96da3faf61e95a6e440de1b6a7ae213327378de07794b7c442e1f0b48`）。
+
+### 28.5 测试与验收
+
+- 新增 `tests/test_mic_record.py`（11 项），扩充 `tests/test_api.py`（+2 项）、`tests/test_desktop_ui.py`（+1 项）、`tests/test_ui_static.py`（+1 项）并更新 `tests/test_frontend_contract.py`、`tests/test_portability.py`。
+- 全量 **370 项**测试通过（Windows、Python 3.15.2、numpy 2.5.4）；`node --check` 与 `encodePcmWav` / `decodeWav` / `recordExtension` / `resampleLinear` Node 校验通过；`py_compile` 通过；`aapt2` 与 `apksigner` 静态校验通过（无真机/模拟器安装测试）。
+
+### 28.6 非目标
+
+- 本次「语音输入」面向吉他音频的麦克风录音输入，不包含语音转文字（ASR）或语音指令控制；不做实时流式边录边转写。

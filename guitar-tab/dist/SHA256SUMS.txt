@@ -1,1 +1,1 @@
-3fe866edbc9be6209cda67a2b22ae2edebb56a4e153add6adf6294b0cdd28234  GuitarTabStudio-android-2.8-offline.apk
+18f67c5b3dbe77bcf2f9b08f7bdb6aef28af301112b9d05de679afc2b8080a22  GuitarTabStudio-android-2.9-offline.apk

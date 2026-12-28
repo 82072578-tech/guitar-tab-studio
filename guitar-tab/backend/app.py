@@ -106,6 +106,7 @@ _STATIC_MIME: dict[str, str] = {
     ".flac": "audio/flac",
     ".ogg": "audio/ogg",
     ".m4a": "audio/mp4",
+    ".webm": "audio/webm",
 }
 
 _JSON_TYPE = "application/json; charset=utf-8"
@@ -627,8 +628,13 @@ class _GuitarTabHandler(http.server.BaseHTTPRequestHandler):
             return
         except AudioDecodeError as exc:
             _log_error(f"音频解码失败：{exc}")
+            detail = str(exc)
             if suffix != ".wav" and ffmpeg_path() is None:
                 self._fail(_ffmpeg_missing(), close=True)
+            elif "过短" in detail:
+                self._fail(_invalid_audio("音频过短（不足 0.05 秒），请延长录音后重试"), close=True)
+            elif "过长" in detail:
+                self._fail(_invalid_audio("音频过长（超过 600 秒上限），请裁剪后重试"), close=True)
             else:
                 self._fail(_invalid_audio(), close=True)
             return

@@ -813,7 +813,7 @@ class ApiTest(unittest.TestCase):
             )
 
         analysis = payload["analysis"]
-        self.assertEqual(set(analysis), {"chords", "effects"})
+        self.assertEqual(set(analysis), {"chords", "effects", "techniques"})
         chords = analysis["chords"]
         self.assertEqual(chords["method"], "chroma-template-v1")
         self.assertIsInstance(chords["available"], bool)
@@ -862,6 +862,25 @@ class ApiTest(unittest.TestCase):
             [item["key"] for item in effects["chain"]],
             ["noise_gate", "compression", "drive", "tone", "delay", "reverb"],
         )
+
+        tech = analysis["techniques"]
+        self.assertEqual(
+            set(tech),
+            {
+                "available",
+                "method",
+                "summary",
+                "counts",
+                "position_summary",
+                "events",
+                "transitions",
+                "annotated_ascii",
+                "warnings",
+            },
+        )
+        self.assertIsInstance(tech["available"], bool)
+        self.assertEqual(tech["method"], "contour-fingering-v1")
+        self.assertEqual(len(tech["annotated_ascii"]), 6)
 
     def test_transcribe_30s_under_15s(self) -> None:
         before = _temp_dirs()
@@ -979,6 +998,34 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(payload["meta"]["note_count"], 0)
         self.assertTrue(payload["meta"]["warnings"])
         self.assertEqual(len(payload["tab"]["ascii"]), 6)
+
+    def test_wav_upload_succeeds_without_ffmpeg(self) -> None:
+        with mock.patch("backend.audio_io.ffmpeg_path", return_value=None), mock.patch.object(
+            backend_app, "ffmpeg_path", return_value=None
+        ):
+            status, _, body = self._post_audio({"filename": "mic_take.wav"}, self.wav_4s_bytes)
+        self.assertEqual(status, 200, body[:300])
+        payload = self._json(body)
+        self.assertTrue(payload["ok"])
+        self.assertGreater(len(payload["notes"]), 0)
+
+    def test_too_short_wav_returns_400_with_specific_message(self) -> None:
+        before = _temp_dirs()
+        tiny = np.zeros(200, dtype=np.float64)
+        pcm = np.round(tiny * 32767.0).astype("<i2")
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as handle:
+            handle.setnchannels(1)
+            handle.setsampwidth(2)
+            handle.setframerate(SR)
+            handle.writeframes(pcm.tobytes())
+        status, _, body = self._post_audio({"filename": "tiny.wav"}, buffer.getvalue())
+        self.assertEqual(status, 400)
+        payload = self._json(body)
+        self.assertEqual(payload["error"]["code"], "INVALID_AUDIO")
+        self.assertIn("过短", payload["error"]["message"])
+        self.assertNotIn(b"guitartab-", body)
+        self.assertEqual(_temp_dirs() - before, set())
 
     # -- 安全与清理 ------------------------------------------------------
 

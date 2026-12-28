@@ -932,7 +932,7 @@ def _segments_to_notes(
     return notes
 
 
-def extract_notes(
+def extract_notes_with_contour(
     samples: np.ndarray,
     sr: int = SR,
     frame: int = FRAME,
@@ -942,13 +942,8 @@ def extract_notes(
     threshold: float = YIN_THRESHOLD,
     min_note_duration: float = MIN_NOTE_DURATION,
     max_midi: int = MAX_MIDI,
-) -> list[dict]:
-    """从单声部音频提取音符列表（SPEC §4.3 / §5.2 / §2.1）。
-
-    返回 ``[{"start", "duration", "midi", "velocity", "confidence"}, ...]``：
-    时间单位秒、按 ``start`` 严格升序、互不重叠；``midi``/``velocity`` 为 int，
-    ``start``/``duration``/``confidence`` 为 float。
-    """
+) -> tuple[list[dict], dict[str, np.ndarray]]:
+    """提取单声部音符列表，并同时返回帧级音高轮廓供技巧分析复用。"""
     if not np.isfinite(min_note_duration) or float(min_note_duration) <= 0.0:
         raise ValueError("min_note_duration 必须为正数")
     if (
@@ -972,7 +967,7 @@ def extract_notes(
     confidence = tracked["confidence"]
     rms = tracked["rms"]
     if times.size == 0:
-        return []
+        return [], tracked
 
     midi = _midi_from_freq(freqs)
     valid = (
@@ -983,7 +978,7 @@ def extract_notes(
     )
     segments = _build_segments(valid, midi)
     if not segments:
-        return []
+        return [], tracked
 
     frame_duration = int(hop) / float(sr)
     segments = _merge_same_pitch(segments, frame_duration)
@@ -1018,7 +1013,7 @@ def extract_notes(
         int(sr),
         float(min_note_duration),
     )
-    return _segments_to_notes(
+    notes = _segments_to_notes(
         segments,
         midi,
         times,
@@ -1029,3 +1024,35 @@ def extract_notes(
         float(min_note_duration),
         int(max_midi),
     )
+    return notes, tracked
+
+
+def extract_notes(
+    samples: np.ndarray,
+    sr: int = SR,
+    frame: int = FRAME,
+    hop: int = HOP,
+    fmin: float = FMIN,
+    fmax: float = FMAX,
+    threshold: float = YIN_THRESHOLD,
+    min_note_duration: float = MIN_NOTE_DURATION,
+    max_midi: int = MAX_MIDI,
+) -> list[dict]:
+    """从单声部音频提取音符列表（SPEC §4.3 / §5.2 / §2.1）。
+
+    返回 ``[{"start", "duration", "midi", "velocity", "confidence"}, ...]``：
+    时间单位秒、按 ``start`` 严格升序、互不重叠；``midi``/``velocity`` 为 int，
+    ``start``/``duration``/``confidence`` 为 float。
+    """
+    notes, _tracked = extract_notes_with_contour(
+        samples,
+        sr=sr,
+        frame=frame,
+        hop=hop,
+        fmin=fmin,
+        fmax=fmax,
+        threshold=threshold,
+        min_note_duration=min_note_duration,
+        max_midi=max_midi,
+    )
+    return notes

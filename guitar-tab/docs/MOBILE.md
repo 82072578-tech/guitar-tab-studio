@@ -9,7 +9,7 @@
 |---|---|
 | 响应式布局 | 手机单列：上传 → 参数 → 状态 → 播放 → 结果 → 波形 → TAB → 指板；TAB/指板/表格横向滚动 |
 | 上传音频 | `wav / mp3 / flac / m4a / ogg / webm`，单文件 ≤ 64 MB |
-| 录音上传 | 本机 `localhost` 或 HTTPS 下可网页录音（`webm`/`mp4`），录完自动转写；局域网普通 http 下浏览器禁用麦克风 |
+| 录音上传 | 本机 `localhost` 或 HTTPS 下优先使用 Web Audio 直出 16-bit WAV（无需 `ffmpeg`），`MediaRecorder`（`webm`/`mp4`/`ogg`）自动兜底；带实时音量电平条与取消按钮；局域网普通 http 下浏览器禁用麦克风 |
 | 主屏幕图标 | `manifest.webmanifest` + 192/512/maskable/Apple Touch 图标，可“添加到主屏幕” |
 | 结果查看 | 统计卡、波形、音符表、六线 ASCII TAB、指板图、当前音符高亮、进度跳转 |
 | 导出 | 复制 TAB、下载 TXT、下载 JSON（手机浏览器下载到“下载”目录） |
@@ -66,13 +66,14 @@ guitar-tab\py.cmd run.py --lan
 
 ## 4. 网页录音（麦克风）
 
-页面上的「● 录音」按钮使用 `MediaRecorder`：
+页面上的「● 录音」按钮优先使用 **Web Audio PCM 16-bit WAV** 采集（安卓离线 APK 优先走原生 `AudioRecord`），不支持或失败时自动回退 `MediaRecorder`：
 
-- **可用环境**：电脑本机 `http://127.0.0.1:8765/`、`http://localhost:8765/`，或 HTTPS 部署。
+- **可用环境**：电脑本机 `http://127.0.0.1:8765/`、`http://localhost:8765/`、HTTPS 部署，以及安卓离线 APK。
 - **不可用环境**：手机通过局域网普通 `http://<IP>:8765/` 打开时，浏览器按安全上下文策略禁用麦克风；
   页面会提示“麦克风不可用……请用系统录音后上传”。这不是软件缺陷，是浏览器安全限制。
-- 录音上限 5 分钟；再次点击按钮停止录音，停止后自动生成文件并开始分析。
-- 录音格式按浏览器支持选择：优先 `audio/webm;codecs=opus`，Safari 可能是 `audio/mp4`，扩展名对应 `.webm` / `.m4a`。
+- 录音上限 5 分钟（或 60 MB）；录音期间显示实时音量电平条，支持「取消」丢弃本次录音，再次点击停止后自动生成文件并开始分析；麦克风意外断开时会自动保留并分析已录部分。
+- 接近静音（峰值低于 0.002）会提示检查输入音量或是否静音。
+- 主路径输出标准 `.wav`（无需后端 `ffmpeg`）；回退 `MediaRecorder` 时按真实 MIME 选择扩展名（`.webm` / `.m4a` / `.ogg` / `.mp3` / `.flac`）。
 - 权限被拒绝/没有输入设备/设备被占用时，页面会显示中文原因（可检查地址栏权限、系统麦克风权限）。
 
 ## 5. 添加到主屏幕（PWA）
@@ -117,7 +118,7 @@ TAB 是等宽字符画，窄屏会横向滚动；可横屏、双指缩放，或�
 
 ## 8. 测试与验收记录
 
-- 全量自动化：`guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab -p "test_*.py" -v`（当前 241 项）。
+- 全量自动化：`guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab -p "test_*.py" -v`（当前 370 项）。
 - 移动端专项：
   - `tests/test_ui_static.py`：manifest/图标/meta/按钮/录音与 webm 契约；
   - `tests/test_api.py::test_webm_upload_200`：webm 经 ffmpeg 解码后完整转写。

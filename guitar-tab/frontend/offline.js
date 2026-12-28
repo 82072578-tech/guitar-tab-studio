@@ -18,6 +18,7 @@
     'onset.py',
     'pitch.py',
     'tab.py',
+    'techniques.py',
     'chords.py',
     'effects.py',
     'pipeline.py',
@@ -92,8 +93,12 @@
       var size = view.getUint32(offset + 4, true);
       var body = offset + 8;
       if (id === 0x666d7420 && body + 16 <= buffer.byteLength) {
+        var formatTag = view.getUint16(body, true);
+        if (formatTag === 0xfffe && size >= 40 && body + 26 <= buffer.byteLength) {
+          formatTag = view.getUint16(body + 24, true);
+        }
         fmt = {
-          format: view.getUint16(body, true),
+          format: formatTag,
           channels: view.getUint16(body + 2, true),
           sampleRate: view.getUint32(body + 4, true),
           blockAlign: view.getUint16(body + 12, true),
@@ -101,11 +106,15 @@
         };
       } else if (id === 0x64617461) {
         dataOffset = body;
-        dataSize = Math.min(size, buffer.byteLength - body);
+        var avail = Math.max(0, buffer.byteLength - body);
+        dataSize = (size === 0xffffffff || size > avail) ? avail : size;
       }
       offset = body + size + (size % 2);
+      if (size === 0xffffffff) break;
     }
-    if (!fmt || dataOffset < 0 || fmt.blockAlign <= 0) throw new Error('WAV 缺少 fmt/data');
+    if (!fmt || dataOffset < 0 || fmt.blockAlign <= 0 || fmt.channels <= 0 || fmt.sampleRate <= 0 || fmt.bits <= 0) {
+      throw new Error('WAV 缺少 fmt/data');
+    }
     var frames = Math.floor(dataSize / fmt.blockAlign);
     if (frames <= 0) throw new Error('WAV 没有采样');
     var out = new Float32Array(frames);
@@ -147,7 +156,19 @@
 
   async function decodeWithWebAudio(buffer) {
     var context = getAudioContext();
-    var decoded = await context.decodeAudioData(buffer.slice(0));
+    if (context.state === 'suspended' && typeof context.resume === 'function') {
+      try {
+        await context.resume();
+      } catch (resumeError) {
+        /* 部分浏览器允许在 suspended 状态继续解码 */
+      }
+    }
+    var decoded;
+    try {
+      decoded = await context.decodeAudioData(buffer.slice(0));
+    } catch (decodeError) {
+      throw new Error('音频解码失败：当前浏览器无法解析该音频格式，请尝试上传 WAV / MP3 或使用内置录音。');
+    }
     var channels = decoded.numberOfChannels;
     var length = decoded.length;
     var out = new Float32Array(length);
@@ -161,33 +182,72 @@
     return { sampleRate: decoded.sampleRate, samples: out };
   }
 
+  function resampleLinear(samples, srcSr, dstSr) {
+    if (!samples || !samples.length || srcSr === dstSr) return samples;
+    var ratio = srcSr / dstSr;
+    var src = samples;
+    if (ratio > 1.05) {
+      var width = Math.max(1, Math.round(ratio));
+      if (width > 1 && samples.length >= width) {
+        var half = Math.floor(width / 2);
+        var filtered = new Float32Array(samples.length);
+        for (var f = 0; f < samples.length; f += 1) {
+          var start = Math.max(0, f - half);
+          var end = Math.min(samples.length, start + width);
+          var sum = 0;
+          for (var k = start; k < end; k += 1) sum += samples[k];
+          filtered[f] = sum / (end - start);
+        }
+        src = filtered;
+      }
+    }
+    var outLength = Math.max(1, Math.round(src.length / ratio));
+    var out = new Float32Array(outLength);
+    var last = src.length - 1;
+    for (var i = 0; i < outLength; i += 1) {
+      var pos = i * ratio;
+      var i0 = Math.floor(pos);
+      if (i0 > last) i0 = last;
+      var i1 = i0 < last ? i0 + 1 : last;
+      var frac = pos - Math.floor(pos);
+      out[i] = src[i0] * (1 - frac) + src[i1] * frac;
+    }
+    return out;
+  }
+
   async function resampleTo22050(audio, onProgress) {
     if (audio.sampleRate === TARGET_SR) return audio.samples;
     onProgress('正在重采样到 ' + TARGET_SR + ' Hz…');
     var length = Math.max(1, Math.round(audio.samples.length * TARGET_SR / audio.sampleRate));
     var OfflineCtor = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-    if (!OfflineCtor) throw new Error('当前 WebView 不支持 OfflineAudioContext');
-    var offline = new OfflineCtor(1, length, TARGET_SR);
-    var sourceBuffer;
-    if (typeof AudioBuffer === 'function') {
-      sourceBuffer = new AudioBuffer({
-        length: audio.samples.length,
-        sampleRate: audio.sampleRate,
-        numberOfChannels: 1,
-      });
-    } else {
-      var tmpCtor = window.AudioContext || window.webkitAudioContext;
-      var tmp = new tmpCtor({ sampleRate: audio.sampleRate });
-      sourceBuffer = tmp.createBuffer(1, audio.samples.length, audio.sampleRate);
-      tmp.close();
+    if (!OfflineCtor) {
+      return resampleLinear(audio.samples, audio.sampleRate, TARGET_SR);
     }
-    sourceBuffer.getChannelData(0).set(audio.samples);
-    var source = offline.createBufferSource();
-    source.buffer = sourceBuffer;
-    source.connect(offline.destination);
-    source.start();
-    var rendered = await offline.startRendering();
-    return rendered.getChannelData(0);
+    try {
+      var offline = new OfflineCtor(1, length, TARGET_SR);
+      var sourceBuffer;
+      if (typeof AudioBuffer === 'function') {
+        sourceBuffer = new AudioBuffer({
+          length: audio.samples.length,
+          sampleRate: audio.sampleRate,
+          numberOfChannels: 1,
+        });
+      } else {
+        var tmpCtor = window.AudioContext || window.webkitAudioContext;
+        var tmp = new tmpCtor({ sampleRate: audio.sampleRate });
+        sourceBuffer = tmp.createBuffer(1, audio.samples.length, audio.sampleRate);
+        tmp.close();
+      }
+      sourceBuffer.getChannelData(0).set(audio.samples);
+      var source = offline.createBufferSource();
+      source.buffer = sourceBuffer;
+      source.connect(offline.destination);
+      source.start();
+      var rendered = await offline.startRendering();
+      return rendered.getChannelData(0);
+    } catch (offlineError) {
+      return resampleLinear(audio.samples, audio.sampleRate, TARGET_SR);
+    }
   }
 
   async function decodeFile(file, onProgress) {

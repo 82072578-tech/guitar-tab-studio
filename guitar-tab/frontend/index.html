@@ -95,6 +95,19 @@
           <button id="btn-sample" type="button" class="btn btn-ghost" aria-label="载入示例音频并自动分析">载入示例</button>
           <button id="btn-transcribe" type="button" class="btn btn-primary" aria-label="开始分析音频" disabled>开始分析</button>
         </div>
+        <div class="record-panel" id="record-panel" hidden>
+          <div class="record-panel-head">
+            <p class="hint record-status" id="record-status" aria-live="polite" hidden></p>
+            <button id="btn-record-cancel" type="button" class="btn btn-ghost btn-small"
+                    aria-label="取消本次录音" hidden>取消</button>
+          </div>
+          <div class="record-meter-wrap" id="record-meter" hidden>
+            <div class="record-meter-track" aria-hidden="true">
+              <span class="record-meter-bar" id="record-meter-bar"></span>
+            </div>
+            <span class="record-level" id="record-level">音量 —</span>
+          </div>
+        </div>
         <div class="sample-history" id="sample-history">
           <div class="sample-history-head">
             <span class="sample-history-title">样本历史</span>
@@ -103,7 +116,6 @@
           <p class="hint sample-history-empty" id="sample-history-empty">暂无历史样本（最多保存 5 个，仅保存在本机）</p>
           <ul class="sample-history-list" id="sample-history-list" aria-label="最近保存的音频样本"></ul>
         </div>
-        <p class="hint record-status" id="record-status" aria-live="polite" hidden></p>
         <p class="hint" id="upload-hint">选择文件后会自动分析一次；导入或录音后会先做底噪抑制再转写。切换模式会清空旧结果并按当前模式重算。电吉他模式适合拾音或效果器录音，重点看效果器分析与 TAB。</p>
         <p class="hint env-line" id="env-line" role="status" aria-live="polite">正在检测运行环境…</p>
       </section>
@@ -248,12 +260,16 @@
         <div class="card-head">
           <h2>六线 TAB</h2>
           <div class="card-actions">
+            <button id="btn-tab-view" type="button" class="btn btn-ghost btn-small" aria-label="切换技巧标注 TAB 或标准 TAB" aria-pressed="true" disabled>技巧标注</button>
+            <button id="btn-loop-phrase" type="button" class="btn btn-ghost btn-small" aria-label="循环播放当前选中乐句或技巧片段" aria-pressed="false" disabled>循环片段</button>
             <button id="btn-copy" type="button" class="btn btn-ghost btn-small" aria-label="复制六线 TAB 文本" disabled>复制</button>
             <button id="btn-export-txt" type="button" class="btn btn-ghost btn-small" aria-label="导出 TXT 文件" disabled>导出 TXT</button>
             <button id="btn-export-json" type="button" class="btn btn-ghost btn-small" aria-label="导出 JSON 文件" disabled>导出 JSON</button>
             <button id="btn-export-pdf" type="button" class="btn btn-ghost btn-small" aria-label="导出六线 TAB 谱 PDF 文件" disabled>导出 PDF</button>
           </div>
         </div>
+        <div id="technique-bar" class="technique-bar" role="toolbar" aria-label="吉他技巧筛选与指法统计" hidden></div>
+        <div id="fingering-inspector" class="fingering-inspector" role="status" aria-live="polite" hidden></div>
         <div class="tab-scroll" id="tab-scroll">
           <pre id="tab-ascii" class="tab-ascii" aria-label="六线 ASCII TAB"></pre>
         </div>
@@ -306,13 +322,13 @@ E|------------------------------------------------|-----------------------------
         <div class="fretboard-scroll">
           <div id="fretboard" class="fretboard" role="img" aria-label="吉他指板位置图（6 弦 × 0–24 品）"></div>
         </div>
-        <p class="hint">数字 = 推算品位；圆点 = 常用品位标记；高亮 = 当前播放音符。</p>
+        <p class="hint">数字 = 推算品位；角标 = 建议手指（0 空弦、1–4 食→小指）；虚框 = 左手把位框；彩色连线 = 滑音/击勾弦路径；点击已用格可跳转播放，高亮 = 当前播放或选中音符。</p>
       </section>
     </div>
   </main>
 
   <footer class="footer">
-    <span>GuitarTab Studio · SPEC v1.3.5 · 纯本地运行，无外部网络请求</span>
+    <span>GuitarTab Studio · SPEC v1.3.6 · 纯本地运行，无外部网络请求</span>
     <span>快捷键：空格 播放/暂停 · 点击波形 跳转 · 手机请用同一 Wi-Fi 访问局域网地址</span>
   </footer>
 </div>

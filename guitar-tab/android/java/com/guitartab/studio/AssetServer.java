@@ -3,6 +3,8 @@ package com.guitartab.studio;
 import android.content.res.AssetManager;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -24,15 +26,28 @@ import java.util.concurrent.Executors;
 final class AssetServer {
 
     private static final String ASSET_ROOT = "www/";
+    private static final String RECORDING_PREFIX = "/_recording/";
     private static final int WORKERS = 4;
 
     private final AssetManager assets;
     private ServerSocket serverSocket;
     private ExecutorService pool;
     private volatile boolean running;
+    private volatile String activeRecordingToken;
+    private volatile File activeRecordingFile;
 
     AssetServer(AssetManager assets) {
         this.assets = assets;
+    }
+
+    void setRecording(String token, File file) {
+        this.activeRecordingToken = token;
+        this.activeRecordingFile = file;
+    }
+
+    void clearRecording() {
+        this.activeRecordingToken = null;
+        this.activeRecordingFile = null;
     }
 
     /** 启动服务器并返回监听端口；失败抛出 IOException。 */
@@ -124,6 +139,10 @@ final class AssetServer {
             if (fragment >= 0) {
                 path = path.substring(0, fragment);
             }
+            if (path.startsWith(RECORDING_PREFIX)) {
+                serveRecording(socket, method, path);
+                return;
+            }
             String asset = resolveAsset(path);
             byte[] body;
             try {
@@ -147,6 +166,31 @@ final class AssetServer {
                 /* 忽略 */
             }
         }
+    }
+
+    private void serveRecording(Socket socket, String method, String path) throws IOException {
+        String token = activeRecordingToken;
+        File file = activeRecordingFile;
+        String expected = token == null ? null : RECORDING_PREFIX + token + ".wav";
+        if (expected == null || !expected.equals(path) || file == null || !file.isFile()) {
+            respond(socket, 404, "Not Found", "text/plain; charset=utf-8", "Not Found".getBytes("UTF-8"));
+            return;
+        }
+        if ("HEAD".equals(method)) {
+            respondHeadersOnly(socket, 200, "OK", "audio/wav", (int) Math.min(Integer.MAX_VALUE, file.length()));
+            return;
+        }
+        byte[] body;
+        try (FileInputStream stream = new FileInputStream(file);
+             ByteArrayOutputStream buffer = new ByteArrayOutputStream((int) Math.min(1024 * 1024, Math.max(1024, file.length())))) {
+            byte[] chunk = new byte[64 * 1024];
+            int read;
+            while ((read = stream.read(chunk)) > 0) {
+                buffer.write(chunk, 0, read);
+            }
+            body = buffer.toByteArray();
+        }
+        respond(socket, 200, "OK", "audio/wav", body);
     }
 
     private String resolveAsset(String path) throws FileNotFoundException {

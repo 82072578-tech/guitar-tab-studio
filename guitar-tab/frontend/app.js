@@ -120,8 +120,28 @@
   const HINT_BREAK_AFTER = '：，、；。';
   const SAMPLE_HISTORY_LIMIT = 5;
   const SAMPLE_DB_NAME = 'gts-samples';
-  const SAMPLE_DB_VERSION = 1;
+  const SAMPLE_DB_VERSION = 2;
   const SAMPLE_STORE_NAME = 'samples';
+  const SAMPLE_CACHE_MAX_BYTES = 2 * 1024 * 1024;
+  const TECH_META = {
+    hammer_on: { label: '击弦', symbol: 'h', family: 'legato', color: '#3dd6b5' },
+    pull_off: { label: '勾弦', symbol: 'p', family: 'legato', color: '#3dd6b5' },
+    slide_up: { label: '上滑音', symbol: '/', family: 'slide', color: '#ffb45c' },
+    slide_down: { label: '下滑音', symbol: '\\', family: 'slide', color: '#ffb45c' },
+    bend: { label: '推弦', symbol: 'b', family: 'pitch', color: '#ff8577' },
+    vibrato: { label: '揉弦', symbol: '~', family: 'pitch', color: '#b993ff' },
+    palm_mute: { label: '闷音', symbol: 'PM', family: 'articulation', color: '#9fb0c3' },
+  };
+  const TECH_FILTER_ITEMS = [
+    { key: 'all', label: '全部' },
+    { key: 'slide', label: '滑音' },
+    { key: 'hammer_on', label: '击弦' },
+    { key: 'pull_off', label: '勾弦' },
+    { key: 'bend', label: '推弦' },
+    { key: 'vibrato', label: '揉弦' },
+    { key: 'palm_mute', label: '闷音' },
+  ];
+  const FINGER_LABELS = { 0: '空弦', 1: '食指', 2: '中指', 3: '无名指', 4: '小指' };
   let sampleDbPromise = null;
 
   // 调试接口 window.GTS 仅在 `?debug=1` 时挂载（t10 F12；README「调试」章节）。
@@ -145,8 +165,24 @@
     health: null,
     peaks: null,
     activeIndex: -1,
+    selectedIndex: -1,
+    hoverIndex: -1,
+    techniqueFilter: 'all',
+    tabViewMode: 'refined',
+    loopRange: null,
+    techniques: null,
+    eventByIndex: new Map(),
+    transitionByTo: new Map(),
+    transitionByFrom: new Map(),
+    positionsByFret: new Map(),
+    tabCellToIndices: new Map(),
+    lastFretClickKey: '',
+    lastFretClickPos: 0,
     activeEls: [],
+    highlightEls: [],
+    filterEls: [],
     tabCells: new Map(),
+    tabGrid: null,
     noteRows: [],
     fretCells: new Map(),
     downloads: [],
@@ -156,6 +192,8 @@
     lastError: '',
     rafId: 0,
     recordSession: null,
+    recordPending: false,
+    recordCancelRequested: false,
     recordTimer: 0,
     history: [],
     environment: null,
@@ -320,7 +358,10 @@
   function updateUploadHint(env) {
     if (!els.uploadHint || !env) return;
     if (env.mode === 'offline') {
-      els.uploadHint.textContent = '离线版：全部分析在本机完成，无需电脑；支持 wav / mp3 / flac / m4a / ogg / webm。切换模式会清空旧结果并按当前模式重算。';
+      const micHint = hasNativeAndroidRecorder()
+        ? '支持内置麦克风录音（直出 WAV）'
+        : (env.recording ? '支持麦克风录音' : '可从系统录音机选择文件');
+      els.uploadHint.textContent = '离线版：全部分析在本机完成，无需电脑；支持 wav / mp3 / flac / m4a / ogg / webm，' + micHint + '。切换模式会清空旧结果并按当前模式重算。';
     } else if (window.isSecureContext === false && !env.localHost) {
       els.uploadHint.textContent = '手机访问提示：当前通过局域网 http 打开，浏览器会禁用麦克风；请用手机系统录音机录好后上传，或在本机用 localhost 打开页面录音。';
     } else {
@@ -446,6 +487,9 @@
     const tabReady = on && state.result.tab && Array.isArray(state.result.tab.ascii) && state.result.tab.ascii.length;
     const effects = on && state.result.analysis && state.result.analysis.effects;
     const effectsReady = !!(effects && effects.available === true);
+    const hasNotes = !!(on && state.result.tab && Array.isArray(state.result.tab.positions) && state.result.tab.positions.length);
+    if (els.btnTabView) els.btnTabView.disabled = !tabReady;
+    if (els.btnLoopPhrase) els.btnLoopPhrase.disabled = !hasNotes;
     if (els.btnCopy) els.btnCopy.disabled = !tabReady;
     if (els.btnExportTxt) els.btnExportTxt.disabled = !on;
     if (els.btnExportJson) els.btnExportJson.disabled = !on;
@@ -480,6 +524,7 @@
     if (els.loading) els.loading.hidden = !state.busy;
     if (els.loadingText) els.loadingText.textContent = message || '正在分析…';
     if (els.btnSample) els.btnSample.disabled = state.busy;
+    if (els.btnRecord) els.btnRecord.disabled = state.busy && !state.recordSession && !state.recordPending;
     if (els.btnTranscribe) els.btnTranscribe.disabled = state.busy || !state.file;
     markResultsStale(state.busy && !!state.result);
     if (state.busy) {
@@ -627,12 +672,67 @@
     if (els.waveEmpty) els.waveEmpty.hidden = true;
     const peaks = state.peaks.peaks;
     const mid = height / 2;
+    const duration = state.duration || state.peaks.duration || 0;
+    const techEvents = state.techniques && Array.isArray(state.techniques.events) ? state.techniques.events : [];
+    const focusIndex = getFocusIndex();
+    const linkedSet = getLinkedIndexSet(focusIndex);
+
+    // 循环片段背景高亮
+    if (duration > 0 && state.loopRange && state.loopRange.end > state.loopRange.start) {
+      const lx1 = clamp(state.loopRange.start / duration, 0, 1) * width;
+      const lx2 = clamp(state.loopRange.end / duration, 0, 1) * width;
+      ctx.fillStyle = acoustic ? 'rgba(111, 191, 141, 0.14)' : 'rgba(87, 201, 255, 0.13)';
+      ctx.fillRect(lx1, 0, Math.max(2, lx2 - lx1), height);
+      ctx.fillStyle = acoustic ? 'rgba(111, 191, 141, 0.7)' : 'rgba(87, 201, 255, 0.72)';
+      ctx.fillRect(lx1, 0, 2, height);
+      ctx.fillRect(Math.max(0, lx2 - 2), 0, 2, height);
+    }
+
     const step = width / peaks.length;
     const barWidth = Math.max(1, step * 0.72);
     ctx.fillStyle = acoustic ? 'rgba(125, 206, 160, 0.86)' : 'rgba(76, 194, 255, 0.82)';
     for (let i = 0; i < peaks.length; i += 1) {
-      const amplitude = Math.max(0.6, peaks[i] * (height / 2 - 4));
+      const amplitude = Math.max(0.6, peaks[i] * (height / 2 - 14));
       ctx.fillRect(i * step, mid - amplitude, barWidth, amplitude * 2);
+    }
+
+    // 底部音符区间 + 顶部技巧标记
+    if (duration > 0 && techEvents.length) {
+      const filterActive = state.techniqueFilter && state.techniqueFilter !== 'all';
+      techEvents.forEach(function (ev) {
+        if (!ev) return;
+        const x1 = clamp(Number(ev.start) / duration, 0, 1) * width;
+        const x2 = clamp((Number(ev.start) + Number(ev.duration)) / duration, 0, 1) * width;
+        const spanW = Math.max(2, x2 - x1);
+        const isFocus = ev.index === focusIndex;
+        const isLinked = linkedSet.has(ev.index);
+        const isMatch = filterActive && noteMatchesFilter(ev.index, state.techniqueFilter);
+        if (isFocus) {
+          ctx.fillStyle = acoustic ? 'rgba(125, 206, 160, 0.24)' : 'rgba(87, 201, 255, 0.24)';
+          ctx.fillRect(x1, 0, spanW, height);
+          ctx.fillStyle = acoustic ? '#7dcea0' : '#57c9ff';
+          ctx.fillRect(x1, height - 6, spanW, 5);
+        } else if (isLinked) {
+          ctx.fillStyle = 'rgba(255, 180, 92, 0.16)';
+          ctx.fillRect(x1, 0, spanW, height);
+          ctx.fillStyle = '#ffb45c';
+          ctx.fillRect(x1, height - 5, spanW, 4);
+        } else if (isMatch) {
+          ctx.fillStyle = 'rgba(87, 201, 255, 0.65)';
+          ctx.fillRect(x1, height - 4, spanW, 3);
+        } else {
+          ctx.fillStyle = filterActive ? 'rgba(255, 255, 255, 0.08)' : 'rgba(142, 240, 192, 0.28)';
+          ctx.fillRect(x1, height - 3, spanW, 2);
+        }
+        const primaryTech = Array.isArray(ev.techniques) && ev.techniques.length ? ev.techniques[0] : null;
+        if (primaryTech && TECH_META[primaryTech.type]) {
+          const dimMarker = filterActive && !isMatch;
+          ctx.globalAlpha = dimMarker ? 0.25 : 0.95;
+          ctx.fillStyle = TECH_META[primaryTech.type].color;
+          ctx.fillRect(x1 - 1, 2, Math.max(4, Math.min(10, spanW)), 4);
+          ctx.globalAlpha = 1;
+        }
+      });
     }
   }
 
@@ -721,8 +821,8 @@
 
   function requestTranscribe(options) {
     const opts = options || {};
-    if (state.recordSession) {
-      setStatus('正在录音，请先停止录音后再分析…');
+    if (state.recordSession || state.recordPending) {
+      setStatus('正在录音，请先停止或取消录音后再分析…');
       return Promise.resolve({ ok: false, message: 'recording' });
     }
     if (!state.file) {
@@ -996,8 +1096,8 @@
     if (changed) {
       discardMismatchedResults();
       if (state.file && opts.reanalyze !== false) {
-        if (state.recordSession) {
-          const message = '正在录音，请先停止录音后再按' + MODE_LABELS[next] + '分析。';
+        if (state.recordSession || state.recordPending) {
+          const message = '正在录音，请先停止或取消录音后再按' + MODE_LABELS[next] + '分析。';
           showError(message);
           setStatus(message);
         } else {
@@ -1068,14 +1168,31 @@
   function resetResults() {
     state.result = null;
     state.activeIndex = -1;
+    state.selectedIndex = -1;
+    state.hoverIndex = -1;
+    state.techniqueFilter = 'all';
+    state.loopRange = null;
+    state.techniques = null;
+    state.eventByIndex = new Map();
+    state.transitionByTo = new Map();
+    state.transitionByFrom = new Map();
+    state.positionsByFret = new Map();
+    state.tabCellToIndices = new Map();
+    state.lastFretClickKey = '';
+    state.lastFretClickPos = 0;
     state.activeEls = [];
+    state.highlightEls = [];
+    state.filterEls = [];
     state.tabCells = new Map();
+    state.tabGrid = null;
     state.noteRows = [];
     state.fretCells = new Map();
     if (els.btnJumpResults) els.btnJumpResults.hidden = true;
     updateJumpResultsButton();
     if (els.emptyState) els.emptyState.hidden = false;
     if (els.emptyResult) els.emptyResult.hidden = true;
+    if (els.techniqueBar) { els.techniqueBar.textContent = ''; els.techniqueBar.hidden = true; }
+    if (els.fingeringInspector) { els.fingeringInspector.textContent = ''; els.fingeringInspector.hidden = true; }
     if (els.noteList) els.noteList.textContent = '';
     if (els.noteEmpty) els.noteEmpty.hidden = false;
     if (els.noteCountBadge) els.noteCountBadge.textContent = '0 个';
@@ -1100,6 +1217,17 @@
     if (els.timeNow) els.timeNow.textContent = '00:00.0';
     if (els.timeTotal) els.timeTotal.textContent = '00:00.0';
     if (els.playhead) els.playhead.style.left = '0%';
+    if (els.btnTabView) {
+      els.btnTabView.disabled = true;
+      els.btnTabView.classList.toggle('is-active', state.tabViewMode === 'refined');
+      els.btnTabView.setAttribute('aria-pressed', state.tabViewMode === 'refined' ? 'true' : 'false');
+    }
+    if (els.btnLoopPhrase) {
+      els.btnLoopPhrase.disabled = true;
+      els.btnLoopPhrase.classList.remove('is-active');
+      els.btnLoopPhrase.setAttribute('aria-pressed', 'false');
+      els.btnLoopPhrase.textContent = '循环片段';
+    }
     if (els.btnCopy) els.btnCopy.disabled = true;
     if (els.btnExportTxt) els.btnExportTxt.disabled = true;
     if (els.btnExportJson) els.btnExportJson.disabled = true;
@@ -1134,7 +1262,8 @@
     if (els.btnExportEffectsPdf) els.btnExportEffectsPdf.disabled = true;
   }
 
-  function renderResult(payload, wallMs) {
+  function renderResult(payload, wallMs, options) {
+    const opts = options || {};
     const incoming = resultMode(payload);
     if (!incoming || incoming !== state.mode) {
       const message = '分析结果与当前' + MODE_LABELS[state.mode] + '不一致，已丢弃，请重新分析。';
@@ -1145,14 +1274,25 @@
     }
     state.result = payload;
     state.activeIndex = -1;
+    state.selectedIndex = -1;
+    state.hoverIndex = -1;
+    state.techniqueFilter = 'all';
+    state.loopRange = null;
     state.activeEls = [];
+    state.highlightEls = [];
+    state.filterEls = [];
     state.tabCells = new Map();
+    state.tabCellToIndices = new Map();
+    state.positionsByFret = new Map();
+    state.lastFretClickKey = '';
+    state.lastFretClickPos = 0;
     state.noteRows = [];
     const meta = payload.meta || {};
     const notes = Array.isArray(payload.notes) ? payload.notes : [];
     const tab = payload.tab || {};
     const positions = Array.isArray(tab.positions) ? tab.positions : [];
     const measures = Array.isArray(tab.measures) ? tab.measures : [];
+    normalizeTechniques(payload);
     if (meta.duration && Number.isFinite(Number(meta.duration))) {
       state.duration = Number(meta.duration);
     }
@@ -1215,12 +1355,15 @@
       els.metaLine.textContent = parts.join(' · ');
     }
     if (els.noteCountBadge) els.noteCountBadge.textContent = String(notes.length) + ' 个';
+    renderTechniqueBar();
     renderNotes(notes, positions);
     renderTab(tab);
     renderFretboard(tab);
     renderChords(payload.analysis && payload.analysis.chords);
     renderEffects(payload.analysis && payload.analysis.effects);
     setResultActionsEnabled(true);
+    updateTabViewButton();
+    updateLoopButton();
     markResultsStale(false);
     if (els.seek) {
       els.seek.disabled = false;
@@ -1238,10 +1381,385 @@
     if (empty) {
       setStatus('分析完成：未检测到可用音符，请调整参数或更换更清晰的单声部录音。');
     } else {
-      setStatus('分析完成：' + notes.length + ' 个音符，' + measures.length + ' 个小节。');
+      const techCount = countAllTechniques(state.techniques);
+      setStatus('分析完成：' + notes.length + ' 个音符，' + measures.length + ' 个小节' +
+        (techCount > 0 ? '，检出 ' + techCount + ' 处吉他技巧。' : '。'));
     }
-    drawWaveform();
+    if (!opts.skipHistoryCache && state.file) {
+      updateSampleHistoryAnalysis(state.file, payload, state.params).then(function (updated) {
+        if (updated) refreshSampleHistory();
+      });
+    }
+    syncHighlight();
     updateSyncOnce();
+  }
+
+  function deriveFallbackTechniques(tab) {
+    const positions = tab && Array.isArray(tab.positions) ? tab.positions : [];
+    if (!positions.length) {
+      return {
+        available: false,
+        method: 'client-fallback',
+        summary: '暂无可弹音符，无法生成指法与技巧视图。',
+        counts: { hammer_on: 0, pull_off: 0, slide_up: 0, slide_down: 0, bend: 0, vibrato: 0, palm_mute: 0 },
+        position_summary: { primary_hand_pos: null, primary_span: [], shift_count: 0, refined_count: 0, open_count: 0, min_fret: 0, max_fret: 0 },
+        events: [],
+        transitions: [],
+        annotated_ascii: tab && Array.isArray(tab.ascii) ? tab.ascii.slice() : [],
+        warnings: [],
+      };
+    }
+    const maxAnchor = 21;
+    function clampInt(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+    function pickAnchor(startIdx, fallback) {
+      const frets = [];
+      for (let j = startIdx; j < Math.min(positions.length, startIdx + 4); j += 1) {
+        const f = Number(positions[j].fret) || 0;
+        if (f >= 1) frets.push(f);
+      }
+      if (!frets.length) return clampInt(fallback, 1, maxAnchor);
+      const minF = Math.min.apply(null, frets);
+      if (minF <= fallback && fallback <= minF + 3) return clampInt(minF, 1, maxAnchor);
+      return clampInt(Math.min(fallback, minF), 1, maxAnchor);
+    }
+    const firstFretted = positions.find(function (p) { return Number(p.fret) >= 1; });
+    let anchor = pickAnchor(0, firstFretted ? Number(firstFretted.fret) : 1);
+    let shiftCount = 0;
+    const anchorCounts = {};
+    const transitions = [];
+    const counts = { hammer_on: 0, pull_off: 0, slide_up: 0, slide_down: 0, bend: 0, vibrato: 0, palm_mute: 0 };
+    const events = [];
+
+    for (let i = 0; i < positions.length; i += 1) {
+      const p = positions[i];
+      const fret = Number(p.fret) || 0;
+      const str = Number(p.string) || 1;
+      let shift = false;
+      let finger = 0;
+      const noteTechs = [];
+
+      if (i > 0) {
+        const prev = positions[i - 1];
+        const gap = Number(p.start) - (Number(prev.start) + Number(prev.duration));
+        const delta = Number(p.midi) - Number(prev.midi);
+        if (Number(prev.string) === str && gap >= -0.02 && gap <= 0.04 && Math.abs(delta) >= 1 && Math.abs(delta) <= 2) {
+          const type = delta > 0 ? 'hammer_on' : 'pull_off';
+          const meta = TECH_META[type];
+          const tr = {
+            from_index: i - 1,
+            to_index: i,
+            type: type,
+            label: meta.label,
+            symbol: meta.symbol,
+            confidence: 0.48,
+            reason: '紧凑同弦连奏（客户端基础推断）',
+            semitones: Math.abs(delta),
+            same_string: true,
+            string: str,
+            from_fret: Number(prev.fret) || 0,
+            to_fret: fret,
+            refined: false,
+          };
+          transitions.push(tr);
+          counts[type] += 1;
+          noteTechs.push({ type: type, label: meta.label, symbol: meta.symbol, confidence: 0.48, reason: tr.reason, from_index: i - 1 });
+        }
+      }
+
+      if (fret === 0) {
+        finger = 0;
+      } else if (fret >= anchor && fret <= anchor + 3) {
+        finger = fret - anchor + 1;
+      } else if (fret === anchor + 4) {
+        finger = 4;
+      } else {
+        const nextAnchor = pickAnchor(i, fret);
+        if (nextAnchor !== anchor) { anchor = nextAnchor; shift = true; shiftCount += 1; }
+        finger = clampInt(fret - anchor + 1, 1, 4);
+      }
+      if (fret >= 1) anchorCounts[anchor] = (anchorCounts[anchor] || 0) + 1;
+
+      events.push({
+        index: i,
+        start: Number(p.start) || 0,
+        duration: Number(p.duration) || 0,
+        midi: Number(p.midi) || 0,
+        string: str,
+        fret: fret,
+        base_string: str,
+        base_fret: fret,
+        refined: false,
+        finger: finger,
+        finger_label: FINGER_LABELS[finger] || '—',
+        hand_pos: anchor,
+        hand_span: [anchor, Math.min(24, anchor + 3)],
+        shift: shift,
+        confidence: Number(p.confidence) || 1,
+        techniques: noteTechs,
+      });
+    }
+
+    let primaryPos = null;
+    let bestCount = -1;
+    Object.keys(anchorCounts).forEach(function (key) {
+      const n = Number(key);
+      if (anchorCounts[key] > bestCount || (anchorCounts[key] === bestCount && n < primaryPos)) {
+        bestCount = anchorCounts[key];
+        primaryPos = n;
+      }
+    });
+    const fretsAll = events.map(function (ev) { return ev.fret; });
+    return {
+      available: true,
+      method: 'client-fallback',
+      summary: primaryPos != null ? ('主把位 ' + primaryPos + '–' + Math.min(24, primaryPos + 3) + ' 品（客户端把位细化）。') : '已完成基础指法视图。',
+      counts: counts,
+      position_summary: {
+        primary_hand_pos: primaryPos,
+        primary_span: primaryPos != null ? [primaryPos, Math.min(24, primaryPos + 3)] : [],
+        shift_count: shiftCount,
+        refined_count: 0,
+        open_count: events.filter(function (ev) { return ev.fret === 0; }).length,
+        min_fret: fretsAll.length ? Math.min.apply(null, fretsAll) : 0,
+        max_fret: fretsAll.length ? Math.max.apply(null, fretsAll) : 0,
+      },
+      events: events,
+      transitions: transitions,
+      annotated_ascii: tab && Array.isArray(tab.ascii) ? tab.ascii.slice() : [],
+      warnings: ['旧结果未包含服务端技巧分析，已按当前指法生成基础把位与指号。'],
+    };
+  }
+
+  function normalizeTechniques(payload) {
+    const tab = (payload && payload.tab) || {};
+    const raw = payload && payload.analysis && payload.analysis.techniques;
+    const data = (raw && raw.available === true && Array.isArray(raw.events) && raw.events.length)
+      ? raw
+      : deriveFallbackTechniques(tab);
+    state.techniques = data;
+    state.eventByIndex = new Map();
+    state.transitionByTo = new Map();
+    state.transitionByFrom = new Map();
+    state.positionsByFret = new Map();
+    (Array.isArray(data.events) ? data.events : []).forEach(function (ev) {
+      if (!ev || typeof ev.index !== 'number') return;
+      state.eventByIndex.set(ev.index, ev);
+      const fKey = ev.string + ':' + ev.fret;
+      if (!state.positionsByFret.has(fKey)) state.positionsByFret.set(fKey, []);
+      state.positionsByFret.get(fKey).push(ev.index);
+    });
+    (Array.isArray(data.transitions) ? data.transitions : []).forEach(function (tr) {
+      if (!tr) return;
+      if (typeof tr.to_index === 'number') state.transitionByTo.set(tr.to_index, tr);
+      if (typeof tr.from_index === 'number') state.transitionByFrom.set(tr.from_index, tr);
+    });
+    return data;
+  }
+
+  function countAllTechniques(techData) {
+    if (!techData || !techData.counts) return 0;
+    return Object.keys(techData.counts).reduce(function (sum, k) {
+      return sum + (Number(techData.counts[k]) || 0);
+    }, 0);
+  }
+
+  function countFilterMatches(filterKey) {
+    const techData = state.techniques;
+    if (!techData || !Array.isArray(techData.events)) return 0;
+    if (filterKey === 'all') return techData.events.length;
+    const counts = techData.counts || {};
+    if (filterKey === 'slide') return (Number(counts.slide_up) || 0) + (Number(counts.slide_down) || 0);
+    return Number(counts[filterKey]) || 0;
+  }
+
+  function noteMatchesFilter(index, filterKey) {
+    if (!filterKey || filterKey === 'all') return true;
+    const ev = state.eventByIndex.get(index);
+    if (!ev) return false;
+    const techs = Array.isArray(ev.techniques) ? ev.techniques : [];
+    return techs.some(function (t) {
+      if (!t) return false;
+      if (filterKey === 'slide') return t.type === 'slide_up' || t.type === 'slide_down';
+      return t.type === filterKey;
+    });
+  }
+
+  function getFocusIndex() {
+    if (state.hoverIndex >= 0) return state.hoverIndex;
+    if (state.selectedIndex >= 0) return state.selectedIndex;
+    return state.activeIndex;
+  }
+
+  function getLinkedIndexSet(index) {
+    const linked = new Set();
+    if (index < 0) return linked;
+    const inc = state.transitionByTo.get(index);
+    if (inc && typeof inc.from_index === 'number') linked.add(inc.from_index);
+    const out = state.transitionByFrom.get(index);
+    if (out && typeof out.to_index === 'number') linked.add(out.to_index);
+    return linked;
+  }
+
+  function renderTechniqueBar() {
+    const host = els.techniqueBar;
+    if (!host) return;
+    host.textContent = '';
+    const tech = state.techniques;
+    if (!tech || tech.available !== true) {
+      host.hidden = true;
+      return;
+    }
+    host.hidden = false;
+    const filters = document.createElement('div');
+    filters.className = 'tech-filters';
+    TECH_FILTER_ITEMS.forEach(function (item) {
+      const count = countFilterMatches(item.key);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'tech-filter-btn' +
+        (state.techniqueFilter === item.key ? ' is-active' : '') +
+        (item.key !== 'all' && count === 0 ? ' is-zero' : '');
+      btn.dataset.filter = item.key;
+      btn.setAttribute('aria-pressed', state.techniqueFilter === item.key ? 'true' : 'false');
+      btn.setAttribute('aria-label', '按' + item.label + '筛选音符（' + count + ' 处）');
+      if (item.key !== 'all') {
+        const dot = document.createElement('span');
+        dot.className = 'tech-dot';
+        dot.dataset.tech = item.key;
+        dot.setAttribute('aria-hidden', 'true');
+        btn.appendChild(dot);
+      }
+      const label = document.createElement('span');
+      label.textContent = item.label + ' ' + count;
+      btn.appendChild(label);
+      btn.addEventListener('click', function () {
+        setTechniqueFilter(state.techniqueFilter === item.key && item.key !== 'all' ? 'all' : item.key);
+      });
+      filters.appendChild(btn);
+    });
+    host.appendChild(filters);
+
+    const summary = tech.position_summary || {};
+    const statsParts = [];
+    if (summary.primary_hand_pos != null && Array.isArray(summary.primary_span) && summary.primary_span.length === 2) {
+      statsParts.push('主把位 ' + summary.primary_span[0] + '–' + summary.primary_span[1] + ' 品');
+    }
+    statsParts.push('换把 ' + (Number(summary.shift_count) || 0) + ' 次');
+    if (Number(summary.refined_count) > 0) {
+      statsParts.push('同弦优化 ' + Number(summary.refined_count) + ' 音');
+    }
+    const statsEl = document.createElement('span');
+    statsEl.className = 'tech-stats';
+    statsEl.textContent = statsParts.join(' · ');
+    host.appendChild(statsEl);
+  }
+
+  function updateFingeringInspector() {
+    const host = els.fingeringInspector;
+    if (!host) return;
+    if (!state.techniques || state.techniques.available !== true) {
+      host.hidden = true;
+      host.textContent = '';
+      return;
+    }
+    host.hidden = false;
+    host.textContent = '';
+    const focusIndex = getFocusIndex();
+    const ev = state.eventByIndex.get(focusIndex);
+    if (!ev) {
+      host.classList.add('is-empty');
+      host.textContent = state.techniques.summary || '悬停或点击音符、TAB、指板或波形，查看指法与技巧依据。';
+      return;
+    }
+    host.classList.remove('is-empty');
+    const posEl = document.createElement('span');
+    posEl.className = 'fi-pos';
+    posEl.textContent = '#' + (ev.index + 1) + ' ' + midiToName(ev.midi) + ' · ' + ev.string + '弦' + ev.fret + '品';
+    host.appendChild(posEl);
+
+    const fingerEl = document.createElement('span');
+    fingerEl.className = 'fi-finger';
+    fingerEl.textContent = (ev.finger === 0 ? '空弦' : (ev.finger + '指（' + (ev.finger_label || FINGER_LABELS[ev.finger] || '') + '）'));
+    host.appendChild(fingerEl);
+
+    if (Array.isArray(ev.hand_span) && ev.hand_span.length === 2) {
+      const handEl = document.createElement('span');
+      handEl.className = 'fi-hand';
+      handEl.textContent = '把位 ' + ev.hand_span[0] + '–' + ev.hand_span[1] + ' 品' + (ev.shift ? ' · 换把' : '');
+      host.appendChild(handEl);
+    }
+
+    if (ev.refined) {
+      const refinedEl = document.createElement('span');
+      refinedEl.className = 'fi-refined';
+      refinedEl.textContent = '同弦优化（原 ' + ev.base_string + '弦' + ev.base_fret + '品）';
+      host.appendChild(refinedEl);
+    }
+
+    const techs = Array.isArray(ev.techniques) ? ev.techniques : [];
+    const outTr = state.transitionByFrom.get(ev.index);
+    if (techs.length) {
+      techs.forEach(function (t) {
+        if (!t) return;
+        const tag = document.createElement('span');
+        tag.className = 'tech-tag';
+        tag.dataset.tech = t.type || '';
+        tag.textContent = (t.symbol || '') + ' ' + (t.label || t.type || '');
+        host.appendChild(tag);
+      });
+      if (techs[0] && techs[0].reason) {
+        const reason = document.createElement('span');
+        reason.className = 'fi-reason';
+        reason.textContent = techs[0].reason;
+        host.appendChild(reason);
+      }
+    } else if (outTr) {
+      const outTag = document.createElement('span');
+      outTag.className = 'tech-tag';
+      outTag.dataset.tech = outTr.type || '';
+      outTag.textContent = '→ ' + (outTr.symbol || '') + ' ' + (outTr.label || '');
+      host.appendChild(outTag);
+    } else {
+      const plain = document.createElement('span');
+      plain.className = 'fi-reason';
+      plain.textContent = '常规按弦（点击「循环片段」可反复练本乐句）';
+      host.appendChild(plain);
+    }
+  }
+
+  function updateTabViewButton() {
+    if (!els.btnTabView) return;
+    const isRefined = state.tabViewMode === 'refined';
+    els.btnTabView.classList.toggle('is-active', isRefined);
+    els.btnTabView.setAttribute('aria-pressed', isRefined ? 'true' : 'false');
+    els.btnTabView.textContent = isRefined ? '技巧标注' : '标准 TAB';
+  }
+
+  function updateLoopButton() {
+    if (!els.btnLoopPhrase) return;
+    const active = !!state.loopRange;
+    els.btnLoopPhrase.classList.toggle('is-active', active);
+    els.btnLoopPhrase.setAttribute('aria-pressed', active ? 'true' : 'false');
+    els.btnLoopPhrase.textContent = active ? ('循环中 ' + state.loopRange.start.toFixed(1) + '–' + state.loopRange.end.toFixed(1) + 's') : '循环片段';
+  }
+
+  function eventForNote(note, fallbackIndex) {
+    if (state.eventByIndex.has(fallbackIndex)) {
+      const candidate = state.eventByIndex.get(fallbackIndex);
+      if (candidate && Math.abs(candidate.start - Number(note.start)) < 0.02 && candidate.midi === note.midi) {
+        return candidate;
+      }
+    }
+    let best = null;
+    let bestDist = Infinity;
+    state.eventByIndex.forEach(function (ev) {
+      const dist = Math.abs(Number(ev.start) - Number(note.start));
+      if (ev.midi === note.midi && dist < bestDist) {
+        bestDist = dist;
+        best = ev;
+      }
+    });
+    return bestDist <= 0.02 ? best : null;
   }
 
   function renderNotes(notes, positions) {
@@ -1256,24 +1774,72 @@
     });
     notes.forEach(function (note, index) {
       const row = document.createElement('tr');
-      row.dataset.noteIndex = String(index);
       const position = positionMap.get(Number(note.start).toFixed(6) + ':' + note.midi) ||
         nearestPosition(positions, note);
-      const cells = [
-        String(index + 1),
-        midiToName(note.midi),
-        Number(note.start).toFixed(2) + ' s',
-        Number(note.duration).toFixed(2) + ' s',
-        position ? (position.string + ' 弦 ' + position.fret + ' 品') : '—',
-        String(note.velocity),
-      ];
-      cells.forEach(function (text) {
-        const td = document.createElement('td');
-        td.textContent = text;
-        row.appendChild(td);
-      });
+      const ev = eventForNote(note, index);
+      const eventIndex = ev ? ev.index : -1;
+      row.dataset.noteIndex = String(eventIndex >= 0 ? eventIndex : index);
+      const posForShow = ev || position;
+
+      const idxTd = document.createElement('td');
+      idxTd.textContent = String(index + 1);
+      row.appendChild(idxTd);
+
+      const pitchTd = document.createElement('td');
+      pitchTd.textContent = midiToName(note.midi);
+      row.appendChild(pitchTd);
+
+      const startTd = document.createElement('td');
+      startTd.textContent = Number(note.start).toFixed(2) + ' s';
+      row.appendChild(startTd);
+
+      const durTd = document.createElement('td');
+      durTd.textContent = Number(note.duration).toFixed(2) + ' s';
+      row.appendChild(durTd);
+
+      const fingerTd = document.createElement('td');
+      if (posForShow) {
+        const spanText = document.createElement('span');
+        spanText.className = 'note-fingering';
+        spanText.textContent = posForShow.string + '弦' + posForShow.fret + '品' +
+          (ev ? (ev.finger === 0 ? ' · 空' : ' · ' + ev.finger + '指') : '');
+        fingerTd.appendChild(spanText);
+        if (ev && Array.isArray(ev.techniques) && ev.techniques.length) {
+          const list = document.createElement('span');
+          list.className = 'note-tech-list';
+          ev.techniques.forEach(function (t) {
+            if (!t) return;
+            const tag = document.createElement('span');
+            tag.className = 'tech-tag';
+            tag.dataset.tech = t.type || '';
+            tag.textContent = t.symbol || t.label || '';
+            tag.title = (t.label || '') + (t.reason ? '：' + t.reason : '');
+            list.appendChild(tag);
+          });
+          fingerTd.appendChild(list);
+        }
+      } else {
+        fingerTd.textContent = '—';
+      }
+      row.appendChild(fingerTd);
+
+      const velTd = document.createElement('td');
+      velTd.textContent = String(note.velocity);
+      row.appendChild(velTd);
+
+      if (eventIndex >= 0) {
+        row.addEventListener('click', function () {
+          selectNote(eventIndex, { seek: true });
+        });
+        row.addEventListener('mouseenter', function () {
+          setHoverIndex(eventIndex);
+        });
+        row.addEventListener('mouseleave', function () {
+          if (state.hoverIndex === eventIndex) setHoverIndex(-1);
+        });
+      }
       tbody.appendChild(row);
-      state.noteRows.push({ el: row, note: note, position: position });
+      state.noteRows.push({ el: row, note: note, position: position, eventIndex: eventIndex });
     });
   }
 
@@ -1295,13 +1861,37 @@
     if (!host) return;
     host.textContent = '';
     state.tabCells = new Map();
-    const lines = tab && Array.isArray(tab.ascii) ? tab.ascii : [];
+    state.tabCellToIndices = new Map();
+    const useRefined = state.tabViewMode === 'refined' &&
+      state.techniques &&
+      Array.isArray(state.techniques.annotated_ascii) &&
+      state.techniques.annotated_ascii.length === 6;
+    const lines = useRefined
+      ? state.techniques.annotated_ascii
+      : (tab && Array.isArray(tab.ascii) ? tab.ascii : []);
     const rawQuantize = tab ? Number(tab.quantize) : 16;
     const gridQ = QUANTIZE_CHOICES.indexOf(rawQuantize) >= 0 && rawQuantize !== 0 ? rawQuantize : 16;
     const bpm = (tab && Number(tab.bpm)) || 120;
     const slotSeconds = (60 / bpm) * 4 / gridQ;
     const slotsPerMeasure = Math.max(1, Math.round(gridQ * 4 / 4));
     const measureCount = tab && Array.isArray(tab.measures) ? tab.measures.length : 0;
+
+    // 预先把每个音符事件映射到 (弦:小节:槽) 以便四向点击联动
+    const sourceList = (useRefined && state.techniques && Array.isArray(state.techniques.events))
+      ? state.techniques.events
+      : ((tab && Array.isArray(tab.positions)) ? tab.positions.map(function (p, i) {
+          return Object.assign({ index: i }, p);
+        }) : []);
+    sourceList.forEach(function (item) {
+      let column = Math.floor(Number(item.start) / slotSeconds + 0.5);
+      if (!Number.isFinite(column) || column < 0) column = 0;
+      const m = Math.min(Math.floor(column / slotsPerMeasure), Math.max(0, measureCount - 1));
+      const c = Math.min(column % slotsPerMeasure, slotsPerMeasure - 1);
+      const cellKey = item.string + ':' + m + ':' + c;
+      if (!state.tabCellToIndices.has(cellKey)) state.tabCellToIndices.set(cellKey, []);
+      state.tabCellToIndices.get(cellKey).push(item.index);
+    });
+
     lines.forEach(function (line, lineIndex) {
       const lineEl = document.createElement('span');
       lineEl.className = 'tab-line';
@@ -1327,10 +1917,36 @@
           cellEl.className = 'tab-cell' + (hasNote ? ' has-note' : '');
           cellEl.textContent = text;
           if (hasNote) {
+            const cellKey = (lineIndex + 1) + ':' + m + ':' + c;
             cellEl.dataset.string = String(lineIndex + 1);
             cellEl.dataset.measure = String(m);
             cellEl.dataset.slot = String(c);
-            state.tabCells.set((lineIndex + 1) + ':' + m + ':' + c, cellEl);
+            const indices = state.tabCellToIndices.get(cellKey) || [];
+            if (indices.length) {
+              const primaryIdx = indices[0];
+              const ev = state.eventByIndex.get(primaryIdx);
+              if (ev) {
+                if (ev.refined && useRefined) cellEl.classList.add('is-refined');
+                const tech = Array.isArray(ev.techniques) && ev.techniques.length ? ev.techniques[0] : null;
+                if (tech && tech.type) {
+                  cellEl.classList.add('is-technique');
+                  cellEl.dataset.technique = tech.type;
+                  cellEl.title = ev.string + '弦' + ev.fret + '品 · ' + (ev.finger === 0 ? '空弦' : ev.finger + '指') + ' · ' + tech.label;
+                } else {
+                  cellEl.title = ev.string + '弦' + ev.fret + '品 · ' + (ev.finger === 0 ? '空弦' : ev.finger + '指');
+                }
+              }
+              cellEl.addEventListener('click', function () {
+                selectNote(primaryIdx, { seek: true });
+              });
+              cellEl.addEventListener('mouseenter', function () {
+                setHoverIndex(primaryIdx);
+              });
+              cellEl.addEventListener('mouseleave', function () {
+                if (state.hoverIndex === primaryIdx) setHoverIndex(-1);
+              });
+            }
+            state.tabCells.set(cellKey, cellEl);
           }
           lineEl.appendChild(cellEl);
         }
@@ -1367,15 +1983,30 @@
     }
     host.appendChild(header);
     const used = new Map();
-    if (tab && Array.isArray(tab.positions)) {
-      tab.positions.forEach(function (position) {
-        if (!position) return;
-        const stringNumber = Number(position.string);
-        const fret = Number(position.fret);
-        if (stringNumber < 1 || stringNumber > 6 || fret < 0 || fret > 24) return;
-        used.set(stringNumber + ':' + fret, fret);
-      });
-    }
+    const useRefinedEvents = state.tabViewMode === 'refined' &&
+      state.techniques &&
+      Array.isArray(state.techniques.events) &&
+      state.techniques.events.length > 0;
+    const items = useRefinedEvents
+      ? state.techniques.events
+      : ((tab && Array.isArray(tab.positions)) ? tab.positions : []);
+    items.forEach(function (position) {
+      if (!position) return;
+      const stringNumber = Number(position.string);
+      const fret = Number(position.fret);
+      if (stringNumber < 1 || stringNumber > 6 || fret < 0 || fret > 24) return;
+      const key = stringNumber + ':' + fret;
+      if (!used.has(key)) {
+        used.set(key, { fret: fret, finger: null, techType: '' });
+      }
+      const entry = used.get(key);
+      if (typeof position.finger === 'number' && entry.finger == null) {
+        entry.finger = position.finger;
+      }
+      if (!entry.techType && Array.isArray(position.techniques) && position.techniques.length) {
+        entry.techType = position.techniques[0].type || '';
+      }
+    });
     for (let stringNumber = 1; stringNumber <= 6; stringNumber += 1) {
       const row = document.createElement('div');
       row.className = 'fb-row';
@@ -1392,15 +2023,57 @@
         cell.dataset.fret = String(fret);
         const key = stringNumber + ':' + fret;
         if (used.has(key)) {
+          const info = used.get(key);
           cell.classList.add('is-used');
           cell.textContent = String(fret);
+          if (info.finger != null && fret > 0) {
+            const fingerEl = document.createElement('span');
+            fingerEl.className = 'fb-finger';
+            fingerEl.textContent = String(info.finger);
+            cell.appendChild(fingerEl);
+          }
+          if (info.techType) {
+            const dot = document.createElement('span');
+            dot.className = 'fb-tech-dot';
+            dot.dataset.tech = info.techType;
+            dot.setAttribute('aria-hidden', 'true');
+            cell.appendChild(dot);
+          }
+          cell.addEventListener('click', function () {
+            const candidates = state.positionsByFret.get(key) || [];
+            if (!candidates.length) return;
+            let pick = candidates[0];
+            if (state.lastFretClickKey === key) {
+              state.lastFretClickPos = (state.lastFretClickPos + 1) % candidates.length;
+              pick = candidates[state.lastFretClickPos];
+            } else {
+              state.lastFretClickKey = key;
+              state.lastFretClickPos = 0;
+            }
+            selectNote(pick, { seek: true });
+          });
+          cell.addEventListener('mouseenter', function () {
+            const candidates = state.positionsByFret.get(key) || [];
+            if (candidates.length) setHoverIndex(candidates[0]);
+          });
+          cell.addEventListener('mouseleave', function () {
+            const candidates = state.positionsByFret.get(key) || [];
+            if (candidates.indexOf(state.hoverIndex) >= 0) setHoverIndex(-1);
+          });
         }
         row.appendChild(cell);
         state.fretCells.set(key, cell);
       }
       host.appendChild(row);
     }
-    if (els.fretboardBadge) els.fretboardBadge.textContent = tab ? '0–24 品' : '标准调弦 · 0–24 品';
+    const summary = state.techniques && state.techniques.position_summary;
+    if (els.fretboardBadge) {
+      if (tab && summary && summary.primary_hand_pos != null && Array.isArray(summary.primary_span) && summary.primary_span.length === 2) {
+        els.fretboardBadge.textContent = '主把位 ' + summary.primary_span[0] + '–' + summary.primary_span[1] + ' 品';
+      } else {
+        els.fretboardBadge.textContent = tab ? '0–24 品' : '标准调弦 · 0–24 品';
+      }
+    }
     if (els.fretboard) els.fretboard.setAttribute('aria-label', '吉他指板位置图（6 弦 × 0–24 品，' + (TUNING_LABELS[tuningKey] || '标准调弦') + '）');
   }
 
@@ -1428,8 +2101,45 @@
     return best;
   }
 
-  function tabCellForPosition(position) {
+  function findNearestNoteAtTime(t) {
+    const events = state.techniques && Array.isArray(state.techniques.events) ? state.techniques.events : [];
+    if (!events.length) return -1;
+    for (let i = 0; i < events.length; i += 1) {
+      const ev = events[i];
+      if (t >= ev.start - 0.01 && t <= ev.start + ev.duration + 0.01) return ev.index;
+    }
+    let best = -1;
+    let bestDist = Infinity;
+    for (let j = 0; j < events.length; j += 1) {
+      const item = events[j];
+      const center = item.start + item.duration * 0.5;
+      const dist = Math.abs(t - center);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = item.index;
+      }
+    }
+    return bestDist <= 0.35 ? best : -1;
+  }
+
+  function tabCellForIndex(index) {
     if (!state.tabGrid || !state.result || !state.result.tab) return null;
+    const grid = state.tabGrid;
+    const measureCount = grid.measureCount || (state.result.tab.measures || []).length || 1;
+    const useRefined = state.tabViewMode === 'refined' && state.eventByIndex.has(index);
+    const position = useRefined
+      ? state.eventByIndex.get(index)
+      : (state.result.tab.positions && state.result.tab.positions[index]);
+    if (!position) return null;
+    let column = Math.floor(Number(position.start) / grid.slotSeconds + 0.5);
+    if (!Number.isFinite(column) || column < 0) column = 0;
+    const measure = Math.min(Math.floor(column / grid.slotsPerMeasure), measureCount - 1);
+    const slot = Math.min(column % grid.slotsPerMeasure, grid.slotsPerMeasure - 1);
+    return state.tabCells.get(position.string + ':' + measure + ':' + slot) || null;
+  }
+
+  function tabCellForPosition(position) {
+    if (!state.tabGrid || !state.result || !state.result.tab || !position) return null;
     const grid = state.tabGrid;
     const measureCount = grid.measureCount || (state.result.tab.measures || []).length || 1;
     let column = Math.floor(Number(position.start) / grid.slotSeconds + 0.5);
@@ -1440,40 +2150,270 @@
   }
 
   function clearActiveClasses() {
+    const classes = ['is-active', 'is-hover', 'is-linked', 'is-hand-box', 'is-tech-from', 'is-tech-to', 'is-slide-path', 'is-legato-path'];
     state.activeEls.forEach(function (element) {
-      if (element) element.classList.remove('is-active');
+      if (!element) return;
+      classes.forEach(function (cls) { element.classList.remove(cls); });
+    });
+    state.highlightEls.forEach(function (element) {
+      if (!element) return;
+      classes.forEach(function (cls) { element.classList.remove(cls); });
     });
     state.activeEls = [];
+    state.highlightEls = [];
+  }
+
+  function applyFilterClasses() {
+    state.filterEls.forEach(function (element) {
+      if (!element) return;
+      element.classList.remove('is-filtered-match');
+      element.classList.remove('is-filtered-dim');
+    });
+    state.filterEls = [];
+    const filter = state.techniqueFilter;
+    if (!filter || filter === 'all' || !state.result) return;
+
+    const matchedFrets = new Set();
+    state.noteRows.forEach(function (entry) {
+      const hit = entry.eventIndex >= 0 && noteMatchesFilter(entry.eventIndex, filter);
+      entry.el.classList.add(hit ? 'is-filtered-match' : 'is-filtered-dim');
+      state.filterEls.push(entry.el);
+      if (hit) {
+        const ev = state.eventByIndex.get(entry.eventIndex);
+        if (ev) matchedFrets.add(ev.string + ':' + ev.fret);
+      }
+    });
+    state.tabCells.forEach(function (cellEl, cellKey) {
+      const indices = state.tabCellToIndices.get(cellKey) || [];
+      const hit = indices.some(function (idx) { return noteMatchesFilter(idx, filter); });
+      cellEl.classList.add(hit ? 'is-filtered-match' : 'is-filtered-dim');
+      state.filterEls.push(cellEl);
+    });
+    state.fretCells.forEach(function (cellEl, fretKey) {
+      if (!cellEl.classList.contains('is-used')) return;
+      const hit = matchedFrets.has(fretKey);
+      cellEl.classList.add(hit ? 'is-filtered-match' : 'is-filtered-dim');
+      state.filterEls.push(cellEl);
+    });
+  }
+
+  function syncHighlight() {
+    clearActiveClasses();
+    applyFilterClasses();
+    if (!state.result) {
+      updateFingeringInspector();
+      return;
+    }
+    const isHoverOnly = state.hoverIndex >= 0 && state.hoverIndex !== state.selectedIndex && state.hoverIndex !== state.activeIndex;
+    const focusIndex = getFocusIndex();
+    if (focusIndex < 0) {
+      updateFingeringInspector();
+      drawWaveform();
+      return;
+    }
+    const focusClass = isHoverOnly ? 'is-hover' : 'is-active';
+    const ev = state.eventByIndex.get(focusIndex);
+    const positions = state.result.tab && state.result.tab.positions;
+    const pos = ev || (positions && positions[focusIndex]);
+    if (!pos) {
+      updateFingeringInspector();
+      drawWaveform();
+      return;
+    }
+
+    const rowEntry = state.noteRows.find(function (entry) {
+      return entry.eventIndex === focusIndex;
+    }) || state.noteRows.find(function (entry) {
+      return Math.abs(Number(entry.note.start) - Number(pos.start)) < 0.001;
+    });
+    if (rowEntry) {
+      rowEntry.el.classList.add(focusClass);
+      state.activeEls.push(rowEntry.el);
+      if (!isHoverOnly) scrollNoteRowIntoView(rowEntry.el);
+    }
+
+    // 指板：左手 4 品把位框
+    if (ev && Array.isArray(ev.hand_span) && ev.hand_span.length === 2) {
+      const spanLo = Math.max(0, Number(ev.hand_span[0]));
+      const spanHi = Math.min(24, Number(ev.hand_span[1]));
+      for (let s = 1; s <= 6; s += 1) {
+        for (let f = spanLo; f <= spanHi; f += 1) {
+          const boxCell = state.fretCells.get(s + ':' + f);
+          if (boxCell) {
+            boxCell.classList.add('is-hand-box');
+            state.highlightEls.push(boxCell);
+          }
+        }
+      }
+    }
+
+    // 过渡技巧路径与关联音符
+    const relatedTr = state.transitionByTo.get(focusIndex) || state.transitionByFrom.get(focusIndex);
+    if (relatedTr) {
+      const partnerIdx = relatedTr.to_index === focusIndex ? relatedTr.from_index : relatedTr.to_index;
+      const partnerRow = state.noteRows.find(function (entry) { return entry.eventIndex === partnerIdx; });
+      if (partnerRow) {
+        partnerRow.el.classList.add('is-linked');
+        state.highlightEls.push(partnerRow.el);
+      }
+      const partnerTab = tabCellForIndex(partnerIdx);
+      if (partnerTab) {
+        partnerTab.classList.add('is-linked');
+        state.highlightEls.push(partnerTab);
+      }
+      const isSlide = relatedTr.type === 'slide_up' || relatedTr.type === 'slide_down';
+      const pathClass = isSlide ? 'is-slide-path' : 'is-legato-path';
+      const fromCell = state.fretCells.get(relatedTr.string + ':' + relatedTr.from_fret);
+      const toCell = state.fretCells.get(relatedTr.string + ':' + relatedTr.to_fret);
+      if (fromCell) {
+        fromCell.classList.add('is-tech-from');
+        state.highlightEls.push(fromCell);
+      }
+      if (toCell) {
+        toCell.classList.add('is-tech-to');
+        state.highlightEls.push(toCell);
+      }
+      const fMin = Math.min(Number(relatedTr.from_fret), Number(relatedTr.to_fret));
+      const fMax = Math.max(Number(relatedTr.from_fret), Number(relatedTr.to_fret));
+      for (let midF = fMin + 1; midF < fMax; midF += 1) {
+        const midCell = state.fretCells.get(relatedTr.string + ':' + midF);
+        if (midCell) {
+          midCell.classList.add(pathClass);
+          state.highlightEls.push(midCell);
+        }
+      }
+    }
+
+    const fretCell = state.fretCells.get(pos.string + ':' + pos.fret);
+    if (fretCell) {
+      fretCell.classList.add(focusClass);
+      state.activeEls.push(fretCell);
+    }
+    const tabCell = tabCellForIndex(focusIndex) || tabCellForPosition(pos);
+    if (tabCell) {
+      tabCell.classList.add(focusClass);
+      state.activeEls.push(tabCell);
+      if (!isHoverOnly) scrollTabCellIntoView(tabCell);
+    }
+    updateFingeringInspector();
+    drawWaveform();
   }
 
   function setActiveIndex(index) {
     if (index === state.activeIndex) return;
     state.activeIndex = index;
-    clearActiveClasses();
-    if (index < 0 || !state.result) return;
-    const positions = state.result.tab && state.result.tab.positions;
-    const position = positions && positions[index];
-    if (!position) return;
-    const rowEntry = state.noteRows.find(function (entry) {
-      return Number(entry.note.start) === Number(position.start) && entry.note.midi === position.midi;
-    }) || state.noteRows.find(function (entry) {
-      return Math.abs(Number(entry.note.start) - Number(position.start)) < 0.001;
+    syncHighlight();
+  }
+
+  function selectNote(index, options) {
+    const opts = options || {};
+    if (!state.result) return -1;
+    const ev = state.eventByIndex.get(index);
+    if (!ev) {
+      state.selectedIndex = -1;
+      syncHighlight();
+      return -1;
+    }
+    state.selectedIndex = index;
+    if (opts.seek !== false) {
+      seekTo(Number(ev.start) || 0);
+    }
+    syncHighlight();
+    return index;
+  }
+
+  function setHoverIndex(index) {
+    const next = typeof index === 'number' && state.eventByIndex.has(index) ? index : -1;
+    if (next === state.hoverIndex) return;
+    state.hoverIndex = next;
+    syncHighlight();
+  }
+
+  function setTechniqueFilter(filter) {
+    const valid = TECH_FILTER_ITEMS.some(function (item) { return item.key === filter; }) ? filter : 'all';
+    state.techniqueFilter = valid;
+    renderTechniqueBar();
+    syncHighlight();
+    return valid;
+  }
+
+  function setTabViewMode(mode) {
+    const next = mode === 'standard' ? 'standard' : 'refined';
+    if (state.tabViewMode === next) return next;
+    state.tabViewMode = next;
+    updateTabViewButton();
+    if (state.result && state.result.tab) {
+      renderTab(state.result.tab);
+      renderFretboard(state.result.tab);
+      syncHighlight();
+    }
+    return next;
+  }
+
+  function buildLoopRangeForIndex(index) {
+    const ev = state.eventByIndex.get(index);
+    if (!ev) return null;
+    const duration = state.duration || 0;
+    const tr = state.transitionByTo.get(index) || state.transitionByFrom.get(index);
+    let start = Math.max(0, Number(ev.start) - 0.12);
+    let end = Number(ev.start) + Number(ev.duration) + 0.18;
+    if (tr) {
+      const a = state.eventByIndex.get(tr.from_index);
+      const b = state.eventByIndex.get(tr.to_index);
+      if (a && b) {
+        start = Math.max(0, Math.min(a.start, b.start) - 0.15);
+        end = Math.max(a.start + a.duration, b.start + b.duration) + 0.25;
+      }
+    }
+    if (duration > 0) end = Math.min(duration, end);
+    if (end - start < 0.25) end = duration > 0 ? Math.min(duration, start + 0.5) : start + 0.5;
+    return { start: Number(start.toFixed(3)), end: Number(end.toFixed(3)), label: '乐句循环' };
+  }
+
+  function toggleLoopPhrase() {
+    if (!state.result || !state.eventByIndex.size) return null;
+    if (state.loopRange) {
+      state.loopRange = null;
+      updateLoopButton();
+      drawWaveform();
+      return null;
+    }
+    const target = state.selectedIndex >= 0 ? state.selectedIndex : (state.activeIndex >= 0 ? state.activeIndex : 0);
+    const range = buildLoopRangeForIndex(target);
+    if (!range) return null;
+    state.loopRange = range;
+    updateLoopButton();
+    seekTo(range.start);
+    drawWaveform();
+    showToast('已开启片段循环：' + range.start.toFixed(1) + '–' + range.end.toFixed(1) + ' s');
+    return range;
+  }
+
+  function stepNote(delta) {
+    if (!state.result || !state.eventByIndex.size) return -1;
+    const indices = [];
+    state.eventByIndex.forEach(function (ev) {
+      if (noteMatchesFilter(ev.index, state.techniqueFilter)) indices.push(ev.index);
     });
-    if (rowEntry) {
-      rowEntry.el.classList.add('is-active');
-      state.activeEls.push(rowEntry.el);
-    }
-    const fretKey = position.string + ':' + position.fret;
-    const fretCell = state.fretCells.get(fretKey);
-    if (fretCell) {
-      fretCell.classList.add('is-active');
-      state.activeEls.push(fretCell);
-    }
-    const tabCell = tabCellForPosition(position);
-    if (tabCell) {
-      tabCell.classList.add('is-active');
-      state.activeEls.push(tabCell);
-      scrollTabCellIntoView(tabCell);
+    indices.sort(function (a, b) { return a - b; });
+    if (!indices.length) return -1;
+    const current = state.selectedIndex >= 0 ? state.selectedIndex : state.activeIndex;
+    const pos = indices.indexOf(current);
+    const nextPos = pos < 0
+      ? (delta < 0 ? indices.length - 1 : 0)
+      : (pos + delta + indices.length) % indices.length;
+    return selectNote(indices[nextPos], { seek: true });
+  }
+
+  function scrollNoteRowIntoView(rowEl) {
+    const scroll = rowEl && rowEl.closest ? rowEl.closest('.table-scroll') : null;
+    if (!scroll || !rowEl) return;
+    const rowRect = rowEl.getBoundingClientRect();
+    const scrollRect = scroll.getBoundingClientRect();
+    if (rowRect.top < scrollRect.top + 28) {
+      scroll.scrollTop -= (scrollRect.top + 28 - rowRect.top);
+    } else if (rowRect.bottom > scrollRect.bottom - 8) {
+      scroll.scrollTop += (rowRect.bottom - scrollRect.bottom + 8);
     }
   }
 
@@ -1869,7 +2809,15 @@
     const audio = els.audio;
     if (!audio) return -1;
     const duration = state.duration || (Number.isFinite(audio.duration) ? audio.duration : 0);
-    const current = Number(audio.currentTime) || 0;
+    let current = Number(audio.currentTime) || 0;
+    if (!audio.paused && state.loopRange && state.loopRange.end > state.loopRange.start + 0.05 && current >= state.loopRange.end) {
+      try {
+        audio.currentTime = state.loopRange.start;
+        current = state.loopRange.start;
+      } catch (error) {
+        /* 忽略跳转失败 */
+      }
+    }
     if (duration > 0) {
       const ratio = clamp(current / duration, 0, 1);
       if (els.seek) {
@@ -2183,8 +3131,14 @@
       }
       request.onupgradeneeded = function () {
         const db = request.result;
+        let store;
         if (!db.objectStoreNames.contains(SAMPLE_STORE_NAME)) {
-          db.createObjectStore(SAMPLE_STORE_NAME, { keyPath: 'id' });
+          store = db.createObjectStore(SAMPLE_STORE_NAME, { keyPath: 'id' });
+        } else if (request.transaction) {
+          store = request.transaction.objectStore(SAMPLE_STORE_NAME);
+        }
+        if (store && store.indexNames && typeof store.createIndex === 'function' && !store.indexNames.contains('savedAt')) {
+          try { store.createIndex('savedAt', 'savedAt', { unique: false }); } catch (error) { /* 忽略索引异常 */ }
         }
       };
       request.onsuccess = function () { resolve(request.result); };
@@ -2192,6 +3146,72 @@
       request.onblocked = function () { resolve(null); };
     });
     return sampleDbPromise;
+  }
+
+  function currentParamsKey(paramsOverride) {
+    const parsed = paramsOverride ? { ok: true, params: paramsOverride } : readParams();
+    if (!parsed.ok || !parsed.params) return '';
+    const p = parsed.params;
+    return [
+      normalizeMode(p.instrument || state.mode),
+      String(p.tuning || 'standard'),
+      String(Number(p.capo) || 0),
+      String(Number(p.quantize) || 0),
+      p.bpm === null || p.bpm === undefined ? 'auto' : String(Number(p.bpm)),
+    ].join('|');
+  }
+
+  function buildHistorySummary(result) {
+    const meta = (result && result.meta) || {};
+    const tab = (result && result.tab) || {};
+    const tech = (result && result.analysis && result.analysis.techniques) || state.techniques || {};
+    const techCounts = tech.counts || {};
+    const techCount = Object.keys(techCounts).reduce(function (sum, key) {
+      return sum + (Number(techCounts[key]) || 0);
+    }, 0);
+    const posSummary = tech.position_summary || {};
+    return {
+      noteCount: meta.note_count != null ? Number(meta.note_count) : (Array.isArray(result && result.notes) ? result.notes.length : 0),
+      measureCount: Array.isArray(tab.measures) ? tab.measures.length : 0,
+      duration: Number(meta.duration) || 0,
+      bpm: Number(meta.tempo_bpm) || 0,
+      tuningLabel: meta.tuning_label || TUNING_LABELS[meta.tuning] || '',
+      mode: parseMode(meta.instrument) || state.mode,
+      primarySpan: Array.isArray(posSummary.primary_span) ? posSummary.primary_span.slice(0, 2) : [],
+      shiftCount: Number(posSummary.shift_count) || 0,
+      techCount: techCount,
+      techCounts: techCounts,
+    };
+  }
+
+  function updateSampleHistoryAnalysis(file, result, params) {
+    if (!file || !result) return Promise.resolve(false);
+    const id = historyIdFor(file);
+    return openSampleDb().then(function (db) {
+      if (!db) return false;
+      return getSampleHistory(id).then(function (existing) {
+        if (!existing || !existing.blob) return false;
+        const summary = buildHistorySummary(result);
+        const key = currentParamsKey(params);
+        let serializedSize = Infinity;
+        try { serializedSize = JSON.stringify(result).length; } catch (error) { serializedSize = Infinity; }
+        const withCache = Object.assign({}, existing, {
+          duration: summary.duration,
+          mode: summary.mode,
+          params: params || existing.params || null,
+          summary: summary,
+          cachedParamsKey: key,
+          cachedResult: serializedSize <= SAMPLE_CACHE_MAX_BYTES ? result : null,
+          savedAt: Date.now(),
+        });
+        return writeSampleStore(db, function (store) { store.put(withCache); }).then(function (ok) {
+          if (ok) return true;
+          // 配额受限时自动降级为仅存摘要
+          const summaryOnly = Object.assign({}, withCache, { cachedResult: null });
+          return writeSampleStore(db, function (store) { store.put(summaryOnly); });
+        });
+      });
+    }).catch(function () { return false; });
   }
 
   function historyIdFor(file) {
@@ -2304,7 +3324,22 @@
       name.textContent = entry.name;
       const meta = document.createElement('span');
       meta.className = 'sample-history-meta';
-      meta.textContent = formatBytes(entry.size);
+      const metaParts = [formatBytes(entry.size)];
+      if (entry.summary && typeof entry.summary === 'object') {
+        if (entry.summary.duration > 0) metaParts.push(Number(entry.summary.duration).toFixed(1) + 's');
+        if (entry.summary.bpm > 0) metaParts.push(Math.round(Number(entry.summary.bpm)) + ' BPM');
+        if (entry.summary.mode && MODE_LABELS[entry.summary.mode]) {
+          metaParts.push(entry.summary.mode === 'acoustic' ? '木吉他' : '电吉他');
+        }
+        if (Number(entry.summary.techCount) > 0) metaParts.push('技巧 ' + Number(entry.summary.techCount));
+      }
+      meta.textContent = metaParts.join(' · ');
+      if (entry.cachedResult) {
+        const cacheBadge = document.createElement('span');
+        cacheBadge.className = 'sample-history-cache-badge';
+        cacheBadge.textContent = '已缓存';
+        meta.appendChild(cacheBadge);
+      }
       load.appendChild(name);
       load.appendChild(meta);
       const remove = document.createElement('button');
@@ -2341,12 +3376,54 @@
       setStatus('正在分析中，请稍候再载入历史样本…');
       return Promise.resolve({ ok: false, message: 'busy' });
     }
+    if (state.recordSession || state.recordPending) {
+      setStatus('正在录音，请先停止或取消录音后再载入历史样本…');
+      return Promise.resolve({ ok: false, message: 'recording' });
+    }
     return getSampleHistory(id).then(function (entry) {
       if (!entry || !entry.blob) {
         showError('历史样本已不存在，可能已被浏览器清理。');
         return refreshSampleHistory();
       }
       const file = new File([entry.blob], entry.name || 'history.wav', { type: entry.type || 'audio/wav' });
+      const activeKey = currentParamsKey();
+      const canInstantRestore = !!(
+        entry.cachedResult &&
+        resultMode(entry.cachedResult) === state.mode &&
+        entry.cachedParamsKey &&
+        activeKey &&
+        entry.cachedParamsKey === activeKey &&
+        resultMatchesDisplayedParams(entry.cachedResult)
+      );
+      if (canInstantRestore) {
+        hideError();
+        state.file = file;
+        state.peaks = null;
+        state.duration = Number(entry.duration) || 0;
+        resetResults();
+        drawWaveform();
+        if (els.fileRow) els.fileRow.hidden = false;
+        if (els.fileName) {
+          els.fileName.textContent = file.name;
+          els.fileName.title = file.name;
+        }
+        if (els.fileDetail) {
+          els.fileDetail.textContent = formatBytes(file.size) + (state.duration > 0 ? ' · ' + formatTime(state.duration) : '') + ' · 缓存恢复';
+        }
+        if (els.btnTranscribe) els.btnTranscribe.disabled = false;
+        loadAudioMetadata(file).then(function (duration) {
+          if (state.file !== file) return;
+          if (duration > 0) state.duration = duration;
+          if (els.timeTotal) els.timeTotal.textContent = formatTime(state.duration);
+          if (els.waveBadge) els.waveBadge.textContent = state.duration > 0 ? formatTime(state.duration) : '—';
+          if (els.playhead) els.playhead.hidden = !state.duration;
+          decodeWaveform(file);
+        });
+        finishSteps();
+        renderResult(entry.cachedResult, 0, { skipHistoryCache: true });
+        setStatus('已从本机历史缓存即时恢复（可点「重新分析」刷新）');
+        return { ok: true, cached: true, result: entry.cachedResult };
+      }
       return handleFile(file, { skipHistory: true });
     });
   }
@@ -2363,6 +3440,10 @@
   function handleFile(file, options) {
     const opts = options || {};
     if (!file) return Promise.resolve({ ok: false, message: 'empty' });
+    if (state.recordSession || state.recordPending) {
+      setStatus('正在录音，请先停止或取消录音后再更换音频…');
+      return Promise.resolve({ ok: false, message: 'recording' });
+    }
     if (state.busy) {
       setStatus('正在分析中，请稍候再选择新文件…');
       return Promise.resolve({ ok: false, message: 'busy' });
@@ -2419,8 +3500,8 @@
       setStatus('正在分析中，请稍候再载入示例…');
       return Promise.resolve({ ok: false, message: 'busy' });
     }
-    if (state.recordSession) {
-      setStatus('正在录音，请先停止录音后再载入示例…');
+    if (state.recordSession || state.recordPending) {
+      setStatus('正在录音，请先停止或取消录音后再载入示例…');
       return Promise.resolve({ ok: false, message: 'recording' });
     }
     setStatus('正在载入示例音频…');
@@ -2465,22 +3546,45 @@
     'audio/ogg;codecs=opus',
   ];
   const RECORD_MAX_SECONDS = 300;
+  const RECORD_MIN_SECONDS = 0.08;
+  const RECORD_MAX_PCM_BYTES = 60 * 1024 * 1024;
+  const RECORD_SILENCE_PEAK = 0.002;
+
+  function hasNativeAndroidRecorder() {
+    return !!(
+      OFFLINE_MODE &&
+      window.GTSAndroid &&
+      typeof window.GTSAndroid.startNativeRecord === 'function' &&
+      typeof window.GTSAndroid.stopNativeRecord === 'function' &&
+      typeof window.GTSAndroid.cancelNativeRecord === 'function'
+    );
+  }
+
+  function hasWebAudioCapture() {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    return !!(AudioCtx && typeof AudioCtx === 'function');
+  }
 
   function recordSupportError() {
+    if (hasNativeAndroidRecorder()) {
+      return '';
+    }
     if (window.isSecureContext === false) {
       return '当前页面不是安全上下文（HTTPS 或 localhost），浏览器禁止使用麦克风：请用手机系统录音机录好后上传，或在本机用 localhost 打开页面录音。';
     }
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
       return '当前浏览器不支持麦克风录音：请改用系统录音机录好后上传。';
     }
-    if (typeof window.MediaRecorder !== 'function') {
-      return '当前浏览器不支持 MediaRecorder 录音：请改用系统录音机录好后上传。';
+    if (!hasWebAudioCapture() && typeof window.MediaRecorder !== 'function') {
+      return '当前浏览器不支持录音：请改用系统录音机录好后上传。';
     }
     return '';
   }
 
   function pickRecordMime() {
-    if (typeof window.MediaRecorder.isTypeSupported !== 'function') return '';
+    if (typeof window.MediaRecorder !== 'function' || typeof window.MediaRecorder.isTypeSupported !== 'function') {
+      return '';
+    }
     for (let index = 0; index < RECORD_MIME_CANDIDATES.length; index += 1) {
       if (window.MediaRecorder.isTypeSupported(RECORD_MIME_CANDIDATES[index])) {
         return RECORD_MIME_CANDIDATES[index];
@@ -2490,60 +3594,277 @@
   }
 
   function recordExtension(mime) {
-    return /mp4|m4a|aac/i.test(String(mime || '')) ? 'm4a' : 'webm';
+    const text = String(mime || '').toLowerCase();
+    if (/wav|wave/.test(text)) return 'wav';
+    if (/webm/.test(text)) return 'webm';
+    if (/mp4|m4a|aac/.test(text)) return 'm4a';
+    if (/ogg/.test(text)) return 'ogg';
+    if (/mpeg|mp3/.test(text)) return 'mp3';
+    if (/flac/.test(text)) return 'flac';
+    return 'webm';
+  }
+
+  function computeChunkLevel(samples) {
+    if (!samples || !samples.length) return { peak: 0, rms: 0, level: 0 };
+    let peak = 0;
+    let sumSq = 0;
+    for (let i = 0; i < samples.length; i += 1) {
+      const value = samples[i];
+      const absVal = value < 0 ? -value : value;
+      if (absVal > peak) peak = absVal;
+      sumSq += value * value;
+    }
+    const rms = Math.sqrt(sumSq / samples.length);
+    const level = Math.max(peak * 0.85, Math.min(1, rms * 2.2));
+    return { peak: Math.min(1, peak), rms: Math.min(1, rms), level: Math.min(1, level) };
+  }
+
+  function encodePcmWav(chunks, totalSamples, sampleRate) {
+    const sr = Number(sampleRate) > 0 ? Math.round(Number(sampleRate)) : 22050;
+    const list = Array.isArray(chunks) ? chunks : [];
+    let count = Number(totalSamples) || 0;
+    if (count <= 0) {
+      for (let i = 0; i < list.length; i += 1) {
+        if (list[i] && list[i].length) count += list[i].length;
+      }
+    }
+    const decimate = sr > 48000 ? Math.max(2, Math.round(sr / 24000)) : 1;
+    const outSr = Math.round(sr / decimate);
+    const maxSamples = Math.floor(RECORD_MAX_PCM_BYTES / 2);
+    const estimated = Math.floor(count / decimate);
+    const outCount = Math.min(maxSamples, estimated);
+    if (outCount <= 0) {
+      return { buffer: new ArrayBuffer(0), blob: null, duration: 0, sampleRate: outSr, bytes: 0, maxPeak: 0 };
+    }
+    const dataBytes = outCount * 2;
+    const buffer = new ArrayBuffer(44 + dataBytes);
+    const view = new DataView(buffer);
+    const writeAscii = function (offset, str) {
+      for (let i = 0; i < str.length; i += 1) view.setUint8(offset + i, str.charCodeAt(i));
+    };
+    writeAscii(0, 'RIFF');
+    view.setUint32(4, 36 + dataBytes, true);
+    writeAscii(8, 'WAVE');
+    writeAscii(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, outSr, true);
+    view.setUint32(28, outSr * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeAscii(36, 'data');
+    view.setUint32(40, dataBytes, true);
+
+    let outIndex = 0;
+    let srcIndex = 0;
+    let maxPeak = 0;
+    let acc = 0;
+    let accCount = 0;
+    for (let c = 0; c < list.length && outIndex < outCount; c += 1) {
+      const chunk = list[c];
+      if (!chunk || !chunk.length) continue;
+      for (let j = 0; j < chunk.length && outIndex < outCount; j += 1) {
+        const sample = Number(chunk[j]) || 0;
+        const clamped = sample < -1 ? -1 : (sample > 1 ? 1 : sample);
+        const absVal = clamped < 0 ? -clamped : clamped;
+        if (absVal > maxPeak) maxPeak = absVal;
+        acc += clamped;
+        accCount += 1;
+        srcIndex += 1;
+        if (accCount >= decimate) {
+          const avg = acc / accCount;
+          const int16 = avg < 0 ? Math.round(avg * 32768) : Math.round(avg * 32767);
+          view.setInt16(44 + outIndex * 2, Math.max(-32768, Math.min(32767, int16)), true);
+          outIndex += 1;
+          acc = 0;
+          accCount = 0;
+        }
+      }
+    }
+    const actualDataBytes = outIndex * 2;
+    if (actualDataBytes !== dataBytes) {
+      view.setUint32(4, 36 + actualDataBytes, true);
+      view.setUint32(40, actualDataBytes, true);
+    }
+    const finalBuffer = actualDataBytes === dataBytes ? buffer : buffer.slice(0, 44 + actualDataBytes);
+    const blob = typeof Blob === 'function' ? new Blob([finalBuffer], { type: 'audio/wav' }) : null;
+    return {
+      buffer: finalBuffer,
+      blob: blob,
+      duration: outSr > 0 ? outIndex / outSr : 0,
+      sampleRate: outSr,
+      bytes: finalBuffer.byteLength,
+      maxPeak: maxPeak,
+    };
+  }
+
+  function updateRecordMeter(level) {
+    const safe = clamp(Number(level) || 0, 0, 1);
+    const pct = Math.round(safe * 100);
+    if (els.recordMeterBar) {
+      els.recordMeterBar.style.width = pct + '%';
+      els.recordMeterBar.classList.toggle('is-hot', safe >= 0.92);
+    }
+    if (els.recordLevel) {
+      els.recordLevel.textContent = '音量 ' + pct + '%';
+    }
+  }
+
+  function syncRecordPanelVisibility() {
+    if (!els.recordPanel) return;
+    const statusVisible = !!(els.recordStatus && !els.recordStatus.hidden && els.recordStatus.textContent);
+    const meterVisible = !!(els.recordMeter && !els.recordMeter.hidden);
+    const cancelVisible = !!(els.btnRecordCancel && !els.btnRecordCancel.hidden);
+    els.recordPanel.hidden = !(statusVisible || meterVisible || cancelVisible);
   }
 
   function setRecordStatus(message) {
-    if (!els.recordStatus) return;
-    if (!message) {
-      els.recordStatus.textContent = '';
-      els.recordStatus.hidden = true;
-      return;
+    if (els.recordStatus) {
+      if (!message) {
+        els.recordStatus.textContent = '';
+        els.recordStatus.hidden = true;
+      } else {
+        els.recordStatus.textContent = message;
+        els.recordStatus.hidden = false;
+      }
     }
-    els.recordStatus.textContent = message;
-    els.recordStatus.hidden = false;
+    syncRecordPanelVisibility();
   }
 
-  function setRecordingUi(active) {
-    if (!els.btnRecord) return;
-    els.btnRecord.textContent = active ? '■ 停止录音' : '● 录音';
-    els.btnRecord.setAttribute('aria-pressed', active ? 'true' : 'false');
-    els.btnRecord.classList.toggle('is-recording', active);
+  function setRecordingUi(active, pending) {
+    const isActive = !!active;
+    const isPending = !!pending && !isActive;
+    if (els.btnRecord) {
+      if (isActive) els.btnRecord.textContent = '■ 停止录音';
+      else if (isPending) els.btnRecord.textContent = '… 请求权限';
+      else els.btnRecord.textContent = '● 录音';
+      els.btnRecord.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      els.btnRecord.classList.toggle('is-recording', isActive);
+      els.btnRecord.classList.toggle('is-pending', isPending);
+    }
+    if (els.btnRecordCancel) {
+      els.btnRecordCancel.hidden = !(isActive || isPending);
+    }
+    if (els.recordMeter) {
+      els.recordMeter.hidden = !isActive;
+    }
+    if (!isActive) {
+      updateRecordMeter(0);
+    }
+    syncRecordPanelVisibility();
   }
 
   function stopRecordTracks(session) {
     if (!session || !session.stream) return;
     try {
-      session.stream.getTracks().forEach(function (track) { track.stop(); });
+      session.stream.getTracks().forEach(function (track) {
+        if (session.onTrackEnded && typeof track.removeEventListener === 'function') {
+          track.removeEventListener('ended', session.onTrackEnded);
+        }
+        track.stop();
+      });
     } catch (error) {
       /* 忽略：轨道可能已停止 */
     }
   }
 
-  function finishRecording() {
-    const session = state.recordSession;
-    state.recordSession = null;
-    setRecordingUi(false);
+  function teardownWebAudio(session) {
+    if (!session) return;
+    try {
+      if (session.processor) {
+        session.processor.onaudioprocess = null;
+        session.processor.disconnect();
+      }
+    } catch (error) { /* 忽略 */ }
+    try { if (session.source) session.source.disconnect(); } catch (error) { /* 忽略 */ }
+    try { if (session.gain) session.gain.disconnect(); } catch (error) { /* 忽略 */ }
+    try {
+      if (session.audioCtx && typeof session.audioCtx.close === 'function' && session.audioCtx.state !== 'closed') {
+        session.audioCtx.close().catch(function () {});
+      }
+    } catch (error) { /* 忽略 */ }
+    session.processor = null;
+    session.source = null;
+    session.gain = null;
+    session.audioCtx = null;
+  }
+
+  function clearRecordTimer() {
     if (state.recordTimer) {
       clearInterval(state.recordTimer);
       state.recordTimer = 0;
     }
-    stopRecordTracks(session);
-    setRecordStatus('');
-    if (!session) return Promise.resolve({ ok: false, message: 'no-recording' });
-    const type = session.mime || (session.chunks.length ? session.chunks[0].type : '') || 'audio/webm';
-    const blob = new Blob(session.chunks, { type: type });
-    if (!blob.size) {
-      const message = '录音为空：没有采集到音频数据，请检查麦克风后重试。';
-      showError(message);
-      setStatus('录音失败');
-      return Promise.resolve({ ok: false, message: message });
+  }
+
+  function finishRecording(options) {
+    const opts = options || {};
+    const session = state.recordSession;
+    if (!session) {
+      state.recordPending = false;
+      clearRecordTimer();
+      setRecordingUi(false, false);
+      return Promise.resolve({ ok: false, message: 'no-recording' });
     }
-    const seconds = Math.max(0, (Date.now() - session.startedAt) / 1000);
-    const file = new File([blob], '录音_' + formatDateStamp(new Date()) + '.' + recordExtension(type), { type: blob.type });
-    setRecordStatus('录音完成（' + formatTime(seconds) + '），正在分析…');
+    if (session.finished) return Promise.resolve({ ok: false, message: 'already-finished' });
+    session.finished = true;
+    state.recordSession = null;
+    state.recordPending = false;
+    clearRecordTimer();
+    setRecordingUi(false, false);
+    if (session.mode === 'webaudio') {
+      teardownWebAudio(session);
+    }
+    stopRecordTracks(session);
+    if (session.cancelled) {
+      setRecordStatus('');
+      return Promise.resolve({ ok: false, cancelled: true });
+    }
+    if (session.mode === 'native') {
+      setRecordStatus('');
+      return Promise.resolve({ ok: true, mode: 'native' });
+    }
+    let file = null;
+    let seconds = Math.max(0, (Date.now() - session.startedAt) / 1000);
+    let maxPeak = session.maxPeak || 0;
+    if (session.mode === 'webaudio') {
+      const encoded = encodePcmWav(session.chunks, session.totalSamples, session.sampleRate);
+      if (!encoded.blob || !encoded.bytes || encoded.duration < RECORD_MIN_SECONDS) {
+        const message = '录音为空或过短（不足 ' + RECORD_MIN_SECONDS.toFixed(2) + ' 秒），请延长录音后重试。';
+        setRecordStatus('');
+        showError(message);
+        setStatus('录音失败');
+        return Promise.resolve({ ok: false, message: message });
+      }
+      seconds = encoded.duration;
+      maxPeak = Math.max(maxPeak, encoded.maxPeak || 0);
+      file = new File([encoded.blob], '录音_' + formatDateStamp(new Date()) + '.wav', { type: 'audio/wav' });
+    } else {
+      const liveMime = (session.recorder && session.recorder.mimeType) || session.mime || '';
+      const chunkType = (session.chunks.length && session.chunks[0].type) || '';
+      const type = liveMime || chunkType || 'audio/webm';
+      const blob = new Blob(session.chunks, { type: type });
+      if (!blob.size || seconds < RECORD_MIN_SECONDS) {
+        const message = !blob.size
+          ? '录音为空：没有采集到音频数据，请检查麦克风后重试。'
+          : '录音过短（不足 ' + RECORD_MIN_SECONDS.toFixed(2) + ' 秒），请延长录音后重试。';
+        setRecordStatus('');
+        showError(message);
+        setStatus('录音失败');
+        return Promise.resolve({ ok: false, message: message });
+      }
+      file = new File([blob], '录音_' + formatDateStamp(new Date()) + '.' + recordExtension(type), { type: blob.type || type });
+    }
+    const lowVolume = session.mode === 'webaudio' && maxPeak < RECORD_SILENCE_PEAK;
+    const prefix = opts.interrupted ? '麦克风已断开，已保留已录部分（' : '录音完成（';
+    setRecordStatus(prefix + formatTime(seconds) + '），正在分析…');
     return handleFile(file).then(function (result) {
       setRecordStatus('');
+      if (lowVolume) {
+        setStatus('录音完成，但音量极低（接近静音），请检查麦克风输入音量或是否静音。');
+      } else if (opts.interrupted) {
+        setStatus('麦克风已断开，已自动分析已录音频。');
+      }
       return result;
     }).catch(function (error) {
       setRecordStatus('');
@@ -2554,24 +3875,76 @@
   function stopRecording() {
     const session = state.recordSession;
     if (!session) return Promise.resolve({ ok: false, message: 'not-recording' });
-    if (session.recorder && session.recorder.state !== 'inactive') {
+    if (session.mode === 'native') {
+      if (session.stopping) return Promise.resolve({ ok: true });
+      session.stopping = true;
+      setRecordStatus('正在保存录音…');
+      try {
+        window.GTSAndroid.stopNativeRecord();
+      } catch (error) {
+        handleRecordError(error);
+      }
+      return Promise.resolve({ ok: true });
+    }
+    if (session.mode === 'mediarecorder' && session.recorder && session.recorder.state !== 'inactive') {
       try {
         session.recorder.stop();
       } catch (error) {
-        finishRecording();
+        return finishRecording();
       }
       return Promise.resolve({ ok: true });
     }
     return finishRecording();
   }
 
+  function cancelRecording() {
+    if (state.recordPending && !state.recordSession) {
+      state.recordCancelRequested = true;
+      state.recordPending = false;
+      if (hasNativeAndroidRecorder()) {
+        try { window.GTSAndroid.cancelNativeRecord(); } catch (error) { /* 忽略 */ }
+      }
+      clearRecordTimer();
+      setRecordingUi(false, false);
+      setRecordStatus('');
+      setStatus('已取消本次录音。');
+      return;
+    }
+    const session = state.recordSession;
+    if (!session) return;
+    session.cancelled = true;
+    if (session.mode === 'native') {
+      state.recordSession = null;
+      state.recordPending = false;
+      clearRecordTimer();
+      setRecordingUi(false, false);
+      setRecordStatus('');
+      try { window.GTSAndroid.cancelNativeRecord(); } catch (error) { /* 忽略 */ }
+      setStatus('已取消本次录音。');
+      return;
+    }
+    if (session.mode === 'mediarecorder' && session.recorder && session.recorder.state !== 'inactive') {
+      try {
+        session.recorder.stop();
+      } catch (error) {
+        finishRecording();
+      }
+      setStatus('已取消本次录音。');
+      return;
+    }
+    finishRecording();
+    setStatus('已取消本次录音。');
+  }
+
   function handleRecordError(error) {
     const name = error && error.name;
     let message = '无法开始录音：' + ((error && error.message) || '未知错误');
     if (name === 'NotAllowedError' || name === 'SecurityError') {
-      message = '麦克风权限被拒绝：请在浏览器地址栏的权限设置中允许本站使用麦克风后重试。';
+      message = OFFLINE_MODE
+        ? '麦克风权限被拒绝：请在手机「设置 → 应用 → GuitarTab Studio → 权限」中允许麦克风后重试，或改用选择音频文件。'
+        : '麦克风权限被拒绝：请在浏览器地址栏权限设置及系统隐私设置中允许本站使用麦克风后重试。';
     } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
-      message = '未找到可用麦克风：请连接麦克风，或改用手机系统录音后上传。';
+      message = '未找到可用麦克风：请连接麦克风，或改用系统录音后上传。';
     } else if (name === 'NotReadableError' || name === 'TrackStartError') {
       message = '麦克风被占用或不可读：请关闭其他占用麦克风的程序后重试。';
     } else if (name === 'OverconstrainedError') {
@@ -2579,13 +3952,16 @@
     }
     const session = state.recordSession;
     state.recordSession = null;
-    if (state.recordTimer) {
-      clearInterval(state.recordTimer);
-      state.recordTimer = 0;
+    state.recordPending = false;
+    state.recordCancelRequested = false;
+    clearRecordTimer();
+    if (session) {
+      session.finished = true;
+      if (session.mode === 'webaudio') teardownWebAudio(session);
+      stopRecordTracks(session);
     }
-    stopRecordTracks(session);
-    setRecordingUi(false);
-    setRecordStatus('');
+    setRecordingUi(false, false);
+    setRecordStatus(message);
     showError(message);
     setStatus('录音失败');
   }
@@ -2616,9 +3992,245 @@
     return new MediaRecorder(stream);
   }
 
+  function bindTrackEnded(session, stream) {
+    if (!stream || typeof stream.getAudioTracks !== 'function') return;
+    const handler = function () {
+      if (state.recordSession === session && !session.finished && !session.cancelled) {
+        finishRecording({ interrupted: true });
+      }
+    };
+    session.onTrackEnded = handler;
+    stream.getAudioTracks().forEach(function (track) {
+      if (typeof track.addEventListener === 'function') {
+        track.addEventListener('ended', handler);
+      }
+    });
+  }
+
+  function startRecordTimer(session) {
+    clearRecordTimer();
+    state.recordTimer = window.setInterval(function () {
+      if (state.recordSession !== session || session.finished) {
+        clearRecordTimer();
+        return;
+      }
+      const seconds = (Date.now() - session.startedAt) / 1000;
+      if (session.mode === 'native' && window.GTSAndroid && typeof window.GTSAndroid.getNativeRecordLevel === 'function') {
+        try {
+          session.currentLevel = Number(window.GTSAndroid.getNativeRecordLevel()) || 0;
+        } catch (error) { /* 忽略 */ }
+      }
+      if (seconds >= RECORD_MAX_SECONDS) {
+        setRecordStatus('已达到 5 分钟上限，正在停止并分析…');
+        stopRecording();
+        return;
+      }
+      updateRecordMeter(session.currentLevel || 0);
+      setRecordStatus('录音中 ' + formatTime(seconds) + ' · 再次点击停止（最长 5 分钟）');
+      if (els.btnRecord) els.btnRecord.textContent = '■ 停止 ' + formatTime(seconds);
+    }, session.mode === 'native' ? 150 : 120);
+  }
+
+  function startNativeAndroidRecording() {
+    state.recordPending = true;
+    state.recordCancelRequested = false;
+    setRecordingUi(false, true);
+    setStatus('正在请求麦克风权限…');
+    setRecordStatus('正在启动麦克风…');
+    window.__gtsNativeRecordCallback = function (msg) {
+      const event = msg && msg.event;
+      if (event === 'started') {
+        if (state.recordCancelRequested) {
+          state.recordCancelRequested = false;
+          state.recordPending = false;
+          try { window.GTSAndroid.cancelNativeRecord(); } catch (error) { /* 忽略 */ }
+          setRecordingUi(false, false);
+          setRecordStatus('');
+          return;
+        }
+        state.recordPending = false;
+        const session = {
+          mode: 'native',
+          startedAt: Date.now(),
+          sampleRate: Number(msg.sampleRate) || 22050,
+          currentLevel: 0,
+          finished: false,
+          cancelled: false,
+          stopping: false,
+        };
+        state.recordSession = session;
+        setRecordingUi(true, false);
+        setStatus('录音中…再次点击「停止」结束并自动分析，或点「取消」丢弃');
+        startRecordTimer(session);
+        return;
+      }
+      if (event === 'stopped') {
+        const session = state.recordSession;
+        const wasCancelled = !!(session && session.cancelled) || state.recordCancelRequested;
+        state.recordSession = null;
+        state.recordPending = false;
+        state.recordCancelRequested = false;
+        clearRecordTimer();
+        setRecordingUi(false, false);
+        if (wasCancelled) {
+          setRecordStatus('');
+          return;
+        }
+        const seconds = Number(msg.duration) || 0;
+        const maxPeak = Number(msg.maxPeak) || 0;
+        const filename = String(msg.filename || ('录音_' + formatDateStamp(new Date()) + '.wav'));
+        const url = String(msg.url || '');
+        if (!url) {
+          handleRecordError(new Error('未获取到录音文件地址'));
+          return;
+        }
+        setRecordStatus('录音完成（' + formatTime(seconds) + '），正在分析…');
+        fetch(url, { cache: 'no-store' }).then(function (resp) {
+          if (!resp.ok) throw new Error('读取录音失败（HTTP ' + resp.status + '）');
+          return resp.blob();
+        }).then(function (blob) {
+          const file = new File([blob], filename, { type: 'audio/wav' });
+          return handleFile(file);
+        }).then(function () {
+          setRecordStatus('');
+          if (maxPeak < RECORD_SILENCE_PEAK) {
+            setStatus('录音完成，但音量极低（接近静音），请检查麦克风是否静音。');
+          }
+        }).catch(function (error) {
+          handleRecordError(error);
+        });
+        return;
+      }
+      if (event === 'cancelled') {
+        state.recordSession = null;
+        state.recordPending = false;
+        state.recordCancelRequested = false;
+        clearRecordTimer();
+        setRecordingUi(false, false);
+        setRecordStatus('');
+        setStatus('已取消本次录音。');
+        return;
+      }
+      if (event === 'error') {
+        handleRecordError(new Error((msg && msg.message) || '原生录音失败'));
+      }
+    };
+    try {
+      window.GTSAndroid.startNativeRecord();
+    } catch (error) {
+      handleRecordError(error);
+    }
+  }
+
+  function startMediaRecorderSession(stream) {
+    const mime = pickRecordMime();
+    let recorder = null;
+    try {
+      recorder = createMediaRecorder(stream, mime);
+    } catch (error) {
+      stopRecordTracks({ stream: stream });
+      handleRecordError(error);
+      return;
+    }
+    const session = {
+      mode: 'mediarecorder',
+      recorder: recorder,
+      stream: stream,
+      chunks: [],
+      startedAt: Date.now(),
+      mime: recorder.mimeType || mime || '',
+      currentLevel: 0,
+      maxPeak: 0,
+      finished: false,
+      cancelled: false,
+    };
+    state.recordSession = session;
+    bindTrackEnded(session, stream);
+    recorder.addEventListener('dataavailable', function (event) {
+      if (event.data && event.data.size) session.chunks.push(event.data);
+    });
+    recorder.addEventListener('stop', function () { finishRecording(); });
+    recorder.addEventListener('error', function (event) { handleRecordError(event.error || event); });
+    try {
+      recorder.start(250);
+    } catch (error) {
+      try {
+        recorder.start();
+      } catch (fallbackError) {
+        state.recordSession = null;
+        stopRecordTracks(session);
+        handleRecordError(fallbackError);
+        return;
+      }
+    }
+    setRecordingUi(true, false);
+    setStatus('录音中…再次点击「停止」结束并自动分析，或点「取消」丢弃');
+    startRecordTimer(session);
+  }
+
+  function startWebAudioSession(audioCtx, stream) {
+    const source = audioCtx.createMediaStreamSource(stream);
+    if (typeof audioCtx.createScriptProcessor !== 'function') {
+      throw new Error('不支持 ScriptProcessorNode');
+    }
+    const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+    const gain = audioCtx.createGain();
+    gain.gain.value = 0;
+    const session = {
+      mode: 'webaudio',
+      audioCtx: audioCtx,
+      source: source,
+      processor: processor,
+      gain: gain,
+      stream: stream,
+      chunks: [],
+      totalSamples: 0,
+      sampleRate: audioCtx.sampleRate || 44100,
+      startedAt: Date.now(),
+      currentLevel: 0,
+      maxPeak: 0,
+      finished: false,
+      cancelled: false,
+    };
+    const maxSamples = Math.floor(RECORD_MAX_PCM_BYTES / 2);
+    processor.onaudioprocess = function (event) {
+      if (state.recordSession !== session || session.finished || session.cancelled) return;
+      const input = event.inputBuffer.getChannelData(0);
+      if (!input || !input.length) return;
+      const copy = new Float32Array(input);
+      const stats = computeChunkLevel(copy);
+      session.currentLevel = stats.level;
+      if (stats.peak > session.maxPeak) session.maxPeak = stats.peak;
+      if (session.totalSamples + copy.length > maxSamples) {
+        const remain = maxSamples - session.totalSamples;
+        if (remain > 0) {
+          session.chunks.push(copy.subarray(0, remain));
+          session.totalSamples += remain;
+        }
+        setRecordStatus('已达到录音体积上限，正在停止并分析…');
+        stopRecording();
+        return;
+      }
+      session.chunks.push(copy);
+      session.totalSamples += copy.length;
+    };
+    source.connect(processor);
+    processor.connect(gain);
+    gain.connect(audioCtx.destination);
+    state.recordSession = session;
+    bindTrackEnded(session, stream);
+    setRecordingUi(true, false);
+    setStatus('录音中…再次点击「停止」结束并自动分析，或点「取消」丢弃');
+    startRecordTimer(session);
+  }
+
   function startRecording() {
     if (state.recordSession) {
       stopRecording();
+      return;
+    }
+    if (state.recordPending) {
+      setStatus('正在等待麦克风权限授权…');
       return;
     }
     if (state.busy) {
@@ -2632,45 +4244,88 @@
       setStatus('无法录音');
       return;
     }
+    if (els.audio && !els.audio.paused) {
+      els.audio.pause();
+    }
+    if (hasNativeAndroidRecorder()) {
+      startNativeAndroidRecording();
+      return;
+    }
+    let audioCtx = null;
+    if (hasWebAudioCapture()) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      try {
+        audioCtx = new AudioCtx();
+      } catch (error) {
+        audioCtx = null;
+      }
+    }
+    state.recordPending = true;
+    state.recordCancelRequested = false;
+    setRecordingUi(false, true);
     setStatus('正在请求麦克风权限…');
     setRecordStatus('正在请求麦克风权限…');
     requestMicrophone().then(function (stream) {
-      const mime = pickRecordMime();
-      let recorder = null;
-      try {
-        recorder = createMediaRecorder(stream, mime);
-      } catch (error) {
+      if (state.recordCancelRequested) {
+        state.recordCancelRequested = false;
+        state.recordPending = false;
         stopRecordTracks({ stream: stream });
-        handleRecordError(error);
+        if (audioCtx && typeof audioCtx.close === 'function' && audioCtx.state !== 'closed') {
+          audioCtx.close().catch(function () {});
+        }
+        setRecordingUi(false, false);
+        setRecordStatus('');
         return;
       }
-      const session = {
-        recorder: recorder,
-        stream: stream,
-        chunks: [],
-        startedAt: Date.now(),
-        mime: recorder.mimeType || mime || '',
-      };
-      state.recordSession = session;
-      recorder.addEventListener('dataavailable', function (event) {
-        if (event.data && event.data.size) session.chunks.push(event.data);
-      });
-      recorder.addEventListener('stop', function () { finishRecording(); });
-      recorder.addEventListener('error', function (event) { handleRecordError(event.error || event); });
-      recorder.start(250);
-      setRecordingUi(true);
-      setStatus('录音中…再次点击「停止录音」结束并自动分析');
-      state.recordTimer = window.setInterval(function () {
-        const seconds = (Date.now() - session.startedAt) / 1000;
-        if (seconds >= RECORD_MAX_SECONDS) {
-          setRecordStatus('已达到 5 分钟上限，正在停止并分析…');
-          stopRecording();
-          return;
-        }
-        setRecordStatus('录音中 ' + formatTime(seconds) + ' · 再次点击停止（最长 5 分钟）');
-        if (els.btnRecord) els.btnRecord.textContent = '■ 停止 ' + formatTime(seconds);
-      }, 250);
-    }).catch(handleRecordError);
+      state.recordPending = false;
+      if (audioCtx) {
+        const resumePromise = audioCtx.state === 'suspended' && typeof audioCtx.resume === 'function'
+          ? audioCtx.resume()
+          : Promise.resolve();
+        Promise.resolve(resumePromise).then(function () {
+          if (state.recordCancelRequested) {
+            state.recordCancelRequested = false;
+            stopRecordTracks({ stream: stream });
+            if (typeof audioCtx.close === 'function' && audioCtx.state !== 'closed') {
+              audioCtx.close().catch(function () {});
+            }
+            setRecordingUi(false, false);
+            setRecordStatus('');
+            return;
+          }
+          try {
+            startWebAudioSession(audioCtx, stream);
+          } catch (error) {
+            if (typeof audioCtx.close === 'function' && audioCtx.state !== 'closed') {
+              audioCtx.close().catch(function () {});
+            }
+            if (typeof window.MediaRecorder === 'function') {
+              startMediaRecorderSession(stream);
+            } else {
+              stopRecordTracks({ stream: stream });
+              handleRecordError(error);
+            }
+          }
+        }).catch(function () {
+          if (typeof audioCtx.close === 'function' && audioCtx.state !== 'closed') {
+            audioCtx.close().catch(function () {});
+          }
+          if (typeof window.MediaRecorder === 'function') {
+            startMediaRecorderSession(stream);
+          } else {
+            stopRecordTracks({ stream: stream });
+            handleRecordError(new Error('音频上下文无法启动'));
+          }
+        });
+        return;
+      }
+      startMediaRecorderSession(stream);
+    }).catch(function (error) {
+      if (audioCtx && typeof audioCtx.close === 'function' && audioCtx.state !== 'closed') {
+        audioCtx.close().catch(function () {});
+      }
+      handleRecordError(error);
+    });
   }
 
   /* --------------------------------------------------------------- 健康检查 */
@@ -2812,6 +4467,10 @@
       });
     }
     if (els.btnRecord) els.btnRecord.addEventListener('click', function () { startRecording(); });
+    if (els.btnRecordCancel) els.btnRecordCancel.addEventListener('click', function () { cancelRecording(); });
+    window.addEventListener('pagehide', function () {
+      if (state.recordSession || state.recordPending) cancelRecording();
+    });
     if (els.btnTranscribe) els.btnTranscribe.addEventListener('click', function () {
       requestTranscribe({ reason: 'button' });
     });
@@ -2844,12 +4503,27 @@
       els.seek.addEventListener('input', function () { seekTo(Number(els.seek.value)); });
     }
     if (els.waveWrap) {
+      els.waveWrap.addEventListener('mousemove', function (event) {
+        if (!state.duration || !state.result) return;
+        const rect = els.waveform.getBoundingClientRect();
+        if (!rect.width) return;
+        const ratio = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+        setHoverIndex(findNearestNoteAtTime(ratio * state.duration));
+      });
+      els.waveWrap.addEventListener('mouseleave', function () {
+        if (state.hoverIndex >= 0) setHoverIndex(-1);
+      });
       els.waveWrap.addEventListener('click', function (event) {
         if (!state.duration) return;
         const rect = els.waveform.getBoundingClientRect();
         if (!rect.width) return;
         const ratio = clamp((event.clientX - rect.left) / rect.width, 0, 1);
-        seekTo(ratio * state.duration);
+        const targetTime = ratio * state.duration;
+        seekTo(targetTime);
+        if (state.result) {
+          const hit = findNearestNoteAtTime(targetTime);
+          if (hit >= 0) selectNote(hit, { seek: false });
+        }
       });
     }
     if (els.audio) {
@@ -2874,6 +4548,12 @@
         if (els.audio.paused) updateSyncOnce();
       });
     }
+    if (els.btnTabView) els.btnTabView.addEventListener('click', function () {
+      setTabViewMode(state.tabViewMode === 'refined' ? 'standard' : 'refined');
+    });
+    if (els.btnLoopPhrase) els.btnLoopPhrase.addEventListener('click', function () {
+      toggleLoopPhrase();
+    });
     if (els.btnCopy) els.btnCopy.addEventListener('click', function () { copyTabText(); });
     if (els.btnExportTxt) els.btnExportTxt.addEventListener('click', exportTxt);
     if (els.btnExportJson) els.btnExportJson.addEventListener('click', exportJson);
@@ -2896,11 +4576,33 @@
       refreshHealth();
     });
     document.addEventListener('keydown', function (event) {
-      if (event.code !== 'Space' && event.key !== ' ' && event.key !== 'Spacebar') return;
       if (event.defaultPrevented) return;
-      if (!state.result || !state.fileUrl) return;
-      // 焦点在按钮/链接/输入框/拖放区时把空格留给控件本身（t14 F1）。
       if (isInteractiveTarget(event.target)) return;
+      if (event.key === 'Escape') {
+        if (state.loopRange || state.techniqueFilter !== 'all' || state.selectedIndex >= 0 || state.hoverIndex >= 0) {
+          state.loopRange = null;
+          state.techniqueFilter = 'all';
+          state.selectedIndex = -1;
+          state.hoverIndex = -1;
+          updateLoopButton();
+          renderTechniqueBar();
+          syncHighlight();
+        }
+        return;
+      }
+      if (!state.result || !state.fileUrl) return;
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        stepNote(-1);
+        return;
+      }
+      if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        stepNote(1);
+        return;
+      }
+      if (event.code !== 'Space' && event.key !== ' ' && event.key !== 'Spacebar') return;
+      // 焦点在按钮/链接/输入框/拖放区时把空格留给控件本身（t14 F1）。
       event.preventDefault();
       togglePlay();
     });
@@ -3004,6 +4706,11 @@
       downloads: function () { return state.downloads.slice(); },
       clearDownloads: function () { state.downloads = []; },
       copy: copyTabText,
+      techniques: function () { return state.techniques; },
+      selectNote: selectNote,
+      setTechniqueFilter: setTechniqueFilter,
+      setTabViewMode: setTabViewMode,
+      toggleLoopPhrase: toggleLoopPhrase,
       hideError: hideError,
       refreshHealth: refreshHealth,
       environment: function () { return state.environment || detectEnvironment(); },
@@ -3016,6 +4723,8 @@
       refreshHistory: refreshSampleHistory,
       loadHistorySample: loadHistorySample,
       removeHistorySample: removeHistorySample,
+      encodePcmWav: encodePcmWav,
+      recordExtension: recordExtension,
     };
   }
 
@@ -3037,6 +4746,11 @@
       fileDetail: $('file-detail'),
       btnSample: $('btn-sample'),
       btnRecord: $('btn-record'),
+      btnRecordCancel: $('btn-record-cancel'),
+      recordPanel: $('record-panel'),
+      recordMeter: $('record-meter'),
+      recordMeterBar: $('record-meter-bar'),
+      recordLevel: $('record-level'),
       recordStatus: $('record-status'),
       envLine: $('env-line'),
       sampleHistory: $('sample-history'),
@@ -3082,6 +4796,10 @@
       waveEmpty: $('wave-empty'),
       waveBadge: $('wave-badge'),
       results: $('results'),
+      btnTabView: $('btn-tab-view'),
+      btnLoopPhrase: $('btn-loop-phrase'),
+      techniqueBar: $('technique-bar'),
+      fingeringInspector: $('fingering-inspector'),
       btnCopy: $('btn-copy'),
       btnExportTxt: $('btn-export-txt'),
       btnExportJson: $('btn-export-json'),

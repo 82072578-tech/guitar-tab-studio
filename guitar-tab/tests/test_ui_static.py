@@ -32,6 +32,11 @@ REQUIRED_IDS = (
     "drop-zone",
     "btn-sample",
     "btn-record",
+    "btn-record-cancel",
+    "record-panel",
+    "record-meter",
+    "record-meter-bar",
+    "record-level",
     "record-status",
     "env-line",
     "btn-transcribe",
@@ -51,6 +56,10 @@ REQUIRED_IDS = (
     "btn-export-json",
     "btn-export-pdf",
     "btn-export-effects-pdf",
+    "btn-tab-view",
+    "btn-loop-phrase",
+    "technique-bar",
+    "fingering-inspector",
     "btn-mode-electric",
     "btn-mode-acoustic",
     "mode-hint",
@@ -467,9 +476,75 @@ class FrontendStaticTest(unittest.TestCase):
             self.assertIn(token, self.js_text, f"app.js 缺少结果一致性实现：{token}")
         self.assertIn("当前没有可用的效果器分析结果，无法导出 PDF。", self.js_text)
         self.assertIn("html[data-mode=\"acoustic\"] .effect-row", self.css_text)
-        self.assertIn("SPEC v1.3.5", self.index_text)
+        self.assertIn("SPEC v1.3.6", self.index_text)
         self.assertIn("底噪抑制", self.index_text)
         self.assertIn("底噪抑制", self.js_text)
+
+    def test_recording_upgrade_contract(self) -> None:
+        for token in (
+            'id="record-panel"',
+            'id="record-meter"',
+            'id="btn-record-cancel"',
+            'aria-label="取消本次录音"',
+        ):
+            self.assertIn(token, self.index_text, f"index.html 缺少录音控件：{token}")
+        for token in (
+            ".record-panel",
+            ".record-meter-wrap",
+            ".record-meter-bar",
+            "#btn-record.is-recording",
+            "#btn-record.is-pending",
+        ):
+            self.assertIn(token, self.css_text, f"styles.css 缺少录音样式：{token}")
+        for token in (
+            "encodePcmWav",
+            "cancelRecording",
+            "recordPending",
+            "hasNativeAndroidRecorder",
+            "startWebAudioSession",
+            "startNativeAndroidRecording",
+            "computeChunkLevel",
+            "updateRecordMeter",
+        ):
+            self.assertIn(token, self.js_text, f"app.js 缺少录音升级实现：{token}")
+
+    def test_techniques_fingering_and_history_cache_contract(self) -> None:
+        for token in (
+            'id="btn-tab-view"',
+            'id="btn-loop-phrase"',
+            'id="technique-bar"',
+            'id="fingering-inspector"',
+        ):
+            self.assertIn(token, self.index_text, f"index.html 缺少技巧/指法控件：{token}")
+        for token in (
+            "SAMPLE_DB_VERSION = 2",
+            "normalizeTechniques",
+            "deriveFallbackTechniques",
+            "renderTechniqueBar",
+            "updateFingeringInspector",
+            "selectNote",
+            "setHoverIndex",
+            "setTechniqueFilter",
+            "setTabViewMode",
+            "toggleLoopPhrase",
+            "stepNote",
+            "syncHighlight",
+            "updateSampleHistoryAnalysis",
+            "annotated_ascii",
+        ):
+            self.assertIn(token, self.js_text, f"app.js 缺少技巧/指法/缓存实现：{token}")
+        for token in (
+            ".technique-bar",
+            ".tech-filter-btn",
+            ".fingering-inspector",
+            ".tech-tag",
+            ".fb-finger",
+            ".is-hand-box",
+            ".is-slide-path",
+            ".is-legato-path",
+            ".sample-history-cache-badge",
+        ):
+            self.assertIn(token, self.css_text, f"styles.css 缺少技巧/指法样式：{token}")
 
     def test_frontend_has_no_absolute_filesystem_paths(self) -> None:
         for text, name in ((self.index_text, "index.html"), (self.css_text, "styles.css"), (self.js_text, "app.js")):

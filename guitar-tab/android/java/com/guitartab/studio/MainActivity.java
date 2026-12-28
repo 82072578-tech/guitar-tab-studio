@@ -24,8 +24,18 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
 
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.IOException;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+import java.util.UUID;
+
 /**
- * GuitarTab Studio · 安卓离线版（2.8）。
+ * GuitarTab Studio · 安卓离线版（2.9）。
  *
  * 与 1.0 的局域网客户端不同：APK 自带 Python（Pyodide/WASM）、前端与示例音频，
  * 启动后在本机 127.0.0.1 起一个只读静态服务器，WebView 打开 ?offline=1 页面。
@@ -35,12 +45,16 @@ public class MainActivity extends Activity {
 
     private static final int REQUEST_FILE_PICKER = 1001;
     private static final int REQUEST_RECORD_AUDIO = 1002;
+    private static final int REQUEST_NATIVE_RECORD_AUDIO = 1003;
     private static final int BG = 0xFF0B1220;
 
     private WebView webView;
     private AssetServer assetServer;
     private ValueCallback<Uri[]> pendingFileCallback;
     private PermissionRequest pendingAudioPermission;
+    private NativeAudioRecorder nativeRecorder;
+    private File lastRecordingFile;
+    private boolean pendingNativeRecordStart = false;
     private boolean errorShown = false;
 
     @Override
@@ -59,6 +73,28 @@ public class MainActivity extends Activity {
         try {
             assetServer = new AssetServer(getAssets());
             int port = assetServer.start();
+            nativeRecorder = new NativeAudioRecorder(new NativeAudioRecorder.Callback() {
+                @Override
+                public void onAutoStop() {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            stopNativeRecordInternal();
+                        }
+                    });
+                }
+
+                @Override
+                public void onError(final String message) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            cancelNativeRecordInternal(false);
+                            emitNativeRecordError(message);
+                        }
+                    });
+                }
+            });
             buildWebView();
             webView.loadUrl("http://127.0.0.1:" + port + "/?offline=1&app=android");
         } catch (Exception error) {
@@ -86,7 +122,7 @@ public class MainActivity extends Activity {
         settings.setDatabaseEnabled(true);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(true);
-        settings.setMediaPlaybackRequiresUserGesture(true);
+        settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setSupportZoom(false);
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
@@ -142,15 +178,33 @@ public class MainActivity extends Activity {
             @Override
             public void onPermissionRequest(final PermissionRequest request) {
                 if (!containsAudio(request.getResources())) {
-                    request.deny();
+                    try {
+                        request.deny();
+                    } catch (IllegalStateException ignored) {
+                        /* 请求已过期 */
+                    }
                     return;
                 }
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                    request.grant(request.getResources());
+                    grantAudioOnly(request);
                     return;
+                }
+                if (pendingAudioPermission != null) {
+                    try {
+                        pendingAudioPermission.deny();
+                    } catch (IllegalStateException ignored) {
+                        /* 旧请求已过期 */
+                    }
                 }
                 pendingAudioPermission = request;
                 requestPermissions(new String[] { Manifest.permission.RECORD_AUDIO }, REQUEST_RECORD_AUDIO);
+            }
+
+            @Override
+            public void onPermissionRequestCanceled(PermissionRequest request) {
+                if (pendingAudioPermission == request) {
+                    pendingAudioPermission = null;
+                }
             }
         });
 
@@ -176,20 +230,184 @@ public class MainActivity extends Activity {
         return false;
     }
 
+    private static void grantAudioOnly(PermissionRequest request) {
+        if (request == null) {
+            return;
+        }
+        try {
+            request.grant(new String[] { PermissionRequest.RESOURCE_AUDIO_CAPTURE });
+        } catch (IllegalStateException ignored) {
+            /* 请求已过期或已被取消 */
+        }
+    }
+
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode != REQUEST_RECORD_AUDIO || pendingAudioPermission == null) {
+        boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        if (requestCode == REQUEST_RECORD_AUDIO) {
+            PermissionRequest request = pendingAudioPermission;
+            pendingAudioPermission = null;
+            if (request == null) {
+                return;
+            }
+            if (granted) {
+                grantAudioOnly(request);
+            } else {
+                try {
+                    request.deny();
+                } catch (IllegalStateException ignored) {
+                    /* 请求已过期 */
+                }
+                Toast.makeText(this, "未授权麦克风：仍可上传已有音频文件", Toast.LENGTH_LONG).show();
+            }
             return;
         }
-        boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
-        if (granted) {
-            pendingAudioPermission.grant(pendingAudioPermission.getResources());
-        } else {
-            pendingAudioPermission.deny();
-            Toast.makeText(this, "未授权麦克风：仍可上传已有音频文件", Toast.LENGTH_LONG).show();
+        if (requestCode == REQUEST_NATIVE_RECORD_AUDIO) {
+            if (!pendingNativeRecordStart) {
+                return;
+            }
+            pendingNativeRecordStart = false;
+            if (granted) {
+                startNativeRecordInternal();
+            } else {
+                Toast.makeText(this, "未授权麦克风：仍可上传已有音频文件", Toast.LENGTH_LONG).show();
+                emitNativeRecordError("麦克风权限被拒绝：请在系统设置中允许 GuitarTab Studio 使用麦克风，或改用选择音频文件。");
+            }
         }
-        pendingAudioPermission = null;
+    }
+
+    void startNativeRecordFromJs() {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (nativeRecorder == null) {
+                    emitNativeRecordError("原生录音模块未初始化，请重启应用后重试。");
+                    return;
+                }
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    startNativeRecordInternal();
+                    return;
+                }
+                pendingNativeRecordStart = true;
+                requestPermissions(new String[] { Manifest.permission.RECORD_AUDIO }, REQUEST_NATIVE_RECORD_AUDIO);
+            }
+        });
+    }
+
+    void stopNativeRecordFromJs() {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                stopNativeRecordInternal();
+            }
+        });
+    }
+
+    void cancelNativeRecordFromJs() {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                cancelNativeRecordInternal(true);
+            }
+        });
+    }
+
+    double getNativeRecordLevel() {
+        return nativeRecorder != null ? nativeRecorder.getCurrentLevel() : 0.0;
+    }
+
+    boolean isNativeRecording() {
+        return nativeRecorder != null && nativeRecorder.isRecording();
+    }
+
+    private void startNativeRecordInternal() {
+        if (nativeRecorder == null || nativeRecorder.isRecording()) {
+            return;
+        }
+        cleanupLastRecordingFile();
+        File target = new File(getCacheDir(), "record-" + UUID.randomUUID().toString() + ".wav");
+        try {
+            nativeRecorder.start(target);
+            JSONObject payload = new JSONObject();
+            payload.put("event", "started");
+            payload.put("sampleRate", nativeRecorder.getSampleRate());
+            dispatchNativeRecordEvent(payload);
+        } catch (IOException | JSONException error) {
+            emitNativeRecordError(error.getMessage() != null ? error.getMessage() : "无法启动麦克风录音。");
+        }
+    }
+
+    private void stopNativeRecordInternal() {
+        if (nativeRecorder == null || !nativeRecorder.isRecording()) {
+            return;
+        }
+        try {
+            NativeAudioRecorder.RecordResult result = nativeRecorder.stop();
+            String token = UUID.randomUUID().toString().replace("-", "");
+            lastRecordingFile = result.file;
+            if (assetServer != null) {
+                assetServer.setRecording(token, result.file);
+            }
+            String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
+            JSONObject payload = new JSONObject();
+            payload.put("event", "stopped");
+            payload.put("url", "/_recording/" + token + ".wav");
+            payload.put("filename", "录音_" + stamp + ".wav");
+            payload.put("duration", result.durationSec);
+            payload.put("bytes", result.bytes);
+            payload.put("maxPeak", result.maxPeak);
+            payload.put("sampleRate", result.sampleRate);
+            dispatchNativeRecordEvent(payload);
+        } catch (IOException | JSONException error) {
+            emitNativeRecordError(error.getMessage() != null ? error.getMessage() : "保存录音失败。");
+        }
+    }
+
+    private void cancelNativeRecordInternal(boolean notifyJs) {
+        pendingNativeRecordStart = false;
+        if (nativeRecorder != null) {
+            nativeRecorder.cancel();
+        }
+        if (notifyJs) {
+            try {
+                JSONObject payload = new JSONObject();
+                payload.put("event", "cancelled");
+                dispatchNativeRecordEvent(payload);
+            } catch (JSONException ignored) {
+                /* 忽略 */
+            }
+        }
+    }
+
+    private void emitNativeRecordError(String message) {
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("event", "error");
+            payload.put("message", message == null ? "录音失败，请重试。" : message);
+            dispatchNativeRecordEvent(payload);
+        } catch (JSONException ignored) {
+            /* 忽略 */
+        }
+    }
+
+    private void dispatchNativeRecordEvent(JSONObject payload) {
+        if (webView == null) {
+            return;
+        }
+        String script = "if (typeof window.__gtsNativeRecordCallback === 'function') { window.__gtsNativeRecordCallback(" + payload.toString() + "); }";
+        webView.evaluateJavascript(script, null);
+    }
+
+    private void cleanupLastRecordingFile() {
+        if (assetServer != null) {
+            assetServer.clearRecording();
+        }
+        if (lastRecordingFile != null && lastRecordingFile.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            lastRecordingFile.delete();
+        }
+        lastRecordingFile = null;
     }
 
     @Override
@@ -234,8 +452,8 @@ public class MainActivity extends Activity {
         }
         if (item.getItemId() == 2) {
             new AlertDialog.Builder(this)
-                    .setTitle("GuitarTab Studio 离线版 2.8")
-                    .setMessage("完全离线：内置 Python（Pyodide）、numpy 与前端页面，音频分析与 TAB/和弦/效果器计算全部在本机完成，不需要电脑。\n\n首次打开音频时加载离线引擎需要数秒；较长音频的分析耗时取决于手机性能。\n\n支持 wav / mp3 / flac / m4a / ogg / webm；可切换木吉他 / 电吉他模式，六线 TAB 谱与效果器分析可导出 PDF，TXT/JSON/PDF 导出保存到「下载/GuitarTab」。\n\n为避免重复占用内存，同一时间仅运行一个离线实例；再次打开会回到当前页面。")
+                    .setTitle("GuitarTab Studio 离线版 2.9")
+                    .setMessage("完全离线：内置 Python（Pyodide）、numpy 与前端页面，音频分析与 TAB/和弦/效果器计算全部在本机完成，不需要电脑。\n\n首次打开音频时加载离线引擎需要数秒；较长音频的分析耗时取决于手机性能。\n\n支持 wav / mp3 / flac / m4a / ogg / webm；内置原生麦克风录音（直出 WAV，不依赖 WebView 编码）；可切换木吉他 / 电吉他模式，六线 TAB 谱与效果器分析可导出 PDF，TXT/JSON/PDF 导出保存到「下载/GuitarTab」。\n\n为避免重复占用内存，同一时间仅运行一个离线实例；再次打开会回到当前页面。")
                     .setPositiveButton("知道了", null)
                     .show();
             return true;
@@ -277,6 +495,24 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        pendingNativeRecordStart = false;
+        if (pendingAudioPermission != null) {
+            try {
+                pendingAudioPermission.deny();
+            } catch (IllegalStateException ignored) {
+                /* 请求已过期 */
+            }
+            pendingAudioPermission = null;
+        }
+        if (pendingFileCallback != null) {
+            pendingFileCallback.onReceiveValue(null);
+            pendingFileCallback = null;
+        }
+        if (nativeRecorder != null) {
+            nativeRecorder.cancel();
+            nativeRecorder = null;
+        }
+        cleanupLastRecordingFile();
         if (assetServer != null) {
             assetServer.stop();
             assetServer = null;

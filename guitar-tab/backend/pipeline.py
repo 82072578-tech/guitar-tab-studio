@@ -30,7 +30,8 @@ from .constants import DEFAULT_INSTRUMENT, INSTRUMENTS
 from .denoise import NOISE_REDUCTION_WARNING, reduce_noise_floor
 from .effects import analyze_effects
 from .onset import detect_onsets, estimate_tempo
-from .pitch import MIN_NOTE_DURATION, extract_notes
+from .pitch import MIN_NOTE_DURATION, extract_notes, extract_notes_with_contour
+from .techniques import analyze_techniques
 from .tab import (
     BPM_MAX,
     BPM_MIN,
@@ -253,10 +254,11 @@ def _normalise_engine_notes(notes) -> list[dict]:
     return cleaned
 
 
-def _extract_notes_with_engine(samples, sr: int, module) -> list[dict]:
+def _extract_notes_with_engine(samples, sr: int, module) -> tuple[list[dict], dict | None]:
     if module is None:
-        return [dict(note) for note in extract_notes(samples, sr=sr)]
-    return _normalise_engine_notes(module.transcribe(samples, sr, MIN_NOTE_DURATION))
+        notes, contour = extract_notes_with_contour(samples, sr=sr)
+        return [dict(note) for note in notes], contour
+    return _normalise_engine_notes(module.transcribe(samples, sr, MIN_NOTE_DURATION)), None
 
 
 def _as_mono_float64(samples, sr):
@@ -334,7 +336,7 @@ def transcribe_samples(
         tempo_bpm = float(bpm_value)
         tempo_source = "user"
 
-    notes = _extract_notes_with_engine(cleaned, sr, engine_module)
+    notes, pitch_contour = _extract_notes_with_engine(cleaned, sr, engine_module)
 
     positions = assign_positions(notes, tuning=tuning, capo=capo)
     warnings = tab_warnings(notes, tuning=tuning, capo=capo)
@@ -362,6 +364,18 @@ def transcribe_samples(
         if _ACOUSTIC_EFFECT_WARNING not in warnings:
             warnings.append(_ACOUSTIC_EFFECT_WARNING)
 
+    techniques = analyze_techniques(
+        cleaned,
+        sr=sr,
+        notes=notes,
+        positions=positions,
+        tab=tab,
+        tuning=tuning,
+        capo=capo,
+        onset_result=onset_result,
+        pitch_contour=pitch_contour,
+    )
+
     analysis = {
         "chords": detect_chords(
             cleaned,
@@ -372,6 +386,7 @@ def transcribe_samples(
             capo=capo,
         ),
         "effects": effects,
+        "techniques": techniques,
     }
 
     elapsed_ms = int(round((time.perf_counter() - started) * 1000.0))

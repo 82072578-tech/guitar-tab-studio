@@ -203,14 +203,23 @@ class FrontendContractTest(unittest.TestCase):
         for token in ("saveBase64", "application/pdf", "Base64.decode"):
             self.assertIn(token, bridge, f"LocalBridge 缺少 PDF 保存契约：{token}")
         manifest = _read_text(ROOT / "android" / "AndroidManifest.xml")
-        self.assertIn('android:versionName="2.8"', manifest)
-        self.assertIn('android:versionCode="10"', manifest)
+        self.assertIn('android:versionName="2.9"', manifest)
+        self.assertIn('android:versionCode="11"', manifest)
         self.assertIn('android:launchMode="singleTask"', manifest)
-        self.assertIn('GuitarTabStudio/2.8 offline', bridge)
+        self.assertIn('android.permission.MODIFY_AUDIO_SETTINGS', manifest)
+        self.assertIn('GuitarTabStudio/2.9 offline', bridge)
+        self.assertIn('startNativeRecord', bridge)
         main_activity = _read_text(
             ROOT / "android" / "java" / "com" / "guitartab" / "studio" / "MainActivity.java"
         )
         self.assertIn("protected void onNewIntent(Intent intent)", main_activity)
+        self.assertIn("public void onPermissionRequestCanceled(", main_activity)
+        self.assertIn("NativeAudioRecorder", main_activity)
+        self.assertTrue(
+            (ROOT / "android" / "java" / "com" / "guitartab" / "studio" / "NativeAudioRecorder.java").is_file()
+        )
+        self.assertIn("0xfffe", offline)
+        self.assertIn("resampleLinear", offline)
 
     def test_demo_assets_are_valid_wav_and_identical(self) -> None:
         for path in (DEMO, DEMO_FALLBACK):
