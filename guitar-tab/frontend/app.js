@@ -4,6 +4,8 @@
 (function () {
   const API_TRANSCRIBE = '/api/transcribe';
   const API_HEALTH = '/api/health';
+  const API_IMPORT_URL = '/api/import/url';
+  const API_AUDIO_INFO = '/api/audio/info';
   const API_EXPORT_PDF = '/api/export/pdf';
   // 离线模式：Android APK 内由本地 HTTP 服务提供 /static/offline.js + /pyodide/，
   // 全部计算（Pyodide/numpy）在本机完成；网页/桌面版仍走 HTTP 后端。
@@ -19,7 +21,28 @@
   // 演示音频：优先 SPEC §8.2 规定的 assets/demo_riff.wav；旧版前端仍保留
   // /static/demo.wav 作为兼容回退（t10 F4/F10）。两个路径都不存在时给出修复命令。
   const DEMO_URLS = ['/assets/demo_riff.wav', '/static/demo.wav'];
-  const ALLOWED_EXTENSIONS = ['wav', 'mp3', 'flac', 'm4a', 'ogg', 'webm'];
+  const ALLOWED_EXTENSIONS = [
+    'wav', 'mp3', 'flac', 'm4a', 'ogg', 'webm',
+    'opus', 'oga', 'aac', 'wma', 'aiff', 'aif', 'amr', '3gp', 'mp4', 'm4b', 'mkv', 'mp2', 'mpga', 'caf',
+  ];
+  const AUDIO_EXT_LABEL = 'wav / mp3 / flac / m4a / ogg / webm 等';
+  const MIME_EXT = {
+    'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/wave': 'wav',
+    'audio/mpeg': 'mp3', 'audio/mp3': 'mp3',
+    'audio/flac': 'flac', 'audio/x-flac': 'flac',
+    'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a',
+    'audio/ogg': 'ogg', 'audio/opus': 'opus', 'audio/webm': 'webm', 'audio/aac': 'aac',
+    'audio/x-ms-wma': 'wma', 'audio/aiff': 'aiff', 'audio/x-aiff': 'aiff',
+    'audio/amr': 'amr', 'audio/3gpp': '3gp', 'audio/x-caf': 'caf',
+    'video/webm': 'webm', 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/x-matroska': 'mkv',
+  };
+  const EXT_MIME = {
+    wav: 'audio/wav', mp3: 'audio/mpeg', flac: 'audio/flac', m4a: 'audio/mp4',
+    ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', webm: 'audio/webm',
+    aac: 'audio/aac', wma: 'audio/x-ms-wma', aiff: 'audio/aiff', aif: 'audio/aiff',
+    amr: 'audio/amr', '3gp': 'audio/3gpp', mp4: 'audio/mp4', m4b: 'audio/mp4',
+    mkv: 'video/x-matroska', mp2: 'audio/mpeg', mpga: 'audio/mpeg', caf: 'audio/x-caf',
+  };
   const MAX_FILE_BYTES = 64 * 1024 * 1024;
   const BPM_MIN = 30;
   const BPM_MAX = 300;
@@ -54,7 +77,7 @@
   };
   const STEP_NAMES = ['decode', 'denoise', 'onset', 'pitch', 'tab'];
   const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-  const VERSION = '1.0.0';
+  const VERSION = '1.1.0';
   const EFFECT_PARAM_LABELS = {
     drive: '失真 / 过载',
     tone: '音色（高中低频）',
@@ -199,9 +222,11 @@
     environment: null,
     mode: 'electric',
     modeWarning: '',
+    importing: false,
   };
 
   let els = {};
+  let nativeShareTimer = 0;
 
   const $ = (id) => document.getElementById(id);
 
@@ -361,12 +386,25 @@
       const micHint = hasNativeAndroidRecorder()
         ? '支持内置麦克风录音（直出 WAV）'
         : (env.recording ? '支持麦克风录音' : '可从系统录音机选择文件');
-      els.uploadHint.textContent = '离线版：全部分析在本机完成，无需电脑；支持 wav / mp3 / flac / m4a / ogg / webm，' + micHint + '。切换模式会清空旧结果并按当前模式重算。';
+      els.uploadHint.textContent = '离线版：全部分析在本机完成，无需电脑；支持 ' + AUDIO_EXT_LABEL + '，可从其他应用分享音频，或导入音频直链；' + micHint + '。切换模式会清空旧结果并按当前模式重算。';
     } else if (window.isSecureContext === false && !env.localHost) {
       els.uploadHint.textContent = '手机访问提示：当前通过局域网 http 打开，浏览器会禁用麦克风；请用手机系统录音机录好后上传，或在本机用 localhost 打开页面录音。';
     } else {
       els.uploadHint.innerHTML = formatKeepWords(MODE_UPLOAD_HINT[state.mode] || MODE_UPLOAD_HINT.electric);
     }
+  }
+
+  function updateImportHint(env) {
+    if (!els.importStatus || state.importing) return;
+    const mode = (env && env.mode) || (OFFLINE_MODE ? 'offline' : 'server');
+    if (mode === 'offline') {
+      els.importStatus.textContent = '离线版：支持音频直链（http/https）；也可以把音频文件或链接从其他应用分享到本应用。音乐平台页面链接请在电脑端解析并导出音频后导入。';
+    } else if (state.health && state.health.ytdlp) {
+      els.importStatus.textContent = '支持音频直链；已检测到 yt-dlp，可解析音乐平台与聊天分享页面链接。也可以把音频文件分享到本应用。';
+    } else {
+      els.importStatus.textContent = '支持音频直链（http/https）；安装 yt-dlp 后可解析音乐平台与分享页面链接。也可以把音频文件分享到本应用。';
+    }
+    els.importStatus.classList.remove('is-error');
   }
 
   function renderEnvironment() {
@@ -385,6 +423,7 @@
         : env.recordingReason;
     }
     updateUploadHint(env);
+    if (!state.importing) updateImportHint(env);
     return env;
   }
 
@@ -536,6 +575,7 @@
     } else {
       finishSteps();
     }
+    if (!state.busy) scheduleNativeShareCheck(150);
   }
 
   /* ------------------------------------------------------------ 音频/波形 */
@@ -754,7 +794,7 @@
     if (ALLOWED_EXTENSIONS.indexOf(ext) < 0) {
       return {
         ok: false,
-        message: '不支持的文件类型：仅支持 wav / mp3 / flac / m4a / ogg / webm 音频文件（收到「' + (name || '未命名') + '」）。',
+        message: '不支持的文件类型：仅支持 ' + AUDIO_EXT_LABEL + '常见音频文件（收到「' + (name || '未命名') + '」）。',
       };
     }
     if (!file.size) {
@@ -814,7 +854,7 @@
     if (status === 400) return serverMessage || '请求参数有误：请检查调弦、变调夹、量化与 BPM 设置。';
     if (status === 404) return serverMessage || '接口不存在（HTTP 404），请确认后端版本与页面一致。';
     if (status === 413) return serverMessage || '文件过大：音频上限为 64 MB，请先裁剪或压缩。';
-    if (status === 415) return serverMessage || '请求格式不支持：请上传 wav / mp3 / flac / m4a / ogg / webm 音频文件。';
+    if (status === 415) return serverMessage || '请求格式不支持：请上传 ' + AUDIO_EXT_LABEL + '常见音频文件。';
     if (status >= 500) return '服务异常（HTTP ' + status + '）：' + (serverMessage || '请查看服务端日志后重试。');
     return serverMessage || '请求失败（HTTP ' + status + '）。';
   }
@@ -3437,9 +3477,258 @@
     });
   }
 
+  /* -------------------------------------------------- 链接导入 / 音频信息 / 分享 */
+
+  function setImportStatus(message, isError) {
+    if (!els.importStatus) return;
+    els.importStatus.textContent = String(message || '');
+    els.importStatus.classList.toggle('is-error', !!isError);
+  }
+
+  function mimeFromFilename(name) {
+    const text = String(name || '');
+    const dot = text.lastIndexOf('.');
+    const ext = dot >= 0 ? text.slice(dot + 1).toLowerCase() : '';
+    return EXT_MIME[ext] || 'application/octet-stream';
+  }
+
+  function sanitizeImportedName(raw, fallbackExt) {
+    let name = String(raw == null ? '' : raw)
+      .replace(/[\u0000-\u001f\u007f]/g, '')
+      .split(/[\\/]/).pop().trim();
+    if (!name) name = 'imported-audio';
+    let ext = name.lastIndexOf('.') > 0 ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : '';
+    if (!ext && fallbackExt) {
+      ext = String(fallbackExt).replace(/^\./, '').toLowerCase();
+      name += '.' + ext;
+    }
+    if (name.length > 140) {
+      const suffix = ext ? '.' + ext : '';
+      name = name.slice(0, 140 - suffix.length) + suffix;
+    }
+    return name;
+  }
+
+  function importedFileName(response, link) {
+    let name = '';
+    let header = response.headers.get('X-GuitarTab-Filename') || '';
+    if (header) {
+      try { name = decodeURIComponent(header); } catch (error) { name = header; }
+    }
+    if (!name) {
+      const disposition = response.headers.get('Content-Disposition') || '';
+      let match = /filename\*\s*=\s*(?:UTF-8'')?([^;]+)/i.exec(disposition);
+      if (match) {
+        try { name = decodeURIComponent(match[1].trim().replace(/^"|"$/g, '')); } catch (error) { name = ''; }
+      }
+      if (!name) {
+        match = /filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;]+)/i.exec(disposition);
+        if (match) name = (match[1] || match[2] || '').trim();
+      }
+    }
+    if (!name) {
+      try {
+        const parsed = new URL(link, window.location.href);
+        const segment = decodeURIComponent((parsed.pathname || '').split('/').pop() || '');
+        if (segment) name = segment;
+      } catch (error) { /* 分享文本没有单个 URL 时保持空名 */ }
+    }
+    let ext = name.lastIndexOf('.') > 0 ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : '';
+    if (!ext) {
+      const contentType = String(response.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+      ext = MIME_EXT[contentType] || '';
+    }
+    return sanitizeImportedName(name, ext || 'wav');
+  }
+
+  function importFromUrl(rawText) {
+    const text = String(rawText == null
+      ? (els.importUrl ? els.importUrl.value : '')
+      : rawText).trim();
+    if (!text) {
+      const message = '请先粘贴音频链接或分享文本。';
+      setImportStatus(message, true);
+      return Promise.resolve({ ok: false, message: message });
+    }
+    if (!/https?:\/\//i.test(text)) {
+      const message = '未找到 http/https 链接：请粘贴音频直链，或包含链接的音乐平台 / 聊天分享文本。';
+      setImportStatus(message, true);
+      showError(message);
+      setStatus('链接格式不可用');
+      return Promise.resolve({ ok: false, message: message });
+    }
+    if (state.importing) {
+      setImportStatus('正在导入链接，请稍候…');
+      return Promise.resolve({ ok: false, message: 'importing' });
+    }
+    if (state.recordSession || state.recordPending) {
+      const message = '正在录音，请先停止或取消录音后再导入链接。';
+      setImportStatus(message, true);
+      setStatus(message);
+      return Promise.resolve({ ok: false, message: 'recording' });
+    }
+    if (state.busy) {
+      const message = '正在分析中，请先等待当前分析完成再导入链接。';
+      setImportStatus(message, true);
+      setStatus(message);
+      return Promise.resolve({ ok: false, message: 'busy' });
+    }
+    state.importing = true;
+    if (els.importUrl) els.importUrl.value = text;
+    if (els.btnImportUrl) els.btnImportUrl.disabled = true;
+    hideError();
+    setImportStatus('正在解析链接并下载音频（最大 64 MB）…');
+    setStatus('正在导入链接音频…');
+    return fetch(API_IMPORT_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: text }),
+    }).then(function (response) {
+      if (!response.ok) {
+        return response.text().then(function (raw) {
+          let payload = null;
+          try { payload = JSON.parse(raw); } catch (error) { payload = null; }
+          const detail = payload && payload.error && payload.error.message
+            ? payload.error.message
+            : 'HTTP ' + response.status + '（' + (raw || '').slice(0, 160) + '）';
+          throw new Error(detail);
+        });
+      }
+      const usedYtdlp = response.headers.get('X-GuitarTab-Used-Ytdlp') === '1';
+      const filename = importedFileName(response, text);
+      return response.blob().then(function (blob) {
+        if (!blob || !blob.size) throw new Error('导入的音频为空，请换一个链接。');
+        if (blob.size > MAX_FILE_BYTES) throw new Error('导入的音频超过 64 MB 上限，请先裁剪或压缩音频。');
+        let type = String(blob.type || '').split(';')[0].trim().toLowerCase();
+        if (!type || type === 'application/octet-stream') type = mimeFromFilename(filename);
+        const file = new File([blob], filename, { type: type });
+        return { ok: true, file: file, filename: filename, usedYtdlp: usedYtdlp, source: usedYtdlp ? 'yt-dlp' : '直链下载' };
+      });
+    }).then(function (imported) {
+      state.importing = false;
+      if (els.btnImportUrl) els.btnImportUrl.disabled = false;
+      setImportStatus('已导入：' + imported.filename + '（' + imported.source + '）');
+      return handleFile(imported.file);
+    }, function (error) {
+      state.importing = false;
+      if (els.btnImportUrl) els.btnImportUrl.disabled = false;
+      const message = '链接导入失败：' + ((error && error.message) || '网络错误');
+      setImportStatus(message, true);
+      showError(message);
+      setStatus('链接导入失败');
+      return { ok: false, message: message };
+    });
+  }
+
+  function probeAudioFile(file) {
+    if (OFFLINE_MODE) {
+      const engine = window.GTSOffline;
+      if (engine && typeof engine.audioInfo === 'function') {
+        return Promise.resolve(engine.audioInfo(file)).catch(function () { return null; });
+      }
+      return Promise.resolve(null);
+    }
+    return fetch(API_AUDIO_INFO + '?filename=' + encodeURIComponent(file.name), {
+      method: 'POST',
+      headers: { 'Content-Type': file.type || mimeFromFilename(file.name) },
+      body: file,
+      cache: 'no-store',
+    }).then(function (response) {
+      if (!response.ok) return null;
+      return response.json().then(function (data) {
+        return data && data.ok === true ? data : null;
+      });
+    }).catch(function () { return null; });
+  }
+
+  function applyAudioInfo(file, info, fallbackDuration) {
+    if (!info || state.file !== file || !els.fileDetail) return;
+    const parts = [formatBytes(file.size)];
+    const duration = Number(info.duration) > 0 ? Number(info.duration) : fallbackDuration;
+    if (duration > 0) parts.push(formatTime(duration));
+    if (info.format) parts.push(String(info.format));
+    else if (info.codec) parts.push(String(info.codec));
+    const rate = Number(info.sample_rate);
+    if (Number.isFinite(rate) && rate > 0) parts.push(rate + ' Hz');
+    const channels = Number(info.channels);
+    if (Number.isFinite(channels) && channels > 0) {
+      parts.push(channels === 1 ? '单声道' : (channels === 2 ? '立体声' : channels + ' 声道'));
+    }
+    els.fileDetail.textContent = parts.join(' · ');
+    if (info.warning) els.fileDetail.title = String(info.warning);
+  }
+
+  function scheduleNativeShareCheck(delay) {
+    if (!OFFLINE_MODE) return;
+    window.clearTimeout(nativeShareTimer);
+    nativeShareTimer = window.setTimeout(function () {
+      checkNativeShare().catch(function () { /* 分享读取失败已在界面提示 */ });
+    }, typeof delay === 'number' ? delay : 80);
+  }
+
+  function checkNativeShare() {
+    if (!OFFLINE_MODE || !window.GTSAndroid || typeof window.GTSAndroid.getPendingShare !== 'function') {
+      return Promise.resolve(false);
+    }
+    if (state.busy || state.importing || state.recordSession || state.recordPending) {
+      return Promise.resolve({ ok: false, message: 'busy' });
+    }
+    let payload = null;
+    try {
+      const raw = window.GTSAndroid.getPendingShare();
+      if (!raw) return Promise.resolve(false);
+      payload = JSON.parse(String(raw));
+    } catch (error) {
+      const message = '无法读取其他应用分享的内容。';
+      setImportStatus(message, true);
+      showError(message);
+      return Promise.resolve({ ok: false, message: message });
+    }
+    if (!payload || typeof payload !== 'object') return Promise.resolve(false);
+    if (payload.type === 'error') {
+      const message = String(payload.message || '分享的内容无法识别或格式不受支持。');
+      setImportStatus(message, true);
+      showError(message);
+      setStatus('分享内容不可用');
+      return Promise.resolve({ ok: false, message: message });
+    }
+    if (payload.type === 'text') {
+      const text = String(payload.text || '').trim();
+      if (!text) return Promise.resolve(false);
+      if (els.importUrl) els.importUrl.value = text;
+      return importFromUrl(text);
+    }
+    if (payload.type === 'file' && payload.url) {
+      const filename = sanitizeImportedName(payload.filename || 'shared-audio', 'wav');
+      setImportStatus('正在读取其他应用分享的音频：' + filename + '…');
+      setStatus('正在读取分享音频…');
+      return fetch(String(payload.url), { cache: 'no-store' }).then(function (response) {
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        return response.blob();
+      }).then(function (blob) {
+        if (!blob || !blob.size) throw new Error('分享的音频为空');
+        const type = blob.type && blob.type !== 'application/octet-stream' ? blob.type : mimeFromFilename(filename);
+        const file = new File([blob], filename, { type: type });
+        setImportStatus('已接收分享音频：' + filename);
+        return handleFile(file);
+      }).catch(function (error) {
+        const message = '读取分享音频失败：' + ((error && error.message) || '未知错误');
+        setImportStatus(message, true);
+        showError(message);
+        setStatus('分享音频读取失败');
+        return { ok: false, message: message };
+      });
+    }
+    return Promise.resolve(false);
+  }
+
   function handleFile(file, options) {
     const opts = options || {};
     if (!file) return Promise.resolve({ ok: false, message: 'empty' });
+    if (state.importing) {
+      setStatus('正在导入链接，请稍候再选择新文件…');
+      return Promise.resolve({ ok: false, message: 'importing' });
+    }
     if (state.recordSession || state.recordPending) {
       setStatus('正在录音，请先停止或取消录音后再更换音频…');
       return Promise.resolve({ ok: false, message: 'recording' });
@@ -3491,6 +3780,9 @@
       if (els.waveBadge) els.waveBadge.textContent = duration > 0 ? formatTime(duration) : '—';
       if (els.playhead) els.playhead.hidden = !duration;
       decodeWaveform(file);
+      probeAudioFile(file).then(function (info) {
+        applyAudioInfo(file, info, duration);
+      });
       return requestTranscribe({ reason: 'load' });
     });
   }
@@ -4358,6 +4650,7 @@
             ' · numpy ' + numpy + ' · ' + sampleRate + ' Hz · 全部计算在本机完成';
         }
         renderEnvironment();
+        updateImportHint({ mode: 'offline' });
         return state.health;
       };
       const offlineEngine = window.GTSOffline;
@@ -4392,6 +4685,7 @@
             ' · 采样率 ' + (data.sample_rate || '—') + ' Hz' +
             (data.platform && data.platform.system ? ' · ' + data.platform.system : '');
         }
+        updateImportHint(state.environment || { mode: 'server' });
         return data;
       });
     }).catch(function () {
@@ -4401,6 +4695,7 @@
       if (els.healthText) {
         els.healthText.textContent = '后端未连接（请运行 guitar-tab\\start.cmd，macOS/Linux 用 start.sh）';
       }
+      updateImportHint(state.environment || { mode: 'server' });
       return null;
     });
   }
@@ -4455,6 +4750,16 @@
     document.addEventListener('dragover', function (event) { event.preventDefault(); });
     document.addEventListener('drop', function (event) { event.preventDefault(); });
     if (els.btnSample) els.btnSample.addEventListener('click', function () { loadDemo(); });
+    if (els.btnImportUrl) els.btnImportUrl.addEventListener('click', function () { importFromUrl(); });
+    if (els.importUrl) {
+      els.importUrl.addEventListener('keydown', function (event) {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          importFromUrl();
+        }
+      });
+    }
+    window.addEventListener('focus', function () { scheduleNativeShareCheck(150); });
     if (els.btnModeElectric) els.btnModeElectric.addEventListener('click', function () { setMode('electric'); });
     if (els.btnModeAcoustic) els.btnModeAcoustic.addEventListener('click', function () { setMode('acoustic'); });
     if (els.sampleHistoryList) {
@@ -4641,6 +4946,7 @@
       tabCells: state.tabCells.size,
       environment: state.environment,
       mode: state.mode,
+      importing: state.importing,
       downloads: state.downloads.map(function (item) {
         return {
           filename: item.filename,
@@ -4658,6 +4964,8 @@
       state: state,
       loadFile: function (file) { return handleFile(file); },
       loadDemo: function () { return loadDemo(); },
+      importUrl: function (text) { return importFromUrl(text); },
+      checkNativeShare: checkNativeShare,
       transcribe: function () { return requestTranscribe({ reason: 'gts' }); },
       setParams: function (params) {
         const input = params || {};
@@ -4745,6 +5053,10 @@
       fileName: $('file-name'),
       fileDetail: $('file-detail'),
       btnSample: $('btn-sample'),
+      importPanel: $('import-panel'),
+      importUrl: $('import-url'),
+      btnImportUrl: $('btn-import-url'),
+      importStatus: $('import-status'),
       btnRecord: $('btn-record'),
       btnRecordCancel: $('btn-record-cancel'),
       recordPanel: $('record-panel'),
@@ -4854,6 +5166,7 @@
       setStatus(state.modeWarning);
     }
     bindEvents();
+    window.__gtsNativeShareCallback = function () { scheduleNativeShareCheck(30); };
     initCollapsibleCards();
     refreshSampleHistory();
     renderEnvironment();
@@ -4867,6 +5180,7 @@
         if (engine && typeof engine.preload === 'function') {
           return engine.preload().then(function () { refreshHealth(); });
         }
+        scheduleNativeShareCheck(120);
         return null;
       }).catch(function (error) {
         const message = '离线引擎加载失败：' + ((error && error.message) || '未知错误');
@@ -4878,6 +5192,7 @@
     } else {
       window.setInterval(refreshHealth, 15000);
     }
+    scheduleNativeShareCheck(250);
     if (isDebugMode()) exposeTestApi();
   }
 

@@ -302,6 +302,45 @@ body {
 
 .upload-actions .btn { flex: 1; }
 
+.import-panel {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+}
+
+.import-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.import-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.import-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 13px;
+}
+
+.import-row input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.import-row .btn { flex: 0 0 auto; white-space: nowrap; }
+.import-status { margin: 7px 0 0; overflow-wrap: anywhere; }
+.import-status.is-error { color: var(--bad, #ff7b7b); }
+
 /* ---------- 按钮 ---------- */
 .btn {
   appearance: none;
@@ -2733,4 +2772,9 @@ html[data-mode="acoustic"] .fb-cell.is-hand-box {
   .technique-bar { padding: 8px; }
   .tech-filter-btn { min-height: 32px; padding: 4px 10px; }
   .fingering-inspector { font-size: 11.5px; }
+}
+
+@media (max-width: 480px) {
+  .import-row { flex-direction: column; }
+  .import-row .btn { width: 100%; }
 }

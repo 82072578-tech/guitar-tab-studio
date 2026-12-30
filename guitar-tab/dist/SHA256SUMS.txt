@@ -1,2 +1,2 @@
-9e63f7ff7e12d4397baae6925a4a66628ea7e9b767f6ea62e69dfe238698e546  GuitarTabStudio-android-3.0-offline.apk
-672d794745006e2dcaa0c9fedd3766566aba12f8e3b5cf78719d56a282a242f9  GuitarTabStudio-ui-standalone.zip
+fdc006e42a5e4e9e911557be0c063a9d0398b2d372f170d16fbc97b5216e0d3f  GuitarTabStudio-android-3.1-offline.apk
+936231f33c8f3c815b736b8eeb4e84fb44e3c8cdce985bb826ff74bd758e2663  GuitarTabStudio-ui-standalone.zip

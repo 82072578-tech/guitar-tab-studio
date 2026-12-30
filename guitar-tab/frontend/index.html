@@ -73,7 +73,7 @@
       <section class="card" id="card-upload" data-collapsible="true">
         <div class="card-head">
           <h2>1 · 选择音频</h2>
-          <span class="badge" id="format-badge">wav / mp3 / flac / m4a / ogg / webm</span>
+          <span class="badge" id="format-badge">wav / mp3 / flac / m4a / ogg / webm 等</span>
         </div>
         <div id="drop-zone" class="drop-zone" role="button" tabindex="0" aria-label="拖拽音频文件到此处，或点击选择文件">
           <div class="dz-icon" aria-hidden="true">⇪</div>
@@ -81,7 +81,7 @@
           <p class="dz-sub">或点击选择文件 · 最大 64 MB</p>
           <input id="file-input" type="file" class="visually-hidden" tabindex="-1"
                  aria-label="选择音频文件"
-                 accept=".wav,.mp3,.flac,.m4a,.ogg,.webm,audio/wav,audio/mpeg,audio/flac,audio/mp4,audio/ogg,audio/webm" />
+                 accept=".wav,.mp3,.flac,.m4a,.ogg,.webm,.opus,.oga,.aac,.wma,.aiff,.aif,.amr,.3gp,.mp4,.m4b,.mkv,.mp2,.mpga,.caf,audio/webm,audio/mpeg,audio/ogg,audio/mp4,audio/wav,audio/flac,audio/*" />
         </div>
         <div class="file-row" id="file-row" hidden>
           <div class="file-info">
@@ -94,6 +94,17 @@
                   aria-label="使用麦克风录音并分析（需要浏览器麦克风权限）">● 录音</button>
           <button id="btn-sample" type="button" class="btn btn-ghost" aria-label="载入示例音频并自动分析">载入示例</button>
           <button id="btn-transcribe" type="button" class="btn btn-primary" aria-label="开始分析音频" disabled>开始分析</button>
+        </div>
+        <div class="import-panel" id="import-panel">
+          <label class="import-label" for="import-url">从链接或分享导入</label>
+          <div class="import-row">
+            <input id="import-url" type="url" inputmode="url" autocomplete="off" spellcheck="false"
+                   placeholder="粘贴音频直链，或音乐平台 / 聊天分享链接"
+                   aria-label="粘贴音频直链或音乐平台分享链接" />
+            <button id="btn-import-url" type="button" class="btn btn-ghost btn-small"
+                    aria-label="导入链接中的音频">导入链接</button>
+          </div>
+          <p class="hint import-status" id="import-status" role="status" aria-live="polite">支持音频直链（http/https）；电脑端检测到 yt-dlp 时也可解析部分音乐平台与分享页面链接。也可以把音频文件分享到本应用。</p>
         </div>
         <div class="record-panel" id="record-panel" hidden>
           <div class="record-panel-head">
@@ -328,7 +339,7 @@ E|------------------------------------------------|-----------------------------
   </main>
 
   <footer class="footer">
-    <span>GuitarTab Studio · SPEC v1.3.6 · 纯本地运行，无外部网络请求</span>
+    <span>GuitarTab Studio · SPEC v1.3.6 · 本地分析，无云端上传</span>
     <span>快捷键：空格 播放/暂停 · 点击波形 跳转 · 手机请用同一 Wi-Fi 访问局域网地址</span>
   </footer>
 </div>

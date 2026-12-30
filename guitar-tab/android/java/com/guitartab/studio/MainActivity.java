@@ -7,15 +7,18 @@ import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.OpenableColumns;
 import android.view.KeyEvent;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.Window;
 import android.webkit.PermissionRequest;
+import android.webkit.MimeTypeMap;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -28,18 +31,25 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 
 /**
- * GuitarTab Studio · 安卓离线版（3.0）。
+ * GuitarTab Studio · 安卓离线版（3.1）。
  *
  * 与 1.0 的局域网客户端不同：APK 自带 Python（Pyodide/WASM）、前端与示例音频，
- * 启动后在本机 127.0.0.1 起一个只读静态服务器，WebView 打开 ?offline=1 页面。
+ * 启动后在本机 127.0.0.1 起一个静态资源与音频中转服务器，WebView 打开 ?offline=1 页面。
  * 音频解码、起音/音高/TAB/和弦/效果器分析全部在手机本地完成，完全离线。
+ * 3.1 起支持系统分享（音频文件 / 文本链接）与配置页音频链接导入。
  */
 public class MainActivity extends Activity {
 
@@ -56,6 +66,12 @@ public class MainActivity extends Activity {
     private File lastRecordingFile;
     private boolean pendingNativeRecordStart = false;
     private boolean errorShown = false;
+    private boolean pageReady = false;
+    private String pendingShareJson;
+    private File lastSharedFile;
+    private static final long MAX_SHARED_BYTES = 64L * 1000 * 1000;
+    private static final Set<String> SHARED_AUDIO_EXT = new HashSet<String>(Arrays.asList(
+            "wav", "mp3", "flac", "m4a", "m4b", "ogg", "oga", "opus", "webm", "aac", "3gp", "mp4"));
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -97,6 +113,7 @@ public class MainActivity extends Activity {
             });
             buildWebView();
             webView.loadUrl("http://127.0.0.1:" + port + "/?offline=1&app=android");
+            handleShareIntent(getIntent());
         } catch (Exception error) {
             new AlertDialog.Builder(this)
                     .setTitle("离线引擎启动失败")
@@ -141,6 +158,8 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 errorShown = false;
+                pageReady = true;
+                dispatchNativeShareEvent();
             }
 
             @Override
@@ -215,7 +234,289 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        // singleTask：应用已存在时系统把任务带回前台，这里只同步 Intent，不重建 WebView。
+        // singleTask：应用已存在时系统把任务带回前台，这里同步 Intent 并把分享内容交给页面。
+        handleShareIntent(intent);
+        dispatchNativeShareEvent();
+    }
+
+    synchronized String consumePendingShare() {
+        String value = pendingShareJson;
+        pendingShareJson = null;
+        return value;
+    }
+
+    private synchronized void setPendingShare(JSONObject payload) {
+        pendingShareJson = payload == null ? null : payload.toString();
+    }
+
+    private void pendingShareError(String message) {
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("type", "error");
+            payload.put("message", message);
+            setPendingShare(payload);
+        } catch (JSONException ignored) {
+            /* 忽略 */
+        }
+    }
+
+    private void dispatchNativeShareEvent() {
+        if (webView == null || !pageReady) {
+            return;
+        }
+        webView.evaluateJavascript("if (typeof window.__gtsNativeShareCallback === 'function') { window.__gtsNativeShareCallback(); }", null);
+    }
+
+    private void handleShareIntent(Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        String action = intent.getAction();
+        if (Intent.ACTION_SEND.equals(action)) {
+            String text = intent.getStringExtra(Intent.EXTRA_TEXT);
+            if (text == null) {
+                text = intent.getStringExtra(Intent.EXTRA_SUBJECT);
+            }
+            Object extra = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (extra instanceof Uri) {
+                handleSharedUri((Uri) extra, text);
+            } else {
+                handleSharedText(text);
+            }
+            return;
+        }
+        if (Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            String text = intent.getStringExtra(Intent.EXTRA_TEXT);
+            ArrayList<Uri> streams = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if (streams != null && !streams.isEmpty()) {
+                handleSharedUri(streams.get(0), text);
+            } else {
+                handleSharedText(text);
+            }
+            return;
+        }
+        if (Intent.ACTION_VIEW.equals(action)) {
+            Uri data = intent.getData();
+            if (data != null) {
+                handleSharedUri(data, null);
+            }
+        }
+    }
+
+    private void handleSharedText(String raw) {
+        String text = raw == null ? "" : raw.trim();
+        if (text.isEmpty()) {
+            pendingShareError("分享内容为空：请分享音频文件，或包含音频链接的文字。");
+            return;
+        }
+        if (text.length() > 16384) {
+            text = text.substring(0, 16384);
+        }
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("type", "text");
+            payload.put("text", text);
+            setPendingShare(payload);
+        } catch (JSONException ignored) {
+            pendingShareError("无法读取分享内容，请重试。");
+        }
+    }
+
+    private void shareUriFailed(String text, String message) {
+        if (text != null && text.contains("http://") || text != null && text.contains("https://")) {
+            handleSharedText(text);
+        } else {
+            pendingShareError(message);
+        }
+    }
+
+    private void handleSharedUri(Uri uri, String fallbackText) {
+        if (assetServer == null) {
+            shareUriFailed(fallbackText, "离线服务尚未启动，无法读取分享的音频。");
+            return;
+        }
+        File target = null;
+        try {
+            String mime = getContentResolver().getType(uri);
+            String baseMime = mime == null ? "" : mime.split(";")[0].trim().toLowerCase(Locale.ROOT);
+            if (baseMime.isEmpty() || "application/octet-stream".equals(baseMime)) {
+                baseMime = "audio/unknown";
+            }
+            String displayName = queryDisplayName(uri);
+            String ext = extensionOf(displayName);
+            if (ext.isEmpty()) {
+                ext = extensionFromMime(baseMime);
+            }
+            if (ext.isEmpty()) {
+                String last = uri.getLastPathSegment();
+                ext = extensionOf(last == null ? "" : last);
+            }
+            if (ext.isEmpty() || !SHARED_AUDIO_EXT.contains(ext)) {
+                shareUriFailed(fallbackText, "分享的文件不是受支持的音频格式" + (ext.isEmpty() ? "" : "（." + ext + "）")
+                        + "：请分享 wav / mp3 / flac / m4a / ogg / opus / webm / aac 等音频文件。");
+                return;
+            }
+            if ("audio/unknown".equals(baseMime)) {
+                baseMime = androidMimeForExt(ext);
+            }
+            if (displayName.trim().isEmpty()) {
+                displayName = "shared-audio." + ext;
+            } else if (extensionOf(displayName).isEmpty()) {
+                displayName = displayName + "." + ext;
+            }
+            displayName = sanitizeSharedName(displayName, ext);
+            String token = UUID.randomUUID().toString().replace("-", "");
+            target = new File(getCacheDir(), "shared-" + token + "." + ext);
+            long total = copyUriToFile(uri, target);
+            if (total <= 0) {
+                throw new IOException("分享的音频为空");
+            }
+            cleanupLastSharedFile();
+            lastSharedFile = target;
+            assetServer.setSharedFile(token, target, baseMime);
+            JSONObject payload = new JSONObject();
+            payload.put("type", "file");
+            payload.put("url", "/_shared/" + token);
+            payload.put("filename", displayName);
+            setPendingShare(payload);
+        } catch (Exception error) {
+            if (target != null && target.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                target.delete();
+            }
+            String message = error.getMessage();
+            shareUriFailed(fallbackText, "读取分享的音频失败" + (message == null || message.trim().isEmpty() ? "" : "：" + message));
+        }
+    }
+
+    private String queryDisplayName(Uri uri) {
+        Cursor cursor = null;
+        try {
+            cursor = getContentResolver().query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null);
+            if (cursor != null && cursor.moveToFirst()) {
+                int index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (index >= 0) {
+                    String value = cursor.getString(index);
+                    if (value != null) {
+                        return value;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            /* 某些 content:// 提供方不支持查询，改用路径与 MIME 推断 */
+        } finally {
+            if (cursor != null) {
+                try {
+                    cursor.close();
+                } catch (Exception ignored) {
+                    /* 忽略 */
+                }
+            }
+        }
+        String last = uri.getLastPathSegment();
+        if (last == null) {
+            return "";
+        }
+        int slash = last.lastIndexOf('/');
+        return slash >= 0 ? last.substring(slash + 1) : last;
+    }
+
+    private static String extensionOf(String name) {
+        if (name == null) {
+            return "";
+        }
+        int dot = name.lastIndexOf('.');
+        if (dot < 0 || dot == name.length() - 1) {
+            return "";
+        }
+        return name.substring(dot + 1).toLowerCase(Locale.ROOT);
+    }
+
+    private static String extensionFromMime(String mime) {
+        String value = mime == null ? "" : mime.toLowerCase(Locale.ROOT);
+        if ("audio/mpeg".equals(value) || "audio/mp3".equals(value)) return "mp3";
+        if ("audio/mp4".equals(value) || "audio/x-m4a".equals(value) || "audio/m4a".equals(value)) return "m4a";
+        if ("audio/wav".equals(value) || "audio/x-wav".equals(value) || "audio/wave".equals(value)) return "wav";
+        if ("audio/flac".equals(value) || "audio/x-flac".equals(value)) return "flac";
+        if ("audio/ogg".equals(value) || "application/ogg".equals(value)) return "ogg";
+        if ("audio/opus".equals(value)) return "opus";
+        if ("audio/webm".equals(value) || "video/webm".equals(value)) return "webm";
+        if ("audio/aac".equals(value) || "audio/aac-adts".equals(value)) return "aac";
+        if ("audio/3gpp".equals(value)) return "3gp";
+        if ("video/mp4".equals(value)) return "mp4";
+        try {
+            String ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(value);
+            return ext == null ? "" : ext.toLowerCase(Locale.ROOT);
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private static String androidMimeForExt(String ext) {
+        if ("wav".equals(ext)) return "audio/wav";
+        if ("mp3".equals(ext)) return "audio/mpeg";
+        if ("flac".equals(ext)) return "audio/flac";
+        if ("m4a".equals(ext) || "m4b".equals(ext) || "mp4".equals(ext)) return "audio/mp4";
+        if ("ogg".equals(ext) || "oga".equals(ext) || "opus".equals(ext)) return "audio/ogg";
+        if ("webm".equals(ext)) return "audio/webm";
+        if ("aac".equals(ext)) return "audio/aac";
+        if ("3gp".equals(ext)) return "audio/3gpp";
+        return "application/octet-stream";
+    }
+
+    private static String sanitizeSharedName(String raw, String ext) {
+        String name = raw == null ? "" : raw.trim();
+        name = name.replaceAll("[\\x00-\\x1f\\x7f\\\\/:*?\"<>|]+", "_").trim();
+        while (name.startsWith(".")) {
+            name = name.substring(1);
+        }
+        if (name.isEmpty()) {
+            name = "shared-audio." + ext;
+        }
+        while (name.endsWith(".")) {
+            name = name.substring(0, name.length() - 1);
+        }
+        if (name.length() > 120) {
+            String currentExt = extensionOf(name);
+            int baseLimit = currentExt.isEmpty() ? 120 : 119 - currentExt.length();
+            String base = currentExt.isEmpty() ? name : name.substring(0, name.length() - currentExt.length() - 1);
+            if (base.length() > baseLimit) {
+                base = base.substring(0, baseLimit);
+            }
+            name = base + (currentExt.isEmpty() ? "" : "." + currentExt);
+        }
+        return name;
+    }
+
+    private long copyUriToFile(Uri uri, File target) throws IOException {
+        long total = 0;
+        try (InputStream input = getContentResolver().openInputStream(uri);
+             FileOutputStream output = new FileOutputStream(target)) {
+            if (input == null) {
+                throw new IOException("无法打开分享的文件");
+            }
+            byte[] chunk = new byte[64 * 1024];
+            int read;
+            while ((read = input.read(chunk)) > 0) {
+                total += read;
+                if (total > MAX_SHARED_BYTES) {
+                    throw new IOException("音频超过 64 MB 上限");
+                }
+                output.write(chunk, 0, read);
+            }
+        }
+        return total;
+    }
+
+    private void cleanupLastSharedFile() {
+        if (assetServer != null) {
+            assetServer.clearShared();
+        }
+        if (lastSharedFile != null && lastSharedFile.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            lastSharedFile.delete();
+        }
+        lastSharedFile = null;
     }
 
     private static boolean containsAudio(String[] resources) {
@@ -452,8 +753,8 @@ public class MainActivity extends Activity {
         }
         if (item.getItemId() == 2) {
             new AlertDialog.Builder(this)
-                    .setTitle("GuitarTab Studio 离线版 3.0")
-                    .setMessage("完全离线：内置 Python（Pyodide）、numpy 与前端页面，音频分析与 TAB/和弦/效果器计算全部在本机完成，不需要电脑。\n\n首次打开音频时加载离线引擎需要数秒；较长音频的分析耗时取决于手机性能。\n\n支持 wav / mp3 / flac / m4a / ogg / webm；内置原生麦克风录音（直出 WAV，不依赖 WebView 编码）；可切换木吉他 / 电吉他模式，六线 TAB 谱与效果器分析可导出 PDF，TXT/JSON/PDF 导出保存到「下载/GuitarTab」。\n\n为避免重复占用内存，同一时间仅运行一个离线实例；再次打开会回到当前页面。")
+                    .setTitle("GuitarTab Studio 离线版 3.1")
+                    .setMessage("完全离线：内置 Python（Pyodide）、numpy 与前端页面，音频分析与 TAB/和弦/效果器计算全部在本机完成，不需要电脑。\n\n首次打开音频时加载离线引擎需要数秒；较长音频的分析耗时取决于手机性能。\n\n支持 wav / mp3 / flac / m4a / ogg / opus / webm / aac 等常见音频；内置原生麦克风录音（直出 WAV，不依赖 WebView 编码）；可以把聊天软件里的音频文件分享到本应用，也可以粘贴音频直链导入。\n\n安卓离线版不内置 yt-dlp，音乐平台或分享页面链接请先在电脑端解析并导出音频，再分享或导入音频文件。\n\n可切换木吉他 / 电吉他模式，六线 TAB 谱与效果器分析可导出 PDF，TXT/JSON/PDF 导出保存到「下载/GuitarTab」。\n\n为避免重复占用内存，同一时间仅运行一个离线实例；再次打开会回到当前页面。")
                     .setPositiveButton("知道了", null)
                     .show();
             return true;
@@ -513,6 +814,8 @@ public class MainActivity extends Activity {
             nativeRecorder = null;
         }
         cleanupLastRecordingFile();
+        cleanupLastSharedFile();
+        pageReady = false;
         if (assetServer != null) {
             assetServer.stop();
             assetServer = null;

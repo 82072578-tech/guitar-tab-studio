@@ -1345,3 +1345,50 @@ guitar-tab\py.cmd desktop.py assets\demo_riff.wav --screenshot artifacts\desktop
 ### 28.6 非目标
 
 - 本次「语音输入」面向吉他音频的麦克风录音输入，不包含语音转文字（ASR）或语音指令控制；不做实时流式边录边转写。
+
+## 29. 本地增量：多来源音频导入、元数据探测与安卓 3.1（v1.1.0，向后兼容）
+
+> 本章在 v1.3.6 / Android 3.0（产品 v1.0.0）基础上追加。不改动 `/api/transcribe` 请求/响应与既有路由；新增内容为向后兼容扩展。
+
+### 29.1 音频格式与元数据（`backend/audio_io.py`）
+
+- `SUPPORTED_EXTS` 扩展为 `.wav/.mp3/.flac/.m4a/.ogg/.webm` 加 `.m4b/.oga/.opus/.aac/.wma/.aiff/.aif/.amr/.3gp/.mp4/.mkv/.mov/.mp2/.mpga/.caf`；新增 `AUDIO_MIME_BY_EXT`、`ffprobe_path()`、`mime_type_for_ext()` 与 `probe_audio(...)`。
+- `probe_audio(path, filename=None)` 返回元数据字典，字段含 `filename/extension/format/size_bytes/supported/decodable/decoder/ffprobe/duration/sample_rate/channels/channel_layout/codec/codec_long/container/container_long/tags/bit_rate/warning`（`/api/audio/info` 外层再包 `ok: true`）：WAV 用标准库解析，其它格式优先用 `ffprobe`（可选），没有 ffprobe 时回退解析 `ffmpeg -i` 输出，均不可用时仍返回基础文件信息与提示；不泄露临时路径；解码仍统一转为 22050 Hz 单声道。
+- 解码错误细分保留（过短/过长/损坏）；WAV 必须为 PCM，其余依赖 ffmpeg 能力。
+
+### 29.2 直链与平台分享文本导入（`backend/media_import.py`、`backend/app.py`）
+
+- 新增 `backend/media_import.py`（仅标准库，可选 `yt-dlp` + ffmpeg）：提取 http/https URL；检测 `GUITARTAB_YTDLP`/`YT_DLP`/项目 tools 与 PATH 中的 `yt-dlp`；直链下载上限 64 MB，校验音频扩展名/MIME，拒绝 HTML/JSON/XML 页面并给出友好提示；检测到 yt-dlp 时尝试解析平台页面并提取音频，失败时回退直链并保留中文原因。
+- `POST /api/audio/info?filename=<name>`：Body 为原始音频字节（≤64 MB），调用 `probe_audio` 返回元数据；错误沿用既有 JSON 错误结构（`MISSING_FILENAME`、`UNSUPPORTED_MEDIA_TYPE`、`INVALID_AUDIO`、`PAYLOAD_TOO_LARGE` 等）。
+- `POST /api/import/url`：请求 JSON `{ "url": "...", "filename"?: "..." }`（≤64 KB，仅 http/https）；成功直接返回音频二进制，响应头 `Content-Type`、`Content-Disposition`、`X-GuitarTab-Filename`（URL 编码的推荐文件名）、`X-GuitarTab-Used-Ytdlp: 0|1`；失败返回 JSON `{ ok:false, error:{ code, message } }`（如 415 `UNSUPPORTED_MEDIA_TYPE`、413 `PAYLOAD_TOO_LARGE`、400 `INVALID_PARAM`/`IMPORT_FAILED`），超过 64 MB 或非音频响应统一为 400 `IMPORT_FAILED` 中文原因。
+- `GET /api/health` 增加 `ffprobe`（是否存在）、`ytdlp`（是否检测到可执行文件）与 `supported_exts`（不含点号的扩展名列表），并保留原有全部键；`__version__` 升至 `1.1.0`。
+- 独立 UI 预览包 `tools/package_ui.py` 的 mock 服务同步 health 字段，对 `/api/audio/info` 与 `/api/import/url` 返回 400 `PREVIEW_ONLY` 中文提示，不执行真实的网络导入。
+
+### 29.3 前端（`frontend/index.html`、`styles.css`、`app.js`、`offline.js`）
+
+- 上传卡片新增 `#import-panel`：`#import-url` 输入框、`#btn-import-url` 按钮与 `#import-status`；支持回车提交；成功/失败状态本地化显示，导入中禁止并发选择音频/分析；文件选择扩展名与 `accept` 扩展（含 `audio/*`）。
+- `importFromUrl(text)`：同源 `POST /api/import/url`，从响应头读取文件名/yt-dlp 标记生成 `File` 并交给统一上传/解码/分析流程；服务端错误消息自动展示。
+- `probeAudioFile(file)` / `applyAudioInfo(...)`：在线调用 `/api/audio/info`，离线调用 `GTSOffline.audioInfo(file)`（WebView `decodeAudioData` 元数据）；把格式、时长、采样率、声道展示在文件详情中，探测失败不阻塞分析。
+- `offline.js`：`decodeWav` 补齐声道/位深字段；新增 `decodeRaw` 缓存、`decodeWithWebAudio` 元数据与 `audioInfo(file)`，导出到 `window.GTSOffline.audioInfo`。
+- 安卓 WebView 桥接：页面在离线模式检测 `window.GTSAndroid.getPendingShare()`；`MainActivity` 通过 `window.__gtsNativeShareCallback()` 通知页面；分享 JSON 为 `{ type: "file", url: "/_shared/<token>", filename }` 或 `{ type: "text", text }`；非忙碌状态下自动导入并分析。
+- 应用版本 `app.js` 显示 `1.1.0`；页脚仍标注 SPEC v1.3.6。
+
+### 29.4 安卓离线版 3.1（`guitar-tab/android/`）
+
+- `AndroidManifest.xml`：`versionCode="13"` / `versionName="3.1"`；新增 SEND `audio/*`、`application/ogg`、`text/plain`，SEND_MULTIPLE `audio/*` 与 VIEW `content` + `audio/*` 的意图过滤；包名仍为 `com.guitartab.studio`，minSdk 24 / targetSdk 34，debug 签名与 3.0 相同（可直接覆盖升级）。
+- `AssetServer.java`：在仅绑定 `127.0.0.1` 的服务上新增 `POST /api/import/url` 代理（http/https，最多 5 次重定向，连接 15 s/读取 30 s，拒绝网页/JSON/XML 响应，≤64 MB，返回 `X-GuitarTab-Filename` 与 `X-GuitarTab-Used-Ytdlp: 0`）；新增当前分享文件只读端点 `/_shared/<token>`；原有静态资源与 `/_recording/<token>.wav` 行为不变，无目录遍历与写接口。
+- `MainActivity.java`：接收 SEND / SEND_MULTIPLE / VIEW；音频 `content://` 流复制到应用缓存（≤64 MB）并注册到 `AssetServer`，支持文件名/扩展名推断与友好失败提示；文本链接作为待导入事件；`onNewIntent` 与首次启动均分发，页面未就绪时缓存，`onDestroy` 清理分享缓存。
+- `LocalBridge.java`：`appInfo()` 为 `GuitarTabStudio/3.1 offline`；新增 `getPendingShare()`。关于对话框同步版本与支持范围。
+- 限制：离线 APK 不内置 yt-dlp，平台分享页/页面链接无法直接解析，只支持系统分享的音频文件、可直接下载的音频直链与可提取直链的文本；不向任何服务器上传音频。
+
+### 29.5 测试、产物与验收
+
+- 环境：Python 3.12.14 + numpy 2.3.5 + ffmpeg 9.1（Windows，PATH 含 `D:\Programs\ffmpeg`）；`tests/test_api.py` 更新 health 字段与版本断言，`tests/test_frontend_contract.py` 更新 Android 3.1/versionCode 13/appInfo 3.1 断言。
+- 全量 **401 项** unittest 通过（含新增 `tests/test_media_import.py` 20 项：聊天文本 URL 提取、直链下载与文件名安全、MIME/扩展名回退、HTML/伪音频/空响应/超大文件/HTTP 错误拒绝、重复名不覆盖、`probe_audio` 元数据、`/api/health` 能力字段、`/api/audio/info` 与 `/api/import/url` 端到端接口及临时目录清理）；`node --check frontend/app.js frontend/offline.js` 通过；Android Java 源以 `javac --release 8` 对 `android.jar` 编译通过。
+- 产物：`dist/GuitarTabStudio-android-3.1-offline.apk`（**11,050,442 字节**，SHA-256 `fdc006e42a5e4e9e911557be0c063a9d0398b2d372f170d16fbc97b5216e0d3f`，46 条目 / www 35 条目，`apksigner verify` v2/v3 通过，`aapt2 dump badging` 为 versionCode 13 / versionName 3.1，无测试页）；`dist/GuitarTabStudio-ui-standalone.zip`（13 个文件，**721,587 字节**，SHA-256 `936231f33c8f3c815b736b8eeb4e84fb44e3c8cdce985bb826ff74bd758e2663`）；`SHA256SUMS.txt` 含两者。
+- 本环境无 Android 真机/模拟器：未做真机安装、系统「分享」链路、外网平台链接与性能实测；yt-dlp 仅按可选依赖逻辑处理，离线 APK 中不可用。
+
+### 29.6 非目标
+
+- 不提供 DRM/付费墙/登录态平台内容的绕过，不保证所有音乐平台分享页均可解析；不做云端下载或上传音频。
+- 不改变转写、指法、技巧识别与 PDF 的算法契约。

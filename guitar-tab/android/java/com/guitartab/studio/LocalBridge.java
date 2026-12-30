@@ -112,7 +112,13 @@ public final class LocalBridge {
 
     @JavascriptInterface
     public String appInfo() {
-        return "GuitarTabStudio/3.0 offline";
+        return "GuitarTabStudio/3.1 offline";
+    }
+
+    @JavascriptInterface
+    public String getPendingShare() {
+        String pending = activity.consumePendingShare();
+        return pending == null ? "" : pending;
     }
 
     @JavascriptInterface

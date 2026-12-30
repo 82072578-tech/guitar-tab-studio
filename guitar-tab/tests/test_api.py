@@ -347,6 +347,9 @@ class ApiTest(unittest.TestCase):
                 "numpy",
                 "ffmpeg",
                 "ffmpeg_ok",
+                "ffprobe",
+                "ytdlp",
+                "supported_exts",
                 "sample_rate",
                 "tunings",
                 "engine",
@@ -356,7 +359,7 @@ class ApiTest(unittest.TestCase):
         )
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["status"], "ok")
-        self.assertEqual(payload["version"], "1.0.0")
+        self.assertEqual(payload["version"], "1.1.0")
         self.assertTrue(payload["python"].startswith("3."))
         self.assertEqual(
             set(payload["platform"]), {"system", "release", "machine"}
@@ -380,6 +383,9 @@ class ApiTest(unittest.TestCase):
             ],
         )
         self.assertIsInstance(payload["ffmpeg_ok"], bool)
+        self.assertIsInstance(payload["ffprobe"], bool)
+        self.assertIn("wav", payload["supported_exts"])
+        self.assertIn("opus", payload["supported_exts"])
         if payload["ffmpeg"] is None:
             self.assertFalse(payload["ffmpeg_ok"])
         else:

@@ -1,6 +1,6 @@
 # GuitarTab Studio —— 音频转电吉他 / 木吉他 TAB（本地离线版）
 
-把一首音乐音频（`.wav` / `.mp3` / `.flac` / `.m4a` / `.ogg` / `.webm`）变成**电吉他或木吉他的六线 ASCII TAB + 指板位置**：
+把一首音乐音频（`.wav` / `.mp3` / `.flac` / `.m4a` / `.ogg` / `.webm` 等；本地文件、音频直链或安卓系统分享）变成**电吉他或木吉他的六线 ASCII TAB + 指板位置**：
 服务端用 Python 3.10+（推荐 3.12）+ numpy（可选 scipy / soundfile / librosa）完成解码、底噪抑制、起音检测、单音旋律提取、
 吉他指法动态规划与 TAB 渲染；浏览器端提供中文单页界面（波形、音符表、TAB、指板、播放高亮、TXT/JSON/PDF 导出），
 并新增可折叠结果卡片、和弦解读与效果器分析（实验性/启发式，仅供参考；含逐项依据、建议信号链与风险提示）。
@@ -10,13 +10,14 @@
 - **手机可用**：响应式单列布局、PWA 图标/主屏幕、麦克风录音或手机录音后上传。
 - **样本历史**：最近成功选择的 5 个音频自动保存在本机（Web/安卓用浏览器 IndexedDB v2，自动兼容 v1 升级、展示时长/BPM/模式/技巧数摘要、同模式同参数零请求即时恢复、配额异常自动降级；桌面复制到本机历史目录），可一键重新载入或逐条删除，不上传网络。
 - **细化指法与技巧识别**：新增 `backend/techniques.py` 识别上/下滑音（`/` `\`）、击弦（`h`）、勾弦（`p`）、推弦（`b`）、揉弦（`~`）、闷音（`PM`），完成同弦对齐、左手 4 品把位框、0–4 手指分配与 3 字符对齐的技巧标注 TAB；`frontend/app.js` 支持波形/TAB/指板/音符表四向联动高亮、把位框与技巧路径显示、技巧分类筛选、乐句循环及 `←`/`→`/`Esc` 快捷键。
+- **多来源音频导入**：上传卡片新增「粘贴音频直链」输入框，后端 `POST /api/import/url` 支持 http/https 直链（设置 `yt-dlp` 时可解析部分音乐平台页面；桌面/服务端生效），下载后自动探测格式、时长、采样率与声道（`POST /api/audio/info`）再进入分析；安卓端同时支持从微信、文件管理器等系统「分享」音频文件或文本链接到 App，也可在页面粘贴直链导入；后端支持 wav / mp3 / flac / m4a / m4b / ogg / oga / opus / webm / aac / wma / aiff / aif / amr / 3gp / mp4 / mkv / mov / mp2 / mpga / caf 等（非 WAV 依赖 ffmpeg），独立 UI 预览包对直链导入给出明确提示。
 - **独立 UI 前端包**：`dist/GuitarTabStudio-ui-standalone.zip`（由 `tools/package_ui.py` 生成）附带零依赖 `ui-adapter.js`，支持双击离线预览或接入真实后端。
 - **电吉他 / 木吉他**：可选乐器模式；木吉他按原声模式给出和弦、指板与音色参考（效果器参数标注为“仅作音色参考”）。
 - **模式切换**：顶栏两块模式卡片分别写明电吉他（冷蓝，效果器分析优先）与木吉他（暖绿，和弦/参数优先）。当前模式、可做事项和重点卡片会一起切换。切换后立即清除另一种模式的旧结果，再按当前模式重新分析；分析、谱面、效果器分析和导出都跟当前模式走。同一会话记住当前模式。PDF 标明当前是木吉他还是电吉他。
 - **PDF 导出**：六线 TAB 谱 PDF（曲目信息、和弦解读、分小节六线谱、分析提示）与效果器分析 PDF（置信度、建议效果链、6 项参数与分项依据、特征明细、风险提示）；Web/安卓/桌面均可导出，中文可检索复制。
 - **环境适配**：Windows（`.cmd`）与 POSIX（`.sh`：macOS/Linux）启动器自动发现 Python + numpy 与 ffmpeg；网页端显示当前环境（在线/离线引擎、安全上下文、录音能力），录音失败自动降级；桌面版在 macOS/Linux 自动选择 `afplay`/`paplay`/`aplay`/`ffplay` 试听。
 - **桌面版稳定性**：单实例运行（重复打开会聚焦已有窗口）、分析/波形回调统一回主线程、窗口恢复/切换/移动后强制重绘，避免 Windows 上 Tk 子控件出现局部黑块；监听异常断开后自动重新抢占单实例锁。
-- **安卓离线版**：`android/` 提供 WebView + Pyodide 离线 APK（`dist/GuitarTabStudio-android-3.0-offline.apk`，音频分析全部在手机上完成，含技巧识别与四向联动界面，内置原生 `AudioRecord` 录音，见 `android/README.md`）。
+- **安卓离线版**：`android/` 提供 WebView + Pyodide 离线 APK（`dist/GuitarTabStudio-android-3.1-offline.apk`，音频分析全部在手机上完成，含技巧识别与四向联动界面、原生 `AudioRecord` 录音、系统分享接收与音频直链代理导入，见 `android/README.md`）。
 - **单声部**：v1 面向“主导旋律/单音 solo”；复音混音只做最佳努力，并在 `meta.warnings` 中说明。
 
 ---
@@ -121,13 +122,13 @@ guitar-tab\py.cmd run.py --lan
 
 **方式 C：安装安卓离线版 APK（推荐：手机上完全离线分析）**
 
-APK 位于 `guitar-tab/dist/GuitarTabStudio-android-3.0-offline.apk`（约 10.5 MiB）。安装后**不再需要电脑**：
+APK 位于 `guitar-tab/dist/GuitarTabStudio-android-3.1-offline.apk`（约 10.5 MiB）。安装后**不再需要电脑**：
 APP 内置 Python 3.13（Pyodide/WebAssembly）与 numpy，音频解码、TAB、和弦解读、效果器分析全部在手机本地完成；
-支持 wav / mp3 / flac / m4a / ogg / webm 与原生麦克风录音（直出 WAV，不依赖 WebView 编码），TXT/JSON/PDF 导出保存到系统「下载/GuitarTab」；支持木吉他/电吉他模式切换与两类 PDF 导出。
+支持 wav / mp3 / flac / m4a / m4b / ogg / oga / opus / webm / aac / 3gp / mp4 等与原生麦克风录音（直出 WAV，不依赖 WebView 编码）；可接收系统「分享」的音频文件或文本链接，也可在页面粘贴音频直链导入（安卓端无 yt-dlp，仅支持可直接下载的音频链接；音乐平台页面链接请在桌面/服务端解析）；TXT/JSON/PDF 导出保存到系统「下载/GuitarTab」；支持木吉他/电吉他模式切换与两类 PDF 导出。
 首次打开需几秒加载内置引擎；建议 Android 8+ 且「Android System WebView」可更新（需支持 WebAssembly）。
 详细安装、导出路径与限制见 `android/README.md`。
 
-> 说明：APK 使用 debug 签名（自用/内测）；旧版 APK（1.0 局域网客户端、2.0–2.9 离线版）已按清理规则删除，避免误装。v1.0.0 重新生成了调试签名证书，若手机已安装 2.9 需先卸载（签名不一致无法覆盖安装，卸载会清除本机样本历史）。
+> 说明：APK 使用 debug 签名（自用/内测）；旧版 APK（1.0 局域网客户端、2.0–2.9、3.0 离线版）已按清理规则删除，避免误装。3.1 与 3.0 使用同一调试签名，可直接覆盖升级；若手机仍安装 2.9 或更早版本，需先卸载（签名不一致无法覆盖安装，卸载会清除本机样本历史）。
 
 **添加到主屏幕（PWA）**：页面提供 `manifest.webmanifest` 与 192/512/maskable/Apple Touch 图标，
 Android Chrome 菜单、iPhone Safari「分享 → 添加到主屏幕」可生成独立图标；v1 不注册 service worker，
@@ -211,13 +212,14 @@ guitar-tab/
 ├── start-mobile.cmd         # 手机访问：py.cmd run.py --lan（监听 0.0.0.0 并打印局域网地址）
 ├── start-desktop.cmd        # 桌面版启动（pythonw + desktop.py，无控制台窗口）
 ├── android/                 # 安卓离线版源码：WebView 壳、本地资源服务器、Pyodide 打包与 APK 构建脚本
-├── dist/                    # 交付安装包（GuitarTabStudio-android-3.0-offline.apk、GuitarTabStudio-ui-standalone.zip）与 SHA256SUMS
+├── dist/                    # 交付安装包（GuitarTabStudio-android-3.1-offline.apk、GuitarTabStudio-ui-standalone.zip）与 SHA256SUMS
 ├── desktop.py               # 桌面版（Tkinter）：原生窗口、折叠音符、分析标签页、截图验收模式
 ├── setup_deps.cmd           # 可选依赖安装（创建 .venv，网络失败不阻塞）
 ├── requirements.txt         # numpy 必选 + scipy/soundfile/librosa 可选增强（锁定版本）
 ├── run.py                   # HTTP 服务启动器（端口回退、自动开浏览器）
 ├── backend/
-│   ├── audio_io.py          # 解码：wav 标准库；mp3/flac/m4a/ogg 走 ffmpeg → 22050Hz mono 临时 WAV
+│   ├── audio_io.py          # 解码：wav 标准库；mp3/flac/m4a/ogg/webm 等走 ffmpeg → 22050Hz mono 临时 WAV；ffprobe 元数据探测
+│   ├── media_import.py      # 音频直链/平台页面解析与下载（可选 yt-dlp，64 MB 限制）
 │   ├── mic_record.py        # 跨平台纯标准库麦克风录音（Windows waveIn / macOS ffmpeg / Linux arecord）
 │   ├── onset.py             # 起音检测（谱通量 + 峰值）与 BPM 估计
 │   ├── pitch.py             # YIN 音高追踪、八度纠错、音符切分
@@ -260,7 +262,7 @@ guitar-tab/
 guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab -p "test_*.py" -v
 ```
 
-当前全量 **370 项**测试覆盖 Web/分析、桌面、录音输入、移植性、PDF、模式切换、效果器分析、桌面布局、单实例/界面稳定性、底噪抑制、转写精度与和弦解读契约。
+当前全量 **401 项**测试覆盖 Web/分析、桌面、录音输入、音频信息探测/链接导入、移植性、PDF、模式切换、效果器分析、桌面布局、单实例/界面稳定性、底噪抑制、转写精度与和弦解读契约。
 本轮合入模式切换与效果器分析后，继续做结果一致性、导出与界面优化。
 
 安卓离线版没有 JVM/真机单测：`build_apk.ps1` 构建后检查 APK 内资源（`assets/www`，含 `pyodide/` 与 `backend/`）、
@@ -348,8 +350,8 @@ http://127.0.0.1:8765/?debug=1
 - **运行期离线**：页面不引用任何 CDN/外部字体/远程脚本；只有首次 `setup_deps.cmd` 需要联网。
 - **本地安全**：默认仅绑定 `127.0.0.1`；上传限制 64 MB；临时目录响应前删除；文件名只取 basename 且仅用于展示。
 - **手机访问**：默认仍只监听本机；只有 `start-mobile.cmd` / `--lan` 才监听 `0.0.0.0`，且服务没有登录鉴权，请只在可信局域网临时使用。局域网普通 http 下浏览器会禁用麦克风（见 §1.4），文件上传不受影响。
-- **安卓离线版（3.0）**：WebView + Pyodide/CPython 3.13 + numpy，全部计算在手机本地完成；内置原生 `AudioRecord` 录音（直出 WAV）；单文件 APK，无需联网/电脑；
-  支持电吉他/木吉他与 7 套调弦、模式切换与两类 PDF 导出，并同步最新技巧识别（`backend/techniques.py`）与四向联动界面。
+- **安卓离线版（3.1）**：WebView + Pyodide/CPython 3.13 + numpy，全部计算在手机本地完成；内置原生 `AudioRecord` 录音（直出 WAV）；单文件 APK，无需联网/电脑；
+  支持电吉他/木吉他与 7 套调弦、模式切换与两类 PDF 导出，并同步最新技巧识别（`backend/techniques.py`）与四向联动界面；接收系统分享的音频/文本与音频直链代理导入（仅直链，平台页面链接需桌面/服务端 yt-dlp）。
   限制：WebView 必须支持 WebAssembly（旧机型需更新 Android System WebView）；首次加载约数秒；内存占用约 300 MB；
   导出 TXT/JSON/PDF 到「下载/GuitarTab」；APK 为 debug 签名（自用/内测）；本机无真机可做安装验证（详见 `android/README.md`）。
 
@@ -370,8 +372,13 @@ http://127.0.0.1:8765/?debug=1
 ## 11. 常见问题（FAQ）
 
 **Q：上传后提示“无法解码音频文件”？**
-确认扩展名在 `wav/mp3/flac/m4a/ogg` 内；损坏/截断文件会返回 400 `INVALID_AUDIO`（前端清空旧结果并显示中文错误）。
+确认扩展名属于支持范围（常见 wav / mp3 / flac / m4a / ogg / webm；后端另支持 m4b / oga / opus / aac / wma / aiff / aif / amr / 3gp / mp4 / mkv / mov / mp2 / mpga / caf，实际取决于 ffmpeg 解码器）；损坏/截断文件或过短/过长音频会返回 400 `INVALID_AUDIO`（前端清空旧结果并显示中文错误）。
 WAV 必须为 PCM；其它格式需安装 ffmpeg。
+
+**Q：可以直接粘贴音乐/视频链接或聊天里收到的音频吗？**
+- 网页/桌面：上传卡片中的「粘贴音频直链」支持 http/https 直链；若链接是 HTML 页面，会提示改用音频直链或安装 `yt-dlp`。服务端/桌面检测到 `yt-dlp`（`GUITARTAB_YTDLP` 或 PATH）时会尝试解析部分平台页面，但仍受平台风控、登录与版权限制，不保证所有链接可下载。
+- 安卓：在微信、文件管理器、音乐 App 等选择「分享 / 用其他应用打开」→ GuitarTab Studio 即可导入音频文件或文本链接（先复制到应用缓存，≤64 MB）；也可在 App 上传卡片粘贴直链。离线版不内置 yt-dlp，平台页面链接请先在桌面/服务端取得音频文件或直链。
+- 分析前会通过 `/api/audio/info` 或 WebView 解码探测格式、时长、采样率与声道；独立 UI 预览包（无后端）仅提示错误，不执行链接下载。
 
 **Q：提示未找到 ffmpeg（500 `FFMPEG_MISSING`）？**
 按以下顺序自动探测：`GUITARTAB_FFMPEG`（可执行文件或目录）→ `FFMPEG` → `PATH` → `%LOCALAPPDATA%\Python\bin` →
@@ -448,7 +455,7 @@ t9 评审共 15 条（F1–F15），t14 修复 F1/F2/F3/F5–F9/F15，t10 完成
 
 ## 13. 版本
 
-- 当前文档版本：SPEC v1.3.6；产品版本 `1.0.0`（首个正式发行版，2026-12-30）。
+- 当前文档版本：SPEC v1.3.6；产品版本 `1.1.0`（2026-12-30，新增音频信息探测、直链/平台导入与安卓分享接收）。
 - 移动端增量（本次本地扩展）：`start-mobile.cmd` / `run.py --lan`、手机单列布局与录音上传、PWA manifest/图标、`.webm` 支持；
   未改动 SPEC 接口、DSP 参数与验收阈值，全量 241 项测试通过（截图见 `artifacts/mobile/`）。
 - 分析增量（本次本地扩展）：可折叠结果卡片、和弦解读（chroma 模板 + Krumhansl 调性 + 吉他按法图）、
@@ -517,6 +524,7 @@ t9 评审共 15 条（F1–F15），t14 修复 F1/F2/F3/F5–F9/F15，t10 完成
 - 语音 / 麦克风录音输入修复与三端升级（本次，v1.3.6，2026-12-28）：Web 端录音优先改为 Web Audio PCM 16-bit WAV（`MediaRecorder` 兜底），修复 `recordExtension` 扩展名映射、`recordPending` 权限双击竞态、录音期文件导入/模式切换冲突、麦克风拔出/`pagehide` 清理、`setBusy` 禁用策略与实时音量电平条/取消/低音量提醒；`offline.js` 补齐 `WAVE_FORMAT_EXTENSIBLE`（`0xFFFE`）、流式 `0xFFFFFFFF` 裁剪、`AudioContext.resume()` 与纯 JS 线性重采样回退；后端补充 `.webm` MIME 与过短/过长中文错误细分；新增 `backend/mic_record.py` 并为桌面版接入「● 录音」；安卓新增 `NativeAudioRecorder`（原生 `AudioRecord` 直出 WAV）、补充 `MODIFY_AUDIO_SETTINGS` 与 `onPermissionRequestCanceled`，升至 `dist/GuitarTabStudio-android-2.9-offline.apk`（11,009,404 字节，SHA-256 `18f67c5b3dbe77bcf2f9b08f7bdb6aef28af301112b9d05de679afc2b8080a22`，versionCode 11/versionName 2.9，45 条目/www 34 条目），旧 `2.8` APK 已删除；全量 **370 项**测试通过。
 - 细化指法、技巧识别、`app.js` 四向联动与 IndexedDB v2 缓存（2026-12-28）：`pitch.py` 提取 `extract_notes_with_contour` 复用 YIN 轮廓；新增纯标准库 + 可选 numpy 模块 `backend/techniques.py`（滑音 `/` `\`、击弦 `h`、勾弦 `p`、推弦 `b`、揉弦 `~`、闷音 `PM`、同弦对齐、左手 4 品把位框、0–4 指号与 3 字符对齐 `annotated_ascii`），接入 `pipeline.py`（`analysis["techniques"]`）、`offline.js` 与 `stage_www.ps1`；`frontend/index.html`、`styles.css` 与 `app.js` 升级技巧筛选条、实时指法条、技巧标注/标准 TAB 切换、乐句 A-B 循环、四向联动高亮与 IndexedDB v2 即时缓存恢复（兼容 v1 升级与配额降级）；同步 `tools/package_ui.py` 并生成 `dist/GuitarTabStudio-ui-standalone.zip`（13 个文件，717,756 字节）。新增 `tests/test_techniques.py`（9 项），`test_tab.py` + `test_techniques.py` + `test_ui_static.py` 共 **102 项**通过，Node DOM / Fake IndexedDB 行为校验通过（注：当时安卓 `2.9` APK 基于 v1.3.6 构建，未包含技巧识别模块；已在 v1.0.0 的 Android 3.0 中补齐）。
 - **v1.0.0 首个正式发行版（2026-12-30）**：重新打包 Android `3.0`（versionCode 12，`dist/GuitarTabStudio-android-3.0-offline.apk`，11,034,058 字节，SHA-256 `9e63f7ff7e12d4397baae6925a4a66628ea7e9b767f6ea62e69dfe238698e546`，46 条目 / www 35 条目，已包含 `techniques.py` 与最新 `app.js`/`offline.js`，页脚 SPEC v1.3.6，debug v2/v3 签名）；旧 `2.9` APK 与 `.idsig` 已删除。因调试签名证书重新生成，2.9 无法原地覆盖安装，需先卸载旧版。独立 UI 包基于当前工作树重新生成（13 个文件，717,348 字节，SHA-256 `672d794745006e2dcaa0c9fedd3766566aba12f8e3b5cf78719d56a282a242f9`）；新增 `CHANGELOG.md`、`CONTRIBUTING.md`、`RELEASE_NOTES.md` 与 Issue 模板；Python 3.12.14 + numpy 2.3.5 + ffmpeg 9.1 下全量 **381 项**测试通过。
+- **v1.1.0 多来源音频导入与跨环境适配（2026-12-30）**：后端 `audio_io.py` 扩展常见音频扩展名并新增 `probe_audio`（ffprobe 可选，未知时回退基础信息），新增 `media_import.py` 解析 http/https 直链与聊天文本（可选 yt-dlp 解析平台页面，64 MB 限制），`app.py` 新增 `POST /api/audio/info`（探测格式/时长/采样率/声道）与 `POST /api/import/url`（返回音频流与 `X-GuitarTab-Filename`/`X-GuitarTab-Used-Ytdlp` 响应头），`GET /api/health` 增加 `ffprobe`、`ytdlp`、`supported_exts`；前端上传卡片新增直链导入与元数据展示，离线模式通过 WebView 探测元数据；安卓 `AssetServer` 在仅本机回环上代理音频直链导入，`MainActivity` 接收系统分享的音频文件/文本（缓存 ≤64 MB）并通过 `LocalBridge.getPendingShare` 注入页面，`MainActivity`/`AndroidManifest` 新增 SEND/SEND_MULTIPLE/VIEW 过滤，版本升至 3.1（versionCode 13），`appInfo()` 为 `GuitarTabStudio/3.1 offline`；独立 UI 包重新生成（13 个文件，721,587 字节，SHA-256 `936231f33c8f3c815b736b8eeb4e84fb44e3c8cdce985bb826ff74bd758e2663`）；安卓 APK `dist/GuitarTabStudio-android-3.1-offline.apk`（11,050,442 字节，SHA-256 `fdc006e42a5e4e9e911557be0c063a9d0398b2d372f170d16fbc97b5216e0d3f`，46 条目 / www 35 条目，debug v2/v3）；旧 `3.0` APK 与 `.idsig` 已删除。全量 **401 项**测试通过（Python 3.12.14 + numpy 2.3.5 + ffmpeg 9.1），新增 `tests/test_media_import.py` 覆盖 URL 提取（含中文聊天文本紧邻链接）、直链下载/文件名清洗/扩展名回退/重复名、HTML/伪装音频/超大文件拒绝、`probe_audio`、`/api/health`、`/api/audio/info` 与 `/api/import/url` 端到端接口；安卓链接提取同步改用 ASCII URL 字符集避免吞入中文正文。本环境无真机，未做系统分享与真机安装实测。
 - 变更历史见 `SPEC.md` §15；环境勘察见 `docs/ENV.md`。
 
 ---

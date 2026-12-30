@@ -38,8 +38,18 @@ from typing import Any
 import numpy as np
 
 from . import __version__
-from .audio_io import SR, SUPPORTED_EXTS, AudioDecodeError, ffmpeg_path
+from .audio_io import (
+    AUDIO_MIME_BY_EXT,
+    SR,
+    SUPPORTED_EXTS,
+    AudioDecodeError,
+    ffmpeg_path,
+    ffprobe_path,
+    mime_type_for_ext,
+    probe_audio,
+)
 from .constants import DEFAULT_INSTRUMENT, INSTRUMENTS
+from .media_import import MediaImportError, extract_first_url, find_ytdlp, import_media_url
 from .pdf_export import build_pdf, default_pdf_filename
 from .tab import (
     BPM_MAX,
@@ -58,6 +68,9 @@ MAX_BODY_BYTES: int = 64 * 1024 * 1024
 
 #: PDF 导出请求体上限：16 MB（JSON 回传转写结果）。
 MAX_PDF_BODY_BYTES: int = 16 * 1024 * 1024
+
+#: URL 导入请求体上限（仅包含链接与小段文本）。
+MAX_IMPORT_BODY_BYTES: int = 64 * 1024
 
 #: 默认监听地址与端口（SPEC.md §4.8）。
 DEFAULT_HOST: str = "127.0.0.1"
@@ -105,6 +118,21 @@ _STATIC_MIME: dict[str, str] = {
     ".wav": "audio/wav",
     ".flac": "audio/flac",
     ".ogg": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".aac": "audio/aac",
+    ".wma": "audio/x-ms-wma",
+    ".aiff": "audio/aiff",
+    ".aif": "audio/aiff",
+    ".amr": "audio/amr",
+    ".3gp": "audio/3gpp",
+    ".mp4": "audio/mp4",
+    ".m4b": "audio/mp4",
+    ".mkv": "audio/x-matroska",
+    ".mov": "video/quicktime",
+    ".oga": "audio/ogg",
+    ".mp2": "audio/mpeg",
+    ".mpga": "audio/mpeg",
+    ".caf": "audio/x-caf",
     ".m4a": "audio/mp4",
     ".webm": "audio/webm",
 }
@@ -168,7 +196,10 @@ def _empty_body() -> _RequestError:
     return _RequestError(400, "EMPTY_BODY", "上传内容为空")
 
 
-def _invalid_audio(message: str = "无法解码音频文件，请确认格式为 wav/mp3/flac/m4a/ogg/webm") -> _RequestError:
+def _invalid_audio(message: str | None = None) -> _RequestError:
+    if message is None:
+        supported = "/".join(ext.lstrip(".") for ext in SUPPORTED_EXTS)
+        message = f"无法解码音频文件，请确认格式为 {supported}"
     return _RequestError(400, "INVALID_AUDIO", message)
 
 
@@ -376,6 +407,9 @@ def _health_payload() -> dict:
         "numpy": np.__version__,
         "ffmpeg": ffmpeg_version,
         "ffmpeg_ok": ffmpeg_version is not None,
+        "ffprobe": ffprobe_path() is not None,
+        "ytdlp": find_ytdlp() is not None,
+        "supported_exts": [ext.lstrip(".") for ext in SUPPORTED_EXTS],
         "sample_rate": SR,
         "tunings": [{"key": key, "label": TUNINGS[key]["label"]} for key in TUNINGS],
         "engine": {"name": "numpy", "available": ["numpy"]},
@@ -499,6 +533,16 @@ class _GuitarTabHandler(http.server.BaseHTTPRequestHandler):
                     self._transcribe(parsed.query)
                 else:
                     self._fail(_method_not_allowed(), close=True)
+            elif path == "/api/audio/info":
+                if method == "POST":
+                    self._audio_info(parsed.query)
+                else:
+                    self._fail(_method_not_allowed(), close=True)
+            elif path == "/api/import/url":
+                if method == "POST":
+                    self._import_url()
+                else:
+                    self._fail(_method_not_allowed(), close=True)
             elif path == "/api/export/pdf":
                 if method == "POST":
                     self._export_pdf()
@@ -561,7 +605,7 @@ class _GuitarTabHandler(http.server.BaseHTTPRequestHandler):
             self._fail(_not_found("资源不存在"))
             return
         suffix = resolved.suffix.lower()
-        content_type = _STATIC_MIME.get(suffix, "application/octet-stream")
+        content_type = _STATIC_MIME.get(suffix) or AUDIO_MIME_BY_EXT.get(suffix, "application/octet-stream")
         self._send_bytes(200, data, content_type, cache_seconds=cache_seconds)
 
     def _serve_static(self, path: str) -> None:
@@ -654,6 +698,141 @@ class _GuitarTabHandler(http.server.BaseHTTPRequestHandler):
         # 3) 结果里的文件名替换为用户上传的 basename（临时文件名不外泄）。
         result.setdefault("meta", {})["filename"] = filename
         self._send_json(200, {"ok": True, **result})
+
+    # -- 音频信息 -----------------------------------------------------------
+
+    def _audio_info(self, raw_query: str) -> None:
+        """POST /api/audio/info?filename=...：读取上传音频的格式、时长、声道、标签。"""
+        try:
+            params = urllib.parse.parse_qs(raw_query, keep_blank_values=True)
+            raw_filename = _basename(_query_value(params, "filename"))
+            if not raw_filename:
+                raise _missing_filename()
+            content_type = _content_type(self.headers)
+            if content_type.startswith("text/") or content_type in _REJECTED_CONTENT_TYPES:
+                raise _unsupported_media_type()
+            suffix = Path(raw_filename).suffix.lower()
+            if suffix not in SUPPORTED_EXTS:
+                raise _invalid_audio()
+            filename = _clean_filename(raw_filename)
+            length = _content_length(self.headers)
+            if length > MAX_BODY_BYTES:
+                raise _payload_too_large()
+            if length <= 0:
+                raise _empty_body()
+        except _RequestError as exc:
+            self._fail(exc, close=True)
+            return
+
+        tmp_dir = tempfile.mkdtemp(prefix="guitartab-info-")
+        try:
+            try:
+                upload_path = os.path.join(tmp_dir, "upload" + suffix)
+                self._stream_body(upload_path, length)
+                info = probe_audio(upload_path, filename=filename)
+            finally:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+        except _RequestError as exc:
+            self._fail(exc, close=True)
+            return
+        except AudioDecodeError as exc:
+            _log_error(f"音频信息读取失败：{exc}")
+            self._fail(_invalid_audio(), close=True)
+            return
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+            return
+        except Exception:
+            _log_error("读取音频信息时发生未捕获异常：")
+            traceback.print_exc()
+            self._fail(_internal_error(), close=True)
+            return
+        self._send_json(200, {"ok": True, **info})
+
+    # -- 链接导入 -----------------------------------------------------------
+
+    def _import_url(self) -> None:
+        """POST /api/import/url：JSON ``{url, filename?}`` → 下载后的音频二进制。"""
+        try:
+            content_type = _content_type(self.headers)
+            if not content_type.startswith("application/json"):
+                raise _RequestError(415, "UNSUPPORTED_MEDIA_TYPE", "请以 application/json 提交链接导入请求")
+            length = _content_length(self.headers)
+            if length > MAX_IMPORT_BODY_BYTES:
+                raise _RequestError(413, "PAYLOAD_TOO_LARGE", "链接请求内容过大")
+            if length <= 0:
+                raise _empty_body()
+        except _RequestError as exc:
+            self._fail(exc, close=True)
+            return
+        tmp_dir: str | None = None
+        try:
+            raw = self.rfile.read(length)
+            self._body_consumed = True
+            if len(raw) < length:
+                raise _RequestError(400, "INVALID_PARAM", "请求体不完整", "body")
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError):
+                raise _RequestError(400, "INVALID_PARAM", "请求体必须是 UTF-8 JSON", "body")
+            if not isinstance(payload, dict):
+                raise _RequestError(400, "INVALID_PARAM", "请求体必须是 JSON 对象", "body")
+            raw_url = payload.get("url")
+            if not isinstance(raw_url, str) or not raw_url.strip():
+                raise _RequestError(400, "INVALID_PARAM", "请提供音频链接", "url")
+            url = extract_first_url(raw_url)
+            if not url:
+                raise _RequestError(400, "INVALID_PARAM", "请提供 http/https 开头的音频链接", "url")
+            filename = payload.get("filename")
+            if filename is not None and not isinstance(filename, str):
+                raise _RequestError(400, "INVALID_PARAM", "文件名必须是字符串", "filename")
+            filename = _basename(filename if isinstance(filename, str) else None) or None
+            tmp_dir = tempfile.mkdtemp(prefix="guitartab-import-")
+            try:
+                imported = import_media_url(url, tmp_dir, filename=filename)
+            except MediaImportError as exc:
+                _log_error(f"链接导入失败：{exc}")
+                raise _RequestError(400, "IMPORT_FAILED", str(exc)) from None
+            final_path = Path(imported["path"])
+            try:
+                data = final_path.read_bytes()
+            except OSError:
+                raise _RequestError(400, "IMPORT_FAILED", "导入的音频文件无法读取") from None
+            display_name = _basename(imported.get("filename") or final_path.name) or final_path.name
+            display_name = display_name[:_MAX_FILENAME_LEN]
+            mime = mime_type_for_ext(display_name)
+            if mime == "application/octet-stream" and imported.get("content_type"):
+                mime = str(imported["content_type"])
+            ascii_name = re.sub(r"[^A-Za-z0-9._-]", "_", display_name) or "imported-audio"
+            disposition = "attachment; filename=\"%s\"; filename*=UTF-8''%s" % (
+                ascii_name,
+                urllib.parse.quote(display_name, safe=""),
+            )
+            self._send_bytes(
+                200,
+                data,
+                mime,
+                cache_seconds=None,
+                extra_headers={
+                    "Content-Disposition": disposition,
+                    "X-GuitarTab-Filename": urllib.parse.quote(display_name, safe=""),
+                    "X-GuitarTab-Used-Ytdlp": "1" if imported.get("used_ytdlp") else "0",
+                },
+            )
+        except _RequestError as exc:
+            self._fail(exc, close=True)
+            return
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+            return
+        except Exception:
+            _log_error("链接导入时发生未捕获异常：")
+            traceback.print_exc()
+            self._fail(_internal_error(), close=True)
+            return
+        finally:
+            if tmp_dir:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
 
     # -- PDF 导出 -----------------------------------------------------------
 

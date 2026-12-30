@@ -143,7 +143,14 @@
       }
       out[frame] = sum / channels;
     }
-    return { sampleRate: fmt.sampleRate, samples: out };
+    return {
+      sampleRate: fmt.sampleRate,
+      samples: out,
+      channels: channels,
+      format: 'WAV',
+      bits: bits,
+      codec: format === 3 ? 'PCM float' : 'PCM',
+    };
   }
 
   function getAudioContext() {
@@ -154,7 +161,13 @@
     return audioContext;
   }
 
-  async function decodeWithWebAudio(buffer) {
+  function formatFromName(name) {
+    var text = String(name || '');
+    var dot = text.lastIndexOf('.');
+    return dot >= 0 ? text.slice(dot + 1).toUpperCase() : '音频';
+  }
+
+  async function decodeWithWebAudio(buffer, filename) {
     var context = getAudioContext();
     if (context.state === 'suspended' && typeof context.resume === 'function') {
       try {
@@ -167,7 +180,7 @@
     try {
       decoded = await context.decodeAudioData(buffer.slice(0));
     } catch (decodeError) {
-      throw new Error('音频解码失败：当前浏览器无法解析该音频格式，请尝试上传 WAV / MP3 或使用内置录音。');
+      throw new Error('音频解码失败：当前浏览器无法解析该音频格式，请尝试 WAV / MP3 / FLAC / M4A / OGG / WEBM，或使用内置录音。');
     }
     var channels = decoded.numberOfChannels;
     var length = decoded.length;
@@ -179,7 +192,14 @@
     if (channels > 1) {
       for (var j = 0; j < length; j += 1) out[j] /= channels;
     }
-    return { sampleRate: decoded.sampleRate, samples: out };
+    return {
+      sampleRate: decoded.sampleRate,
+      samples: out,
+      channels: channels,
+      format: formatFromName(filename),
+      bits: null,
+      codec: formatFromName(filename),
+    };
   }
 
   function resampleLinear(samples, srcSr, dstSr) {
@@ -250,23 +270,61 @@
     }
   }
 
+  var rawDecodeCache = null;
+  try {
+    if (typeof WeakMap === 'function') rawDecodeCache = new WeakMap();
+  } catch (cacheError) {
+    rawDecodeCache = null;
+  }
+
+  function decodeRaw(file, onProgress) {
+    var report = typeof onProgress === 'function' ? onProgress : function () {};
+    if (rawDecodeCache && rawDecodeCache.has(file)) return rawDecodeCache.get(file);
+    var promise = (async function () {
+      report('正在读取音频文件…');
+      var buffer = await file.arrayBuffer();
+      var audio = null;
+      try {
+        audio = decodeWav(buffer);
+      } catch (wavError) {
+        audio = null;
+      }
+      if (!audio) {
+        report('正在解码 ' + (file.name || '音频') + '…');
+        audio = await decodeWithWebAudio(buffer, file.name);
+      }
+      if (!audio.samples.length) throw new Error('未能解码出音频样本');
+      return audio;
+    })();
+    if (rawDecodeCache) {
+      rawDecodeCache.set(file, promise);
+      promise.catch(function () {
+        if (rawDecodeCache) rawDecodeCache.delete(file);
+      });
+    }
+    return promise;
+  }
+
   async function decodeFile(file, onProgress) {
-    onProgress('正在读取音频文件…');
-    var buffer = await file.arrayBuffer();
-    var audio = null;
-    try {
-      audio = decodeWav(buffer);
-    } catch (wavError) {
-      audio = null;
-    }
-    if (!audio) {
-      onProgress('正在解码 ' + (file.name || '音频') + '…');
-      audio = await decodeWithWebAudio(buffer);
-    }
-    if (!audio.samples.length) throw new Error('未能解码出音频样本');
+    var audio = await decodeRaw(file, onProgress);
     var samples = await resampleTo22050(audio, onProgress);
     if (!samples.length) throw new Error('重采样后音频为空');
     return samples;
+  }
+
+  async function audioInfo(file) {
+    var audio = await decodeRaw(file);
+    var duration = audio.sampleRate > 0 ? audio.samples.length / audio.sampleRate : 0;
+    return {
+      ok: true,
+      format: audio.format || formatFromName(file.name),
+      duration: duration,
+      sample_rate: audio.sampleRate,
+      channels: audio.channels || 1,
+      bits: audio.bits || null,
+      codec: audio.codec || audio.format || formatFromName(file.name),
+      source: 'webview',
+    };
   }
 
   /* --------------------------------------------------------------- Pyodide */
@@ -350,6 +408,7 @@
   window.GTSOffline = {
     preload: preload,
     transcribe: transcribe,
+    audioInfo: audioInfo,
     exportPdf: exportPdf,
     runtime: runtime,
     version: 'pyodide-0.28.2+numpy-2.2.5',

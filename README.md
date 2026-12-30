@@ -15,14 +15,14 @@
 
 > 完整工程位于 [guitar-tab/](guitar-tab/) 子目录。仓库保留该层级，文档中的 `guitar-tab\...` 命令可直接从仓库根复制运行。
 
-## 下载（v1.0.0）
+## 下载（v1.1.0）
 
-- **Android 离线 APK（3.0）**：[GuitarTabStudio-android-3.0-offline.apk](guitar-tab/dist/GuitarTabStudio-android-3.0-offline.apk)
-  — 11,034,058 字节，versionCode 12 / versionName 3.0，已同步最新技巧识别（`backend/techniques.py`）与四向联动界面，内置原生 `AudioRecord` 录音，debug 签名 v2/v3。
-  **从 2.9 升级前请先卸载旧版**：v1.0.0 重新生成了调试签名证书，签名不一致无法覆盖安装（卸载会清除手机上的样本历史）。
+- **Android 离线 APK（3.1）**：[GuitarTabStudio-android-3.1-offline.apk](guitar-tab/dist/GuitarTabStudio-android-3.1-offline.apk)
+  — 11,050,442 字节，versionCode 13 / versionName 3.1，新增系统分享音频/文本与音频直链导入、更多格式支持、音频元数据探测（`/api/audio/info`），保留技巧识别与四向联动界面、原生 `AudioRecord` 录音，debug 签名 v2/v3。
+  **升级提示**：3.1 与 3.0 使用同一调试签名，可直接覆盖升级；仍在使用 2.9 或更早版本时需先卸载（签名不一致无法覆盖安装，卸载会清除手机上的样本历史）。
 - **独立 UI 前端包**：[GuitarTabStudio-ui-standalone.zip](guitar-tab/dist/GuitarTabStudio-ui-standalone.zip)
-  — 717,348 字节（纯前端原生 UI + 零依赖 `ui-adapter.js`，支持双击离线预览或接入真实后端，可通过 `python guitar-tab/tools/package_ui.py` 重新生成）。
-- **SHA-256 校验和**：[SHA256SUMS.txt](guitar-tab/dist/SHA256SUMS.txt)；发行说明见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Release v1.0.0](https://github.com/82072578-tech/guitar-tab-studio/releases/tag/v1.0.0)。
+  — 721,587 字节（纯前端原生 UI + 零依赖 `ui-adapter.js`，支持双击离线预览或接入真实后端，可通过 `python guitar-tab/tools/package_ui.py` 重新生成）。
+- **SHA-256 校验和**：[SHA256SUMS.txt](guitar-tab/dist/SHA256SUMS.txt)；发行说明见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Release v1.1.0](https://github.com/82072578-tech/guitar-tab-studio/releases/tag/v1.1.0)。
 
 ## 快速开始
 
@@ -38,7 +38,8 @@ guitar-tab\start-desktop.cmd    :: Windows 桌面版
 
 ## 功能
 
-- 音频格式：wav / mp3 / flac / m4a / ogg / webm；三端麦克风录音（Web Audio PCM WAV + 实时电平条/取消、桌面端 `backend/mic_record.py`、安卓原生 `AudioRecord`）
+- 音频输入：支持本地文件、麦克风录音、音频直链导入（`/api/import/url`，桌面/服务端配置 yt-dlp 后可解析部分音乐平台页面），安卓端接收系统「分享」的音频文件/文本（微信、文件管理器等）并可从页面粘贴直链导入；除 wav / mp3 / flac / m4a / ogg / webm 外，后端按 ffmpeg 能力扩展支持 m4b / oga / opus / aac / wma / aiff / amr / 3gp / mp4 / mkv / mov / mp2 / mpga / caf 等，分析前先探测格式/时长/采样率/声道（`/api/audio/info`）
+- 三端麦克风录音（Web Audio PCM WAV + 实时电平条/取消、桌面端 `backend/mic_record.py`、安卓原生 `AudioRecord`）
 - 电吉他 / 木吉他（原声）模式；标准、Drop D、降半音、D 标准、DADGAD、Open D、Open G 共 7 套调弦
 - 演奏模式切换：电吉他为冷蓝界面、效果器优先；木吉他为暖绿界面、和弦与参数优先。界面标明当前模式和可做事项；切换后清除另一种模式的旧结果并按当前模式重新分析；同一会话记住当前模式；PDF 标明木吉他或电吉他
 - 导入或录音后先做底噪抑制（工频哼声与宽带底噪），再进行起音检测、单声部音高追踪（YIN）、节奏估计、吉他指法 DP、六线 ASCII TAB
@@ -77,7 +78,7 @@ guitar-tab\start-desktop.cmd    :: Windows 桌面版
 guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab
 ```
 
-v1.0.0 全量 **381 项**测试通过（Python 3.12.14 + numpy 2.3.5 + ffmpeg 9.1；其中 2 项转码测试在未安装 ffmpeg 时自动跳过），`node --check` 与 Node DOM / Fake IndexedDB 行为校验通过。Android 3.0 APK 已重新构建，并完成 v2/v3 签名校验、`aapt2 badging` 与资源检查（含 `techniques.py`、无测试页）；本环境无真机/模拟器，未做真机安装与性能实测。
+v1.1.0 全量 **401 项**测试通过（Python 3.12.14 + numpy 2.3.5 + ffmpeg 9.1；其中 2 项转码测试在未安装 ffmpeg 时自动跳过；新增 20 项音频信息探测、直链导入与聊天文本提取测试），`node --check` 通过。Android 3.1 APK 已重新构建，并完成 v2/v3 签名校验、`aapt2 badging` 与资源检查（含 `techniques.py`、`app.js`/`offline.js` 与工作树一致、无测试页）；本环境无真机/模拟器，未做真机安装、系统分享与性能实测。
 
 ## 许可
 
