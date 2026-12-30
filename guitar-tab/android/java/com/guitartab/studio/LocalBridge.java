@@ -112,7 +112,7 @@ public final class LocalBridge {
 
     @JavascriptInterface
     public String appInfo() {
-        return "GuitarTabStudio/3.1 offline";
+        return "GuitarTabStudio/3.2 offline";
     }
 
     @JavascriptInterface

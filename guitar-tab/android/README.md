@@ -1,14 +1,14 @@
-# GuitarTab Studio · 安卓离线版（APK 3.1）
+# GuitarTab Studio · 安卓离线版（APK 3.2）
 
 本目录是安卓安装包的源码与构建脚本。产物：
 
 ```
-guitar-tab/dist/GuitarTabStudio-android-3.1-offline.apk
+guitar-tab/dist/GuitarTabStudio-android-3.2-offline.apk
 ```
 
-- 包名：`com.guitartab.studio`；versionCode 13 / versionName 3.1
+- 包名：`com.guitartab.studio`；versionCode 14 / versionName 3.2
 - minSdk 24（Android 7.0）/ targetSdk 34；debug 签名（APK Signature Scheme v2/v3）
-- 大小 11,050,442 字节；SHA-256 见 `guitar-tab/dist/SHA256SUMS.txt`（`fdc006e42a5e4e9e911557be0c063a9d0398b2d372f170d16fbc97b5216e0d3f`）
+- 大小 11,050,442 字节；SHA-256 见 `guitar-tab/dist/SHA256SUMS.txt`（`d36521ca545ec518fdfc153b0f90db6d78c8b883630f48b0f75788b087b043ea`）
 
 ## 1. 这是什么
 
@@ -19,18 +19,18 @@ guitar-tab/dist/GuitarTabStudio-android-3.1-offline.apk
 - 同步 v1.3.6 与技巧识别增量：三端录音修复（Web Audio PCM WAV 优先 / 原生 `AudioRecord`）、细化指法与技巧识别（`backend/techniques.py`：滑音 `/` `\`、击弦 `h`、勾弦 `p`、推弦 `b`、揉弦 `~`、闷音 `PM`）、技巧筛选条、实时指法条、乐句 A-B 循环、四向联动高亮与 IndexedDB v2 缓存（兼容 v1 升级）。
 - 演奏模式切换：顶部「电吉他模式 / 木吉他模式」可自由切换，并同步乐器参数与重新分析；电吉他模式优先展示效果器分析，木吉他模式优先展示参数与和弦解读、效果器分析仅作辅助参考。内置 `demo_acoustic.wav` 示例。
 - 支持 wav / mp3 / flac / m4a / m4b / ogg / oga / opus / webm / aac / 3gp / mp4 等音频文件上传，内置原生 `AudioRecord` 麦克风录音（直出 16-bit WAV，绕过 OEM WebView `getUserMedia` / `MediaRecorder` 无声或编码不兼容问题），并带实时音量电平条与取消按钮；分析前通过 WebView 解码探测格式/时长/采样率/声道。
-- **系统分享与链接导入（3.1 新增）**：在微信、文件管理器、音乐 App 等选择「分享 / 用其他应用打开」→ GuitarTab Studio，可接收音频文件或文本链接（音频复制到应用缓存，单文件 ≤64 MB）；也可在 App 上传卡片粘贴 http/https 音频直链，由本机 `AssetServer` 代理下载（仅支持可直接下载的音频，拒绝 HTML/JSON/XML 等页面响应）。**离线版不内置 yt-dlp**，音乐平台页面链接请在桌面/服务端解析成音频文件或直链后再导入。
+- **系统分享与受控链接导入（3.1 新增，3.2 合规加固）**：在微信、文件管理器等选择「分享 / 用其他应用打开」→ GuitarTab Studio，可接收你有权使用的音频文件或文本链接（音频复制到应用缓存，单文件 ≤64 MB）；也可在 App 上传卡片粘贴公网 http/https 音频直链，由本机 `AssetServer` 代理下载（仅支持可直接下载的音频，拒绝 HTML/JSON/XML 等页面响应）。**不解析音乐/视频平台分享页，不使用登录态/Cookie/yt-dlp，不绕过平台风控、DRM 或版权限制**；平台内容请使用官方导出/下载功能，或导入本地文件/有权使用的音频直链。
 - 样本历史：最近成功选择的 5 个音频自动保存在本机浏览器 IndexedDB（`gts-samples`），可在「1 · 选择音频」卡片的历史列表重新载入或逐条删除；示例音频不会占用名额。
 - 导出 PDF：六线 TAB 谱与效果器分析均可导出 PDF（内置中文字体，约 1.36 MB/份）；PDF、TXT、JSON 均保存到系统「下载 / GuitarTab」目录（Android 10+ 走 MediaStore，旧系统走应用下载目录）。
 
 ## 2. 安装
 
-1. 把 `GuitarTabStudio-android-3.1-offline.apk` 传到手机（数据线、微信文件传输、网盘均可）。
+1. 把 `GuitarTabStudio-android-3.2-offline.apk` 传到手机（数据线、微信文件传输、网盘均可）。
 2. 在手机上点开 APK，按提示允许「安装未知应用」。
    - APK 使用 **debug 签名**（仅自用/内测）。Play Protect 若提示未知来源，请选择仍要安装。
 3. 安装后桌面出现「GuitarTab Studio」图标，首次打开会花几秒加载内置 Python 引擎（界面会显示「离线引擎 · 本机运行 · 无需电脑」）。
 
-> 旧版 1.0/2.0/2.1/2.2/2.3/2.4/2.5/2.6/2.7/2.8/2.9/3.0 已从 `dist/` 删除；**3.1 与 3.0 使用同一调试签名，可直接覆盖升级**。若手机仍安装 2.9 或更早版本，需先卸载旧版再安装（签名不一致无法覆盖安装；卸载会清除本机样本历史）。
+> 旧版 1.0/2.0/2.1/2.2/2.3/2.4/2.5/2.6/2.7/2.8/2.9/3.0/3.1 已从 `dist/` 删除；**3.2 与 3.1/3.0 使用同一调试签名，可直接覆盖升级**。若手机仍安装 2.9 或更早版本，需先卸载旧版再安装（签名不一致无法覆盖安装；卸载会清除本机样本历史）。
 
 ## 3. 使用
 
@@ -74,9 +74,9 @@ powershell -ExecutionPolicy Bypass -File guitar-tab\android\build_apk.ps1
 流程：
 
 1. `stage_www.ps1`：先清空 `android/assets/www/`，再把 `frontend/`（index.html、styles.css、app.js、offline.js、manifest、图标、demo.wav）、
-   `backend/`（含 `constants.py`、`frames.py`、`denoise.py`、`pipeline.py`、`offline_entry.py`、`pdf_export.py`、`pdf_font.py`）与 `assets/demo_riff.wav`、`assets/demo_acoustic.wav`
+    `backend/`（含 `constants.py`、`frames.py`、`denoise.py`、`pipeline.py`、`offline_entry.py`、`pdf_export.py`、`pdf_font.py`、`techniques.py`）与 `assets/demo_riff.wav`、`assets/demo_acoustic.wav`
    复制到 `android/assets/www/`，并复制 `pyodide/` 运行时（见下）。
-2. `aapt2 compile/link`（资源 + Manifest，版本从 `AndroidManifest.xml` 读取：versionCode 13 / versionName 3.1；
+2. `aapt2 compile/link`（资源 + Manifest，版本从 `AndroidManifest.xml` 读取：versionCode 14 / versionName 3.2；
    可用 `GT_ANDROID_VERSION_CODE` / `GT_ANDROID_VERSION_NAME` 覆盖）。
 3. `javac`（android.jar）→ `d8` → 写入 `classes.dex`。
 4. 以正斜杠路径把 `assets/www/**` 写入 APK（避免 Windows 下 aapt2 生成反斜杠资源名）。
@@ -102,13 +102,13 @@ powershell -ExecutionPolicy Bypass -File guitar-tab\android\build_apk.ps1
 
 ### 构建后静态验收
 
-本机无 Android 设备/模拟器，构建脚本会执行并建议人工复核：
+构建脚本执行静态验收，建议在真机/模拟器上按以下命令人工复核：
 
 ```powershell
 # 签名
-& "...\build-tools\34.0.0\apksigner.bat" verify --verbose dist\GuitarTabStudio-android-3.1-offline.apk
+& "...\build-tools\34.0.0\apksigner.bat" verify --verbose dist\GuitarTabStudio-android-3.2-offline.apk
 # 清单/版本/权限
-& "...\build-tools\34.0.0\aapt2.exe" dump badging dist\GuitarTabStudio-android-3.1-offline.apk
+& "...\build-tools\34.0.0\aapt2.exe" dump badging dist\GuitarTabStudio-android-3.2-offline.apk
 # 类
 & "...\build-tools\34.0.0\dexdump.exe" classes.dex | findstr "MainActivity AssetServer LocalBridge NativeAudioRecorder"
 ```
@@ -120,15 +120,16 @@ powershell -ExecutionPolicy Bypass -File guitar-tab\android\build_apk.ps1
 
 - `java/com/guitartab/studio/MainActivity.java`：启动 `AssetServer`，WebView 加载
   `http://127.0.0.1:<port>/?offline=1&app=android`；文件选择、录音权限、返回键、菜单。
-- `AssetServer.java`：只绑定 `127.0.0.1` 的本机 HTTP 服务（4 个 daemon 线程），从 APK 的 `assets/www/` 读文件（无目录遍历、`no-store`），另提供 `/_recording/<token>.wav`、`/_shared/<token>`（当前分享缓存文件）只读端点，以及 `POST /api/import/url` 音频直链代理（http/https，重定向 ≤5 次，拒绝 HTML/JSON/XML 等非音频响应，≤64 MB）；不提供任意文件写入或目录访问。
+- `AssetServer.java`：只绑定 `127.0.0.1` 的本机 HTTP 服务（4 个 daemon 线程），从 APK 的 `assets/www/` 读文件（无目录遍历、`no-store`），另提供 `/_recording/<token>.wav`、`/_shared/<token>`（当前分享缓存文件）只读端点，以及 `POST /api/import/url` 音频直链代理（仅公网 http/https，拒绝音乐/视频平台分享域名、本机/局域网/链路本地/CGNAT/保留地址与网页/JSON/XML 响应，重定向 ≤5 次且逐次重校验，≤64 MB，响应头 `X-GuitarTab-Import-Policy: direct-audio-only`）；不提供任意文件写入或目录访问。
 - `java/com/guitartab/studio/NativeAudioRecorder.java`：原生 `AudioRecord` 录音器，直出 16-bit PCM 单声道 WAV，支持实时电平、5 分钟 / 60 MB 上限与自动清理。
-- `LocalBridge.java`：`GTSAndroid.saveText(filename, text)` / `saveBase64(filename, base64, mime)` → 系统下载目录（MediaStore / 应用目录），桥接原生录音（`startNativeRecord` / `stopNativeRecord` / `cancelNativeRecord` / `getNativeRecordLevel` / `isNativeRecording`），并提供 `getPendingShare()` 读取 `MainActivity` 从系统分享接收的待导入文件/文本。
+- `LocalBridge.java`：`GTSAndroid.saveText(filename, text)` / `saveBase64(filename, base64, mime)` → 系统下载目录（MediaStore / 应用目录），桥接原生录音（`startNativeRecord` / `stopNativeRecord` / `cancelNativeRecord` / `getNativeRecordLevel` / `isNativeRecording`），提供 `getPendingShare()` 读取 `MainActivity` 从系统分享接收的待导入文件/文本；`appInfo()` 为 `GuitarTabStudio/3.2 offline`。
 - 前端 `static/offline.js`：加载 `pyodide.js` → `loadPackage('numpy')` → 把内置 `backend/*.py` 写入 Pyodide 虚拟文件系统 →
   音频解码（WAV 自研 / 其他格式交给 Web Audio）→ 重采样 22050 → 写 float32 → 调用 `backend.offline_entry.transcribe_f32` → 返回与桌面相同的 JSON。
 - 后端：`backend/pipeline.transcribe_samples` 与 HTTP 版共用同一套 onset/pitch/tab/chords/effects。
 
 ## 7. 版本记录
 
+- **3.2 合规与安全加固（v1.2.0，2026-12-30）**：彻底移除平台分享页解析与 `yt-dlp` 集成，改为 `direct-audio-only` 策略。`AssetServer` 对 `POST /api/import/url` 增加平台分享域名阻断、公网 IP 校验（拒绝回环、私网、链路本地、组播、CGNAT、保留地址及 IPv4 映射 IPv6）与每次重定向重校验，并返回 `X-GuitarTab-Import-Policy`；`MainActivity` 关于对话框同步合规说明，`AndroidManifest.xml` 升至 versionCode 14 / versionName 3.2，`LocalBridge.appInfo()` 为 `GuitarTabStudio/3.2 offline`，前端版本 `1.2.0`、`/api/health` 以 `import_policy` 取代 `ytdlp`。APK `dist/GuitarTabStudio-android-3.2-offline.apk`，11,050,442 字节，SHA-256 `d36521ca545ec518fdfc153b0f90db6d78c8b883630f48b0f75788b087b043ea`；versionCode 14 / versionName 3.2，minSdk 24 / targetSdk 34，debug v2/v3；46 条目 / www 35 条目（`app.js`/`offline.js`/`styles.css`/`index.html` 与工作树一致，无测试页）；独立 UI 包 13 个文件，721,665 字节，SHA-256 `d1a73c065a12649eb87b6db6e2c43c1ffa95a0765093080b6098c5b18a688290`；全量 409 项测试通过；旧 `3.1` APK（含 `.idsig`）已删除，3.2 与 3.1/3.0 同签名可直接覆盖升级。本环境无真机，未做平台分享页/线上第三方平台解析实测（按设计不再支持，只接受公网音频直链、本地文件与系统分享的音频文件）。
 - **3.1 多来源音频导入与分享接收（v1.1.0，2026-12-30）**：`AssetServer` 新增 `POST /api/import/url` 直链代理与 `/_shared/<token>` 当前分享文件端点；`MainActivity` 新增 SEND / SEND_MULTIPLE / VIEW 接收（音频流复制到缓存，≤64 MB；文本链接生成待导入事件并通过 `window.__gtsNativeShareCallback` 通知页面），`LocalBridge` 新增 `getPendingShare()` 并将 `appInfo()` 更新为 `GuitarTabStudio/3.1 offline`；`AndroidManifest.xml` 升至 versionCode 13 / versionName 3.1 并补充分享/打开意图过滤；同步前端直链导入、音频元数据探测与扩展格式支持（web 引擎版本 1.1.0）。APK `dist/GuitarTabStudio-android-3.1-offline.apk`，11,050,442 字节，SHA-256 `fdc006e42a5e4e9e911557be0c063a9d0398b2d372f170d16fbc97b5216e0d3f`；versionCode 13 / versionName 3.1，minSdk 24 / targetSdk 34，debug v2/v3；APK 46 条目 / www 35 条目（含 `techniques.py`、最新 `app.js`/`offline.js`/`styles.css`，无测试页）；独立 UI 包 13 个文件，721,587 字节，SHA-256 `936231f33c8f3c815b736b8eeb4e84fb44e3c8cdce985bb826ff74bd758e2663`；全量 401 项测试通过；旧 `3.0` APK 与 `.idsig` 已删除。3.1 与 3.0 同签名，可直接覆盖升级。本环境无真机/模拟器，未做系统分享与真机安装实测。
 - **3.0 首个正式发行版（v1.0.0，2026-12-30）**：重新打包并同步最新技巧识别模块（`backend/techniques.py`）与四向联动 / IndexedDB v2 界面（`app.js`、`offline.js`、`styles.css`）；`AndroidManifest.xml` 升至 versionCode 12 / versionName 3.0，`LocalBridge.appInfo()` 与关于对话框同步为 3.0。APK `dist/GuitarTabStudio-android-3.0-offline.apk`，11,034,058 字节，SHA-256 `9E63F7FF7E12D4397BAAE6925A4A66628EA7E9B767F6EA62E69DFE238698E546`；versionCode 12 / versionName 3.0，minSdk 24 / targetSdk 34，debug v2/v3；APK 46 条目 / www 35 条目（页脚 SPEC v1.3.6，含 `techniques.py` 与原生录音，无测试页）。全量 381 项测试通过；旧 `2.9` APK 与 `.idsig` 已删除。**因调试签名证书重新生成，2.9 需卸载后再安装 3.0。**
 - **2.9 原生录音与权限加固（2026-12-28）**：新增 `NativeAudioRecorder.java`（Android `AudioRecord` 直出 16-bit PCM WAV，绕过部分 OEM WebView `getUserMedia`/`MediaRecorder` 无声或解码失败），`AssetServer` 仅只读提供 `/_recording/<token>.wav`，`LocalBridge` 暴露原生录音桥接并更新 `appInfo()` 为 `GuitarTabStudio/2.9 offline`；`AndroidManifest.xml` 补齐 `MODIFY_AUDIO_SETTINGS`；`MainActivity` 完善 `onPermissionRequest`（仅授 `RESOURCE_AUDIO_CAPTURE`、异常保护）、`onPermissionRequestCanceled` 与 `onDestroy` 资源清理，并将 `setMediaPlaybackRequiresUserGesture` 设为 `false`；同步新版 Web 录音面板（实时音量电平条、取消、低音量提示）与 `offline.js` WAV/重采样回退。

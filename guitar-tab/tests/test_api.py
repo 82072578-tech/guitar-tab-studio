@@ -348,7 +348,7 @@ class ApiTest(unittest.TestCase):
                 "ffmpeg",
                 "ffmpeg_ok",
                 "ffprobe",
-                "ytdlp",
+                "import_policy",
                 "supported_exts",
                 "sample_rate",
                 "tunings",
@@ -359,7 +359,8 @@ class ApiTest(unittest.TestCase):
         )
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["status"], "ok")
-        self.assertEqual(payload["version"], "1.1.0")
+        self.assertEqual(payload["version"], "1.2.0")
+        self.assertEqual(payload["import_policy"], "direct-audio-only")
         self.assertTrue(payload["python"].startswith("3."))
         self.assertEqual(
             set(payload["platform"]), {"system", "release", "machine"}

@@ -49,7 +49,12 @@ from .audio_io import (
     probe_audio,
 )
 from .constants import DEFAULT_INSTRUMENT, INSTRUMENTS
-from .media_import import MediaImportError, extract_first_url, find_ytdlp, import_media_url
+from .media_import import (
+    IMPORT_POLICY,
+    MediaImportError,
+    extract_first_url,
+    import_media_url,
+)
 from .pdf_export import build_pdf, default_pdf_filename
 from .tab import (
     BPM_MAX,
@@ -408,7 +413,7 @@ def _health_payload() -> dict:
         "ffmpeg": ffmpeg_version,
         "ffmpeg_ok": ffmpeg_version is not None,
         "ffprobe": ffprobe_path() is not None,
-        "ytdlp": find_ytdlp() is not None,
+        "import_policy": IMPORT_POLICY,
         "supported_exts": [ext.lstrip(".") for ext in SUPPORTED_EXTS],
         "sample_rate": SR,
         "tunings": [{"key": key, "label": TUNINGS[key]["label"]} for key in TUNINGS],
@@ -816,7 +821,7 @@ class _GuitarTabHandler(http.server.BaseHTTPRequestHandler):
                 extra_headers={
                     "Content-Disposition": disposition,
                     "X-GuitarTab-Filename": urllib.parse.quote(display_name, safe=""),
-                    "X-GuitarTab-Used-Ytdlp": "1" if imported.get("used_ytdlp") else "0",
+                    "X-GuitarTab-Import-Policy": str(imported.get("import_policy") or IMPORT_POLICY),
                 },
             )
         except _RequestError as exc:

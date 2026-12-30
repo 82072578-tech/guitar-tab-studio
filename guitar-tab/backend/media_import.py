@@ -1,38 +1,44 @@
-"""从链接/聊天文本导入音频（仅标准库；可选 yt-dlp 处理平台分享页）。
+"""从聊天文本/剪贴板导入用户有权使用的音频直链（仅标准库）。
 
-支持两条路径：
+合规与安全边界：
 
-* 直链下载：音频/视频直链、聊天软件里的语音消息直链（不超过 64 MB）；
-* yt-dlp：当链接是音乐平台/视频平台的分享页，或直链没有受支持的扩展名时，
-  检测本机 ``yt-dlp``（也可通过 ``GUITARTAB_YTDLP`` 指定）。检测到 ffmpeg 时
-  会优先抽取为 WAV，否则保留原始最佳音频流。
+* 只接受 http/https 音频直链，下载后交给本地分析引擎；
+* **不解析音乐/视频平台分享页**，不调用 yt-dlp、不携带 Cookie/登录态，
+  也不绕过登录、反爬/风控、DRM 或版权限制；
+* 默认拒绝解析到本机、局域网、链路本地、保留地址等非全局 IP 的链接，
+  并在每一次重定向前重新校验，降低 SSRF 风险；
+* 单文件上限 64 MB，拒绝 HTML/JSON/XML/文本等非音频响应与伪装网页，
+  文件名只保留安全 basename。
 
-导入结果始终写入调用方提供的临时目录，文件名只保留安全 basename。
+导入结果始终写入调用方提供的临时目录。
 """
 
 from __future__ import annotations
 
-import os
+import ipaddress
 import re
-import shutil
-import subprocess
+import socket
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
 
-from backend.audio_io import SUPPORTED_EXTS, ffmpeg_path
+from backend.audio_io import SUPPORTED_EXTS
 
 MAX_IMPORT_BYTES: int = 64 * 1024 * 1024
+IMPORT_POLICY = "direct-audio-only"
+PLATFORM_BLOCK_MESSAGE = (
+    "出于版权与平台规则，本软件不解析音乐/视频平台分享页。"
+    "请使用平台官方导出/下载功能（仅限你有权使用的内容），"
+    "或导入本地音频文件 / 你有权使用的音频直链。"
+)
 _URL_RE = re.compile(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&()*+,;=%]+", re.I)
 _TRAILING_PUNCT = ".,;:!?)]}>,，。；：！？）】》」』、"
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _INVALID_NAME_RE = re.compile(r'[\\/:*?"<>|]+')
-_USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) GuitarTabStudio/1.1 Safari/537.36"
-)
+_USER_AGENT = "GuitarTabStudio/1.2 (audio direct-link import; no platform scraping)"
+_CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
 _MIME_EXT_BY_TYPE: dict[str, str] = {
     "audio/wav": ".wav",
     "audio/x-wav": ".wav",
@@ -58,6 +64,41 @@ _MIME_EXT_BY_TYPE: dict[str, str] = {
     "video/quicktime": ".mov",
     "video/x-matroska": ".mkv",
 }
+
+# 仅阻止“平台分享页/短链”，不误伤用户自己托管或公有领域/CDN 音频直链。
+# 平台 CDN 的公开音频直链若无需登录即可访问，仍按“用户须确认有权使用”处理。
+_BLOCKED_PLATFORM_HOSTS: tuple[str, ...] = (
+    "youtube.com",
+    "youtu.be",
+    "bilibili.com",
+    "b23.tv",
+    "bili2233.cn",
+    "music.163.com",
+    "163cn.tv",
+    "music.qq.com",
+    "y.qq.com",
+    "i.y.qq.com",
+    "c.y.qq.com",
+    "c6.y.qq.com",
+    "kg.qq.com",
+    "kugou.com",
+    "kuwo.cn",
+    "music.migu.cn",
+    "m.migu.cn",
+    "douyin.com",
+    "iesdouyin.com",
+    "tiktok.com",
+    "kuaishou.com",
+    "v.kuaishou.com",
+    "spotify.com",
+    "soundcloud.com",
+    "music.apple.com",
+    "podcasts.apple.com",
+    "ximalaya.com",
+    "lizhi.fm",
+    "qingting.fm",
+    "changba.com",
+)
 
 
 class MediaImportError(Exception):
@@ -131,42 +172,95 @@ def _unique_path(dest_dir: Path, name: str) -> Path:
     return dest_dir / f"{stem}-{uuid.uuid4().hex[:8]}{suffix}"
 
 
-def find_ytdlp() -> str | None:
-    """查找 yt-dlp：环境变量 GUITARTAB_YTDLP / YT_DLP、项目 tools/、PATH。"""
-    names = ("yt-dlp.exe", "yt-dlp") if os.name == "nt" else ("yt-dlp", "yt-dlp.exe")
-    candidates: list[str] = []
-    for variable in ("GUITARTAB_YTDLP", "YT_DLP"):
-        value = (os.environ.get(variable) or "").strip().strip('"')
-        if not value:
-            continue
-        path = Path(value).expanduser()
-        candidates.append(str(path))
-        if path.is_dir():
-            candidates.extend(str(path / name) for name in names)
-            candidates.extend(str(path / "bin" / name) for name in names)
-        which = shutil.which(value)
-        if which:
-            candidates.append(which)
-    project_root = Path(__file__).resolve().parents[1]
-    for name in names:
-        candidates.extend(
-            [
-                str(project_root / "tools" / name),
-                str(project_root / "tools" / "yt-dlp" / name),
-                str(project_root / "tools" / "yt-dlp" / "bin" / name),
-            ]
-        )
-    for name in names:
-        found = shutil.which(name)
-        if found:
-            candidates.append(found)
-    for candidate in candidates:
+def _normalized_host(host: str) -> str:
+    value = (host or "").strip().rstrip(".").lower()
+    if not value:
+        return ""
+    try:
+        return value.encode("idna").decode("ascii")
+    except UnicodeError:
+        return value
+
+
+def _is_blocked_platform_host(host: str) -> bool:
+    clean = _normalized_host(host)
+    if not clean:
+        return False
+    return any(clean == blocked or clean.endswith("." + blocked) for blocked in _BLOCKED_PLATFORM_HOSTS)
+
+
+def is_public_ip(address: str) -> bool:
+    """只允许全球可路由单播地址；拒绝回环、私网、链路本地、CGNAT、保留、组播。"""
+    try:
+        ip = ipaddress.ip_address(str(address).split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_NETWORK:
+        return False
+    if (
+        ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_private
+        or ip.is_reserved
+        or ip.is_unspecified
+    ):
+        return False
+    return bool(ip.is_global)
+
+
+def _validate_url(raw_url: str, allow_private: bool = False) -> str:
+    clean = (raw_url or "").strip().strip('<>"\'')
+    if not clean:
+        raise MediaImportError("请先粘贴音频链接。")
+    if any(ch.isspace() for ch in clean):
+        raise MediaImportError("链接格式无效：链接不能包含空白字符。")
+    if _CONTROL_RE.search(clean):
+        raise MediaImportError("链接格式无效：链接不能包含控制字符。")
+    if "\\" in clean:
+        raise MediaImportError("链接格式无效：链接不能包含反斜杠。")
+    try:
+        parsed = urllib.parse.urlsplit(clean)
+        host = parsed.hostname or ""
+        port = parsed.port
+    except ValueError:
+        raise MediaImportError("链接格式无效。") from None
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"} or not parsed.netloc or not host:
+        raise MediaImportError("仅支持 http/https 开头的音频链接。")
+    if parsed.username is not None or parsed.password is not None:
+        raise MediaImportError("链接不能包含用户名或密码等登录凭据。")
+    if _is_blocked_platform_host(host):
+        raise MediaImportError(PLATFORM_BLOCK_MESSAGE)
+    if not allow_private:
+        effective_port = port if port is not None else (443 if scheme == "https" else 80)
         try:
-            if candidate and Path(candidate).expanduser().is_file():
-                return str(Path(candidate).expanduser().resolve())
-        except OSError:
-            continue
-    return None
+            infos = socket.getaddrinfo(host, effective_port, type=socket.SOCK_STREAM)
+        except socket.gaierror:
+            raise MediaImportError(f"下载失败：无法解析服务器域名（{host}）") from None
+        addresses = sorted({str(info[4][0]) for info in infos})
+        if not addresses:
+            raise MediaImportError(f"下载失败：无法解析服务器域名（{host}）")
+        for address in addresses:
+            if not is_public_ip(address):
+                raise MediaImportError("仅支持公网音频直链：不允许访问本机、局域网或保留地址。")
+    return clean
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """每次重定向前重新校验目标地址（平台页/登录凭据/内网主机）。"""
+
+    max_redirections = 5
+
+    def __init__(self, allow_private: bool = False) -> None:
+        self.allow_private = allow_private
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        checked = _validate_url(resolved, allow_private=self.allow_private)
+        return super().redirect_request(req, fp, code, msg, headers, checked)
 
 
 def _download_direct(
@@ -175,13 +269,18 @@ def _download_direct(
     filename: str | None,
     max_bytes: int,
     timeout: float,
+    allow_private: bool = False,
 ) -> dict:
     request = urllib.request.Request(
         url,
-        headers={"User-Agent": _USER_AGENT, "Accept": "audio/*,video/*,*/*;q=0.8"},
+        headers={
+            "User-Agent": _USER_AGENT,
+            "Accept": "audio/*,application/ogg;q=0.9,video/*;q=0.5,application/octet-stream;q=0.4,*/*;q=0.1",
+        },
     )
+    opener = urllib.request.build_opener(_SafeRedirectHandler(allow_private=allow_private))
     try:
-        response = urllib.request.urlopen(request, timeout=timeout)
+        response = opener.open(request, timeout=timeout)
     except urllib.error.HTTPError as exc:
         raise MediaImportError(f"下载失败：服务器返回 HTTP {exc.code}") from None
     except urllib.error.URLError as exc:
@@ -195,7 +294,8 @@ def _download_direct(
             token in mime for token in ("html", "json", "xml", "javascript")
         ):
             raise MediaImportError(
-                "该链接返回的是网页/文本而不是音频文件。音乐平台或聊天分享页请安装 yt-dlp，或复制音频直链。"
+                "该链接返回的是网页/文本而不是音频文件。仅支持可直接下载的音频直链；"
+                "出于版权与平台规则，本软件不解析音乐平台分享页。请导入本地音频或使用官方导出功能。"
             )
         try:
             content_length = int(response.headers.get("Content-Length") or 0)
@@ -215,7 +315,8 @@ def _download_direct(
             mime_ext = _ext_from_mime(content_type)
             if not mime_ext:
                 raise MediaImportError(
-                    f"无法识别下载的音频格式（{mime or '未知类型'}），请使用直链或安装 yt-dlp。"
+                    f"无法识别下载的音频格式（{mime or '未知类型'}）。仅支持可直接下载的音频直链，"
+                    "请确认链接指向公开音频文件且你有权使用。"
                 )
             cleaned = _clean_download_name(Path(cleaned).stem + mime_ext)
         final_path = _unique_path(dest_dir, cleaned)
@@ -233,6 +334,7 @@ def _download_direct(
                         if _looks_like_markup(first_chunk):
                             raise MediaImportError(
                                 "该链接返回的是网页而不是音频文件，无法作为音频导入。"
+                                "仅支持可直接下载的音频直链，不解析平台分享页。"
                             )
                     received += len(chunk)
                     if received > max_bytes:
@@ -259,131 +361,7 @@ def _download_direct(
         "size_bytes": received,
         "content_type": mime or "application/octet-stream",
         "source_url": url,
-        "used_ytdlp": False,
-    }
-
-
-def _import_with_ytdlp(
-    url: str,
-    dest_dir: Path,
-    ytdlp: str,
-    filename: str | None,
-    max_bytes: int,
-    timeout: float = 180.0,
-) -> dict:
-    prefix = f"gts-ytdlp-{uuid.uuid4().hex[:8]}"
-    template = str(dest_dir / f"{prefix}.%(ext)s")
-    command = [
-        ytdlp,
-        "--no-playlist",
-        "--no-warnings",
-        "--no-progress",
-        "--max-filesize",
-        str(max_bytes),
-        "-o",
-        template,
-    ]
-    ffmpeg = ffmpeg_path()
-    if ffmpeg:
-        command.extend(
-            [
-                "-x",
-                "--audio-format",
-                "wav",
-                "--audio-quality",
-                "0",
-                "--ffmpeg-location",
-                str(Path(ffmpeg).parent),
-            ]
-        )
-    else:
-        command.extend(["-f", "bestaudio[ext=m4a]/bestaudio/best"])
-    command.extend(["--print", "after_move:%(title)s\t%(filepath)s", url])
-    try:
-        completed = subprocess.run(
-            command,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=timeout,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        raise MediaImportError("yt-dlp 下载超时，请检查网络或稍后重试。") from None
-    except OSError as exc:
-        raise MediaImportError(f"无法启动 yt-dlp：{exc}") from None
-    stdout = (completed.stdout or b"").decode("utf-8", errors="replace")
-    stderr = (completed.stderr or b"").decode("utf-8", errors="replace")
-    found_path: Path | None = None
-    title = ""
-    for line in reversed([item.strip() for item in stdout.splitlines() if item.strip()]):
-        candidate_text = line
-        if "\t" in line:
-            maybe_title, maybe_path = line.rsplit("\t", 1)
-            title = maybe_title.strip()
-            candidate_text = maybe_path.strip()
-        candidate = Path(candidate_text)
-        try:
-            if candidate.is_file():
-                found_path = candidate
-                break
-        except OSError:
-            continue
-    if completed.returncode != 0 and found_path is None:
-        tail = _CONTROL_RE.sub(" ", stderr.strip())
-        tail = tail[-300:] if tail else "未知错误"
-        raise MediaImportError(f"yt-dlp 解析失败：{tail}")
-    if found_path is None:
-        matches = [p for p in dest_dir.glob(f"{prefix}.*") if p.is_file()]
-        if matches:
-            found_path = max(matches, key=lambda p: p.stat().st_size)
-    if found_path is None:
-        tail = _CONTROL_RE.sub(" ", stderr.strip())[-300:]
-        raise MediaImportError(f"yt-dlp 没有生成音频文件：{tail or '未知原因'}")
-    try:
-        size = found_path.stat().st_size
-    except OSError:
-        size = 0
-    if size <= 0 or size > max_bytes:
-        try:
-            found_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise MediaImportError("下载结果为空或超过 64 MB 上限。")
-    suffix = found_path.suffix.lower()
-    if suffix not in SUPPORTED_EXTS:
-        try:
-            found_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise MediaImportError("yt-dlp 下载的格式暂不支持，请安装 ffmpeg 后再试。")
-    base_name = ""
-    if filename and str(filename).strip():
-        base_name = _clean_download_name(filename)
-    elif title and title.lower() != "na":
-        base_name = _clean_download_name(title + suffix)
-    else:
-        base_name = _clean_download_name(f"imported-audio{suffix}")
-    if Path(base_name).suffix.lower() != suffix:
-        base_name = _clean_download_name(Path(base_name).stem + suffix)
-    final_path = _unique_path(dest_dir, base_name)
-    try:
-        found_path.replace(final_path)
-    except OSError:
-        final_path = found_path
-    for leftover in dest_dir.glob(f"{prefix}.*"):
-        if leftover != final_path:
-            try:
-                leftover.unlink(missing_ok=True)
-            except OSError:
-                pass
-    return {
-        "path": str(final_path),
-        "filename": final_path.name,
-        "size_bytes": size,
-        "content_type": "",
-        "source_url": url,
-        "used_ytdlp": True,
+        "import_policy": IMPORT_POLICY,
     }
 
 
@@ -393,19 +371,16 @@ def import_media_url(
     filename: str | None = None,
     max_bytes: int = MAX_IMPORT_BYTES,
     timeout: float = 30.0,
-    allow_ytdlp: bool = True,
+    allow_private: bool = False,
 ) -> dict:
-    """下载链接中的音频到 ``dest_dir`` 并返回导入信息。
+    """下载公开音频直链到 ``dest_dir`` 并返回导入信息。
 
-    返回字典包含 ``path``、``filename``、``size_bytes``、``content_type``、
-    ``source_url``、``used_ytdlp``。失败抛 :class:`MediaImportError`。
+    只支持 http/https 音频直链，不解析平台分享页。返回字典包含 ``path``、
+    ``filename``、``size_bytes``、``content_type``、``source_url``、
+    ``import_policy``。失败抛 :class:`MediaImportError`。
+    ``allow_private`` 仅供受控测试使用，生产调用必须保持默认 ``False``。
     """
-    clean_url = (url or "").strip().strip('<>"\'')
-    if not clean_url:
-        raise MediaImportError("请先粘贴音频链接。")
-    parsed = urllib.parse.urlsplit(clean_url)
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
-        raise MediaImportError("仅支持 http/https 开头的音频链接。")
+    clean_url = _validate_url(url, allow_private=allow_private)
     if not str(dest_dir or "").strip():
         raise MediaImportError("缺少临时下载目录。")
     dest = Path(dest_dir).expanduser()
@@ -413,22 +388,4 @@ def import_media_url(
         dest.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise MediaImportError(f"无法创建下载目录：{exc}") from None
-    url_suffix = Path(urllib.parse.urlsplit(clean_url).path).suffix.lower()
-    ytdlp = find_ytdlp() if allow_ytdlp else None
-
-    ytdlp_error: MediaImportError | None = None
-    if ytdlp and url_suffix not in SUPPORTED_EXTS:
-        try:
-            return _import_with_ytdlp(clean_url, dest, ytdlp, filename, max_bytes)
-        except MediaImportError as exc:
-            # 无扩展名的 CDN 直链仍可能直接返回音频，先记住 yt-dlp 的提示再试直链。
-            ytdlp_error = exc
-    try:
-        return _download_direct(clean_url, dest, filename, max_bytes, timeout)
-    except MediaImportError as direct_error:
-        if ytdlp and allow_ytdlp:
-            try:
-                return _import_with_ytdlp(clean_url, dest, ytdlp, filename, max_bytes)
-            except MediaImportError as ytdlp_exc:
-                raise ytdlp_error or ytdlp_exc
-        raise ytdlp_error or direct_error
+    return _download_direct(clean_url, dest, filename, max_bytes, timeout, allow_private=allow_private)

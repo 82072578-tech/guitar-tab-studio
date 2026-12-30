@@ -99,12 +99,12 @@
           <label class="import-label" for="import-url">从链接或分享导入</label>
           <div class="import-row">
             <input id="import-url" type="url" inputmode="url" autocomplete="off" spellcheck="false"
-                   placeholder="粘贴音频直链，或音乐平台 / 聊天分享链接"
-                   aria-label="粘贴音频直链或音乐平台分享链接" />
+                    placeholder="粘贴公网音频直链（http/https）"
+                    aria-label="粘贴公网音频直链" />
             <button id="btn-import-url" type="button" class="btn btn-ghost btn-small"
                     aria-label="导入链接中的音频">导入链接</button>
           </div>
-          <p class="hint import-status" id="import-status" role="status" aria-live="polite">支持音频直链（http/https）；电脑端检测到 yt-dlp 时也可解析部分音乐平台与分享页面链接。也可以把音频文件分享到本应用。</p>
+          <p class="hint import-status" id="import-status" role="status" aria-live="polite">支持公网音频直链（http/https）；出于版权与平台规则，不解析音乐/视频平台分享页，不使用登录态或 Cookie。请导入你有权使用的内容。</p>
         </div>
         <div class="record-panel" id="record-panel" hidden>
           <div class="record-panel-head">

@@ -1349,6 +1349,7 @@ guitar-tab\py.cmd desktop.py assets\demo_riff.wav --screenshot artifacts\desktop
 ## 29. 本地增量：多来源音频导入、元数据探测与安卓 3.1（v1.1.0，向后兼容）
 
 > 本章在 v1.3.6 / Android 3.0（产品 v1.0.0）基础上追加。不改动 `/api/transcribe` 请求/响应与既有路由；新增内容为向后兼容扩展。
+> **v1.2.0 变更**：本章中的 `yt-dlp` 可选平台解析、`X-GuitarTab-Used-Ytdlp` 响应头与 `/api/health` 的 `ytdlp` 字段已由 §30 合规策略取代并移除；其余导入能力保留。
 
 ### 29.1 音频格式与元数据（`backend/audio_io.py`）
 
@@ -1392,3 +1393,43 @@ guitar-tab\py.cmd desktop.py assets\demo_riff.wav --screenshot artifacts\desktop
 
 - 不提供 DRM/付费墙/登录态平台内容的绕过，不保证所有音乐平台分享页均可解析；不做云端下载或上传音频。
 - 不改变转写、指法、技巧识别与 PDF 的算法契约。
+
+## 30. 本地增量：合规导入、SSRF 防护与 Android 3.2（v1.2.0，向后兼容）
+
+> 本章在 v1.3.6 / 产品 v1.1.0 / Android 3.1 基础上追加，取代 §29 中涉及 `yt-dlp` 与平台分享页解析的全部内容。
+
+### 30.1 合规边界
+
+- 仅支持三类输入：用户本地音频文件、系统/聊天软件分享的音频文件、无需登录即可公开下载的 http/https 音频直链（以及可提取此类直链的聊天文本）。
+- 不解析音乐/视频平台分享页或短链，不调用 `yt-dlp`，不携带 Cookie、登录态、账号凭据或平台令牌，不绕过登录、验证码、反爬/风控、DRM、付费墙、地域限制或版权保护，不做云端下载或上传音频。
+- 平台内容请使用平台官方导出/下载功能；用户须确认对所导入内容拥有合法使用权。
+
+### 30.2 后端（`backend/media_import.py`、`backend/app.py`）
+
+- `IMPORT_POLICY = "direct-audio-only"`；移除所有 `yt-dlp` 检测、调用与错误回退。`POST /api/import/url` 的成功响应带 `X-GuitarTab-Import-Policy: direct-audio-only`，不再返回 `X-GuitarTab-Used-Ytdlp`；`GET /api/health` 用 `import_policy` 字段替换原 `ytdlp` 字段；`/api/import/url` 与 `/api/audio/info`、`/api/health` 等 JSON 键保持向后兼容，`__version__` 为 `1.2.0`。
+- URL 校验：仅 http/https；拒绝空白、控制字符、反斜杠混淆、URL 内嵌用户名/密码；拒绝已知音乐/视频平台分享域名及其子域（如 youtube/youtu.be、bilibili/b23.tv/bili2233.cn、网易云音乐、QQ 音乐、酷狗/酷我/咪咕、抖音/TikTok/快手、Spotify/SoundCloud/Apple Music、喜马拉雅/荔枝/蜻蜓/唱吧等）；域名解析后的**所有**地址必须为全球单播公网 IP，拒绝回环、私网、链路本地、组播、未指定、保留地址、CGNAT（100.64.0.0/10）与 IPv4 映射 IPv6；每次 HTTP 重定向前（最多 5 次）重新执行完整校验。
+- 下载限制：连接/读取超时 30 秒；单文件不超过 64 MB；拒绝 `text/*` 与 HTML/JSON/XML/JavaScript MIME，并检查前 512 字节拒绝伪装成音频的网页；Content-Length 与流式计数双重限制；文件名清洗为 basename、仅保留受支持音频扩展名或由 MIME 回退；重名不覆盖，临时文件失败清理。`allow_private=True` 仅供受控测试使用，生产路径默认禁止内网访问。
+
+### 30.3 前端与独立 UI 预览包
+
+- `frontend/app.js` 版本 `1.2.0`；离线/在线提示文案明确「仅公网音频直链；不解析音乐/视频平台分享页，不使用登录态或 Cookie；请导入有权使用的内容」；`importFromUrl` 读取 `X-GuitarTab-Import-Policy`，不再处理 `X-GuitarTab-Used-Ytdlp`。
+- `frontend/index.html` 上传卡片提示同步合规边界；页脚仍为 SPEC v1.3.6。
+- `tools/package_ui.py` mock `/api/health` 版本 `1.2.0-ui`、字段 `import_policy`、`ffprobe`、`supported_exts`；mock 导入接口直接报 `PREVIEW_ONLY`；内嵌 README 的接口表更新。
+
+### 30.4 安卓离线版 3.2（`guitar-tab/android/`）
+
+- `AndroidManifest.xml`：versionCode 14 / versionName 3.2；保留 3.1 的 SEND/SEND_MULTIPLE/VIEW 分享过滤、minSdk 24 / targetSdk 34 与 debug 签名（与 3.1/3.0 相同，可直接覆盖升级）。
+- `AssetServer.java`：`POST /api/import/url` 执行与后端同等的平台分享域名阻断与公网 IP 校验（IPv4/IPv6 字面量、DNS 解析、拒绝回环/私网/链路本地/组播/CGNAT/保留/IPv4 映射 IPv6），手动处理重定向（最多 5 次），每次重定向前重新校验 URL；仅允许 http/https，拒绝内嵌凭据、平台域名、网页/JSON/XML 响应与超 64 MB；响应头 `X-GuitarTab-Import-Policy: direct-audio-only`，错误为 JSON；保留 `/_shared/<token>`、`/_recording/<token>.wav` 与静态资源只读服务。
+- `MainActivity.java` / `LocalBridge.java`：关于对话框与分享提示更新为合规文案；`appInfo()` 为 `GuitarTabStudio/3.2 offline`；分享接收只处理系统分享的音频文件/文本直链，文本中的平台分享页由前端/服务端拒绝并提示使用官方导出。
+- 限制：不解析平台分享页、不使用登录态/Cookie/yt-dlp；公网音频直链需要目标站点可直接访问且无需登录。DNS 校验与连接之间仍存在理论上的 DNS 重绑定窗口，代码通过所有解析地址校验与逐次重定向校验降低该风险，不宣称绝对防护。
+
+### 30.5 测试、产物与验收
+
+- 全量 **409 项** unittest 通过（Python 3.12.14 + numpy 2.3.5 + ffmpeg 9.1；含平台分享页/短链拒绝、私网/回环/链路本地/CGNAT/IPv4 映射地址拒绝、凭据/反斜杠拒绝、数据库/HTML/XML/伪装网页拒绝、超大下载拒绝、`X-GuitarTab-Import-Policy` 响应头、`/api/health` 的 `import_policy` 与源码合规回归）；`node --check frontend/app.js frontend/offline.js` 通过；Android Java 源以 `javac -encoding UTF-8 --release 8` 对 `android.jar` 编译通过。
+- 产物：`dist/GuitarTabStudio-android-3.2-offline.apk`（11,050,442 字节，SHA-256 `d36521ca545ec518fdfc153b0f90db6d78c8b883630f48b0f75788b087b043ea`，versionCode 14 / versionName 3.2，46 条目 / www 35 条目，`apksigner verify` v2/v3 通过，`aapt2 dump badging` 为 `com.guitartab.studio`，无测试页与 `__pycache__`）；`dist/GuitarTabStudio-ui-standalone.zip`（13 个文件，721,665 字节，SHA-256 `d1a73c065a12649eb87b6db6e2c43c1ffa95a0765093080b6098c5b18a688290`）；`dist/SHA256SUMS.txt` 含两者；旧 3.1 APK 与 `.idsig` 已删除。
+- 验证边界：本环境无 Android 真机；不进行音乐平台分享页解析实测（按设计不再支持），不保证第三方平台可用性；外网音频直链仅当目标为公开可下载音频且符合当地版权法规时使用。
+
+### 30.6 非目标
+
+- 不提供任何绕过平台封控、登录、会员、付费、DRM、版权授权或反爬机制的功能；不内置账号系统、Cookie 池、代理池或抓取平台页面的能力。
+- 不修改 `/api/transcribe`、TAB/指法/技巧/PDF 的既有契约与算法。

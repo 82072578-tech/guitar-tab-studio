@@ -3,6 +3,45 @@
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/) 与 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的组织方式。
 面向用户的发行版本从 `v1.0.0` 起按 SemVer 管理；`guitar-tab/SPEC.md` 的文档版本（当前 `v1.3.6`）与产品发行版本独立演进。
 
+## [1.2.0] - 2026-12-30
+
+合规与安全边界加固。彻底移除平台分享页解析、`yt-dlp` 集成与任何登录态/Cookie 使用；音频导入仅接受本地文件、系统分享的音频文件，以及可公开直连的 http/https 音频直链（`direct-audio-only`）。同步更新后端、Web/桌面端、Android 3.2 与全部发版文档。
+
+### Removed
+
+- 移除 `media_import.py` 中的 `yt-dlp` 检测/调用与平台分享页解析逻辑；移除 `/api/import/url` 响应头 `X-GuitarTab-Used-Ytdlp`、`/api/health` 字段 `ytdlp`，改由 `X-GuitarTab-Import-Policy: direct-audio-only` 与 `import_policy` 字段表达策略；不读取平台登录态、Cookie、账号凭据或令牌。
+- 移除 Android `AssetServer` 中沿用桌面 `yt-dlp` 平台解析的路径与文档描述；不再支持音乐/视频平台分享页/短链解析。
+
+### Added
+
+- 后端 `media_import.py` 新增 `IMPORT_POLICY = "direct-audio-only"`、已知音乐/视频平台分享域名及子域阻断（YouTube、Bilibili、网易云音乐、QQ 音乐、酷狗/酷我/咪咕、抖音/TikTok/快手、Spotify、SoundCloud、Apple Music、喜马拉雅等）、域名解析后全球单播公网 IP 校验（拒绝回环、私网、链路本地、组播、CGNAT 100.64.0.0/10、未指定/保留地址与 IPv4 映射 IPv6）、拒绝 URL 内嵌凭据/反斜杠/控制字符、每次重定向前重新校验（最多 5 次）；下载保持 30 秒超时、64 MB 上限、拒绝网页/JSON/XML/文本 MIME 与伪装网页内容。
+- Android 3.2 `AssetServer` 对 `POST /api/import/url` 同步实施平台分享域名阻断、公网 IP 校验（IPv4/IPv6 字面量、DNS 解析、保留网段）与逐次重定向校验；返回 `X-GuitarTab-Import-Policy: direct-audio-only`；保留系统分享音频/直链文本接收与 `/_shared/<token>`、`/_recording/<token>.wav` 只读端点。
+- 测试新增平台分享页/短链拒绝、私网/回环/链路本地/CGNAT/IPv4 映射地址拒绝、凭据与反斜杠拒绝、重定向到平台/内网拒绝、网页/XML/伪装网页拒绝、策略响应头与源码合规回归。
+
+### Changed
+
+- 版本升级：后端 `guitar_tab_backend.__version__` 与前端 `APP_VERSION` 升至 `1.2.0`；Android `versionCode 14 / versionName 3.2`，`LocalBridge.appInfo()` 为 `GuitarTabStudio/3.2 offline`；`AndroidManifest.xml` 保留 3.1 的 SEND / SEND_MULTIPLE / VIEW 过滤；`frontend/index.html` 与 `frontend/app.js` 的导入提示改为合规文案；`tools/package_ui.py` mock 版本 `1.2.0-ui` 并同步 `import_policy`。
+- 文档更新：根 `README.md`、`guitar-tab/README.md`、`guitar-tab/android/README.md`、`guitar-tab/SPEC.md`（§29 追加取代说明并新增 §30）、`CHANGELOG.md`、`RELEASE_NOTES.md`。
+- 重新生成独立 UI 包（13 个文件，721,665 字节，SHA-256 `d1a73c065a12649eb87b6db6e2c43c1ffa95a0765093080b6098c5b18a688290`；由当前源码生成，`index.html`/`manifest.webmanifest` 仅做相对路径与 `ui-adapter.js` 离线适配改写）与 Android 3.2 APK（11,050,442 字节，SHA-256 `d36521ca545ec518fdfc153b0f90db6d78c8b883630f48b0f75788b087b043ea`）；`dist/SHA256SUMS.txt` 同步两行；旧 3.1 APK 与 `.idsig` 删除。
+
+### Security
+
+- 阻止通过 `/api/import/url` 访问本机/内网资源（SSRF）、携带凭据或经重定向跳转到平台/内网；下载仅允许 http/https 公网音频直链，响应必须确认为音频而非网页/文本。
+- 明确不绕过音乐/视频平台登录、验证码、封控、DRM、付费墙或版权保护；不提供账号系统、Cookie 池、代理池或抓取平台页面能力。
+
+### Verification
+
+- Python 3.12.14 + numpy 2.3.5 + ffmpeg 9.1 下全量 **409 项**测试通过（`guitar-tab/py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab`）；`node --check` 通过；Android Java 源以 `javac -encoding UTF-8 --release 8` 对 `android.jar` 编译通过。
+- APK：`apksigner verify` v2/v3 通过（与 3.1/3.0 同一调试证书 SHA-256 `cfe84b4e4d9706b5b6f73ad1bc1e8860bd4c9b7fd38401b64b369a4e4869d437`）；`aapt2 dump badging` 为 `com.guitartab.studio` / versionCode 14 / versionName 3.2 / minSdk 24 / targetSdk 34；46 条目 / www 35 条目，含 `techniques.py`、`app.js`、`offline.js`、`styles.css` 且与工作树一致，无测试页与 `__pycache__`。
+- 独立 UI 包：13 个文件，LF 行尾；`app.js`、`offline.js`、`styles.css` 等与当前源码字节一致，`index.html`/`manifest.webmanifest` 仅做离线预览路径改写。
+- 本环境无 Android 真机：未做真实手机安装、系统分享与第三方平台线上解析实测（平台分享页解析按设计不再支持）；此前 v1.1.0 的安卓模拟器安装/启动/WebView 冒烟记录不适用于本次 3.2 结论，本次仅完成构建、签名与静态校验。
+
+### Known limitations
+
+- 仅支持系统分享的音频文件、聊天文本中的公网音频直链、本地音频文件；平台分享页与需要登录/Cookie/风控校验的链接一律拒绝并提示使用官方导出/下载或本地文件。
+- Android APK 仍为 debug 签名（自用/内测用途）；公网直链解析与连接之间仍存在理论上的 DNS 重绑定窗口，已通过解析所有地址校验和逐次重定向校验降低风险，不宣称绝对防护。
+- 面向单声部主导旋律；和弦解读与效果器分析为启发式参考；复音混音仅“最佳努力”并带 warning。桌面版需要系统 Tkinter；非 WAV 解码/探测通常需要 ffmpeg。
+
 ## [1.1.0] - 2026-12-30
 
 多来源音频导入与跨环境适配。新增音频直链/聊天文本导入、系统分享接收、更多格式与音频元数据探测，并同步更新 Web/桌面端、Android 3.1 与文档。

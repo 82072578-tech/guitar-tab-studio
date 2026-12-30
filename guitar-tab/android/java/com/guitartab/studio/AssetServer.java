@@ -16,6 +16,7 @@ import java.net.InetAddress;
 import java.net.HttpURLConnection;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.UnknownHostException;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
@@ -42,6 +43,7 @@ final class AssetServer {
     private static final String RECORDING_PREFIX = "/_recording/";
     private static final String SHARED_PREFIX = "/_shared/";
     private static final String IMPORT_PATH = "/api/import/url";
+    private static final String IMPORT_POLICY = "direct-audio-only";
     private static final int WORKERS = 4;
     private static final int MAX_IMPORT_BYTES = 64 * 1024 * 1024;
     private static final int MAX_IMPORT_REQUEST_BYTES = 64 * 1024;
@@ -49,6 +51,15 @@ final class AssetServer {
             "https?://[A-Za-z0-9\\-._~:/?#\\[\\]@!$&()*+,;=%]+", Pattern.CASE_INSENSITIVE);
     private static final Pattern FILENAME_STAR = Pattern.compile("filename\\*\\s*=\\s*([^;]+)", Pattern.CASE_INSENSITIVE);
     private static final Pattern FILENAME_PLAIN = Pattern.compile("filename\\s*=\\s*(?:\"([^\"]*)\"|([^;\\s]+))", Pattern.CASE_INSENSITIVE);
+    private static final String[] BLOCKED_PLATFORM_HOSTS = new String[] {
+            "youtube.com", "youtu.be", "bilibili.com", "b23.tv", "bili2233.cn",
+            "music.163.com", "163cn.tv", "music.qq.com", "y.qq.com", "i.y.qq.com",
+            "c.y.qq.com", "c6.y.qq.com", "kg.qq.com", "kugou.com", "kuwo.cn",
+            "music.migu.cn", "m.migu.cn", "douyin.com", "iesdouyin.com", "tiktok.com",
+            "kuaishou.com", "v.kuaishou.com", "spotify.com", "soundcloud.com",
+            "music.apple.com", "podcasts.apple.com", "ximalaya.com", "lizhi.fm",
+            "qingting.fm", "changba.com"
+    };
     private static final Map<String, String> EXT_TO_MIME = new HashMap<>();
     private static final Map<String, String> MIME_TO_EXT = new HashMap<>();
 
@@ -344,7 +355,7 @@ final class AssetServer {
             String asciiName = asciiFilename(audio.filename);
             String extraHeaders = "Content-Disposition: attachment; filename=\"" + asciiName + "\"; filename*=UTF-8''" + encodedName + "\r\n" +
                     "X-GuitarTab-Filename: " + encodedName + "\r\n" +
-                    "X-GuitarTab-Used-Ytdlp: 0\r\n";
+                    "X-GuitarTab-Import-Policy: " + IMPORT_POLICY + "\r\n";
             respond(socket, 200, "OK", audio.mime, audio.bytes, extraHeaders);
         } catch (IOException error) {
             String message = error.getMessage();
@@ -376,6 +387,7 @@ final class AssetServer {
             if (!"http".equals(protocol) && !"https".equals(protocol)) {
                 throw new IOException("仅支持 http/https 音频链接");
             }
+            validateImportUrl(url);
             HttpURLConnection connection = null;
             try {
                 connection = (HttpURLConnection) url.openConnection();
@@ -383,8 +395,8 @@ final class AssetServer {
                 connection.setConnectTimeout(15000);
                 connection.setReadTimeout(30000);
                 connection.setRequestMethod("GET");
-                connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) GuitarTabStudio/3.1 Mobile Safari/537.36");
-                connection.setRequestProperty("Accept", "audio/*,video/webm,video/mp4,application/octet-stream;q=0.9,*/*;q=0.5");
+                connection.setRequestProperty("User-Agent", "GuitarTabStudio/3.2 (audio direct-link import; no platform scraping)");
+                connection.setRequestProperty("Accept", "audio/*,application/ogg;q=0.9,video/*;q=0.5,application/octet-stream;q=0.4,*/*;q=0.1");
                 int status = connection.getResponseCode();
                 if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
                     String location = connection.getHeaderField("Location");
@@ -407,7 +419,7 @@ final class AssetServer {
                 }
                 if (mime.startsWith("text/") || mime.equals("application/json") || mime.endsWith("+json")
                         || mime.equals("application/xml") || mime.endsWith("+xml") || mime.contains("html")) {
-                    throw new IOException("该链接返回的是网页而不是音频（可能是音乐平台分享页）。离线安卓版仅支持音频直链；请在电脑端用 yt-dlp 解析并导出音频，或直接分享音频文件");
+                    throw new IOException("该链接返回的是网页/文本而不是音频文件。仅支持公网音频直链；出于版权与平台规则，不解析音乐平台分享页，请导入你有权使用的音频文件或直链");
                 }
                 String mimeExt = extFromMime(mime);
                 String name = filenameFromDisposition(connection.getHeaderField("Content-Disposition"));
@@ -457,8 +469,12 @@ final class AssetServer {
                 if (total == 0) {
                     throw new IOException("下载的音频为空");
                 }
+                byte[] downloaded = buffer.toByteArray();
+                if (looksLikeMarkup(downloaded)) {
+                    throw new IOException("该链接返回的是网页而不是音频文件。仅支持公网音频直链，不解析平台分享页");
+                }
                 name = sanitizeDownloadName(name);
-                return new DownloadedAudio(name, mime, buffer.toByteArray());
+                return new DownloadedAudio(name, mime, downloaded);
             } finally {
                 if (connection != null) {
                     connection.disconnect();
@@ -469,6 +485,123 @@ final class AssetServer {
 
     private static final java.util.Set<String> SUPPORTED_ANDROID_EXT = new java.util.HashSet<>(java.util.Arrays.asList(
             "wav", "mp3", "flac", "m4a", "m4b", "ogg", "oga", "opus", "webm", "aac", "3gp", "mp4"));
+
+    private static void validateImportUrl(URL url) throws IOException {
+        if (url == null) {
+            throw new IOException("链接格式无效");
+        }
+        if (url.getUserInfo() != null && !url.getUserInfo().isEmpty()) {
+            throw new IOException("链接不能包含用户名或密码等登录凭据");
+        }
+        String host = url.getHost();
+        if (host == null || host.trim().isEmpty()) {
+            throw new IOException("链接缺少服务器域名");
+        }
+        String normalized = host.trim().toLowerCase(Locale.ROOT);
+        while (normalized.endsWith(".")) {
+            normalized = normalized.substring(0, normalized.length() - 1);
+        }
+        if (normalized.isEmpty()) {
+            throw new IOException("链接缺少服务器域名");
+        }
+        for (String blocked : BLOCKED_PLATFORM_HOSTS) {
+            if (normalized.equals(blocked) || normalized.endsWith("." + blocked)) {
+                throw new IOException("出于版权与平台规则，本软件不解析音乐/视频平台分享页。请使用平台官方导出/下载功能（仅限你有权使用的内容），或导入本地音频文件 / 你有权使用的音频直链");
+            }
+        }
+        InetAddress[] addresses;
+        try {
+            addresses = InetAddress.getAllByName(host);
+        } catch (UnknownHostException error) {
+            throw new IOException("下载失败：无法解析服务器域名（" + host + "）");
+        }
+        if (addresses == null || addresses.length == 0) {
+            throw new IOException("下载失败：无法解析服务器域名（" + host + "）");
+        }
+        for (InetAddress address : addresses) {
+            if (!isPublicAddress(address)) {
+                throw new IOException("仅支持公网音频直链：不允许访问本机、局域网或保留地址");
+            }
+        }
+    }
+
+    private static boolean isPublicAddress(InetAddress address) {
+        if (address == null) {
+            return false;
+        }
+        byte[] bytes = address.getAddress();
+        if (bytes == null) {
+            return false;
+        }
+        // IPv4-mapped IPv6（::ffff:a.b.c.d）按 IPv4 检查，避免绕过内网限制。
+        if (bytes.length == 16) {
+            boolean mapped = true;
+            for (int i = 0; i < 10; i++) {
+                if (bytes[i] != 0) {
+                    mapped = false;
+                    break;
+                }
+            }
+            if (mapped && (bytes[10] & 0xff) == 0xff && (bytes[11] & 0xff) == 0xff) {
+                byte[] v4 = new byte[] { bytes[12], bytes[13], bytes[14], bytes[15] };
+                try {
+                    return isPublicAddress(InetAddress.getByAddress(v4));
+                } catch (UnknownHostException error) {
+                    return false;
+                }
+            }
+        }
+        if (address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress()
+                || address.isSiteLocalAddress() || address.isMulticastAddress()) {
+            return false;
+        }
+        if (bytes.length == 4) {
+            int a = bytes[0] & 0xff;
+            int b = bytes[1] & 0xff;
+            int c = bytes[2] & 0xff;
+            if (a == 0 || a == 10 || a == 127) return false;
+            if (a == 100 && b >= 64 && b <= 127) return false; // CGNAT 100.64.0.0/10
+            if (a == 169 && b == 254) return false;
+            if (a == 172 && b >= 16 && b <= 31) return false;
+            if (a == 192 && b == 0 && c == 0) return false;
+            if (a == 192 && b == 0 && c == 2) return false;
+            if (a == 192 && b == 168) return false;
+            if (a == 198 && (b == 18 || b == 19)) return false;
+            if (a == 198 && b == 51 && c == 100) return false;
+            if (a == 203 && b == 0 && c == 113) return false;
+            if (a >= 224) return false; // 组播与保留/广播地址
+            return true;
+        }
+        if (bytes.length == 16) {
+            int first = bytes[0] & 0xff;
+            if ((first & 0xfe) == 0xfc) return false; // ULA fc00::/7
+            if (first == 0xfe && (bytes[1] & 0xc0) == 0x80) return false; // link-local
+            if (first == 0xfe && (bytes[1] & 0xc0) == 0xc0) return false; // site-local
+            if (first == 0xff) return false; // multicast
+            if (first == 0x00 && (bytes[1] & 0xff) == 0x64 && (bytes[2] & 0xff) == 0xff && (bytes[3] & 0xff) == 0x9b) {
+                byte[] v4 = new byte[] { bytes[12], bytes[13], bytes[14], bytes[15] };
+                try {
+                    return isPublicAddress(InetAddress.getByAddress(v4));
+                } catch (UnknownHostException error) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean looksLikeMarkup(byte[] data) {
+        if (data == null || data.length == 0) {
+            return false;
+        }
+        int length = Math.min(data.length, 512);
+        String sample = new String(data, 0, length, java.nio.charset.StandardCharsets.UTF_8)
+                .trim().toLowerCase(Locale.ROOT);
+        return sample.startsWith("<!doctype html") || sample.startsWith("<html")
+                || sample.startsWith("<script") || sample.startsWith("<?xml")
+                || sample.substring(0, Math.min(sample.length(), 200)).contains("<html");
+    }
 
     private static byte[] readExact(InputStream input, int length) throws IOException {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream(length);

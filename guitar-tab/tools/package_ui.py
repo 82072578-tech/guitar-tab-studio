@@ -380,13 +380,13 @@ UI_ADAPTER_JS = r"""/* GuitarTab Studio 独立 UI 适配层（零依赖、不侵
     return {
       ok: true,
       status: 'ok',
-      version: '1.1.0-ui',
+      version: '1.2.0-ui',
       python: 'UI预览',
       numpy: 'mock',
       ffmpeg: '预览模式',
       ffmpeg_ok: true,
       ffprobe: '预览模式',
-      ytdlp: false,
+      import_policy: 'direct-audio-only',
       supported_exts: ['wav', 'mp3', 'flac', 'm4a', 'ogg', 'webm'],
       sample_rate: SR,
       tunings: tuningList,
@@ -1223,10 +1223,10 @@ python -m http.server 8080
 
 | 接口 | 方法 | 请求 | 响应要点 |
 | --- | --- | --- | --- |
-| `/api/health` | `GET` | 无 | `{ ok, status, version, python, numpy, ffmpeg, ffmpeg_ok, ffprobe, ytdlp, supported_exts, sample_rate, tunings, engine, uptime_s }` |
+| `/api/health` | `GET` | 无 | `{ ok, status, version, python, numpy, ffmpeg, ffmpeg_ok, ffprobe, import_policy, supported_exts, sample_rate, tunings, engine, uptime_s }` |
 | `/api/transcribe` | `POST` | Query: `filename`（必填）、`instrument`（`electric`/`acoustic`）、`tuning`、`capo`（`0..12`）、`quantize`（`0/4/8/16/32`）、`bpm`（`30..300`）；Body: 原始音频字节（≤64 MB） | `{ ok: true, meta, notes, tab, analysis: { chords, effects } }`；注意 `meta.instrument` 必须与请求一致 |
 | `/api/audio/info` | `POST` | Query: `filename`；Body: 原始音频字节（≤64 MB） | `{ ok: true, format, duration, sample_rate, channels, codec, source, warnings? }`，仅探测音频元数据 |
-| `/api/import/url` | `POST` | JSON: `{ "url": "..." }`（≤64 KB）；服务端仅允许 http/https，配置 yt-dlp 时可解析部分平台页面 | 返回音频二进制，响应头带 `X-GuitarTab-Filename`、`X-GuitarTab-Used-Ytdlp`；错误为 JSON `{ ok:false, error:{ code, message } }` |
+| `/api/import/url` | `POST` | JSON: `{ "url": "..." }`（≤64 KB）；仅允许公网 http/https 音频直链，拒绝平台分享页、本机/局域网/保留地址与 HTML/JSON/XML 响应，不使用登录态/Cookie/yt-dlp | 返回音频二进制，响应头带 `X-GuitarTab-Filename`、`X-GuitarTab-Import-Policy: direct-audio-only`；错误为 JSON `{ ok:false, error:{ code, message } }` |
 | `/api/export/pdf` | `POST` | JSON: `{ kind: "tab" \| "effects", filename, result }`（≤16 MB） | `application/pdf` 二进制流 |
 
 ---

@@ -20,6 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 from backend import app as backend_app
+from backend import media_import
 from backend.audio_io import probe_audio
 from backend.media_import import (
     MediaImportError,
@@ -126,7 +127,7 @@ class MediaImportUnitTest(unittest.TestCase):
         dest = self._dest()
         for value in ("", "file:///etc/passwd", "ftp://example.com/a.mp3", "javascript:alert(1)"):
             with self.assertRaises(MediaImportError):
-                import_media_url(value, str(dest), allow_ytdlp=False)
+                import_media_url(value, str(dest), allow_private=True)
 
     def test_download_direct_audio_with_sanitized_filename(self) -> None:
         dest = self._dest()
@@ -134,7 +135,7 @@ class MediaImportUnitTest(unittest.TestCase):
             self._url("/sample.wav"),
             str(dest),
             filename="../../聊天 语音*.wav",
-            allow_ytdlp=False,
+            allow_private=True,
         )
         path = Path(result["path"])
         self.assertTrue(path.is_file())
@@ -143,24 +144,24 @@ class MediaImportUnitTest(unittest.TestCase):
         self.assertNotIn("/", result["filename"])
         self.assertTrue(result["filename"].endswith(".wav"))
         self.assertEqual(path.read_bytes(), self.wav_bytes)
-        self.assertFalse(result["used_ytdlp"])
+        self.assertEqual(result["import_policy"], "direct-audio-only")
         self.assertEqual(result["size_bytes"], len(self.wav_bytes))
         self.assertEqual(result["source_url"], self._url("/sample.wav"))
         self.assertTrue(result["content_type"].startswith("audio/"))
 
     def test_missing_extension_falls_back_to_content_type(self) -> None:
         dest = self._dest()
-        result = import_media_url(self._url("/stream"), str(dest), allow_ytdlp=False)
+        result = import_media_url(self._url("/stream"), str(dest), allow_private=True)
         self.assertEqual(Path(result["path"]).suffix, ".wav")
         self.assertTrue(Path(result["path"]).is_file())
 
     def test_duplicate_names_do_not_overwrite(self) -> None:
         dest = self._dest()
         first = import_media_url(
-            self._url("/sample.wav"), str(dest), filename="same.wav", allow_ytdlp=False
+            self._url("/sample.wav"), str(dest), filename="same.wav", allow_private=True
         )
         second = import_media_url(
-            self._url("/sample.wav"), str(dest), filename="same.wav", allow_ytdlp=False
+            self._url("/sample.wav"), str(dest), filename="same.wav", allow_private=True
         )
         self.assertNotEqual(first["path"], second["path"])
         self.assertEqual(Path(first["path"]).name, "same.wav")
@@ -169,32 +170,95 @@ class MediaImportUnitTest(unittest.TestCase):
     def test_rejects_html_content_type(self) -> None:
         dest = self._dest()
         with self.assertRaises(MediaImportError) as ctx:
-            import_media_url(self._url("/page.html"), str(dest), allow_ytdlp=False)
+            import_media_url(self._url("/page.html"), str(dest), allow_private=True)
         self.assertIn("网页", str(ctx.exception))
 
     def test_rejects_markup_disguised_as_audio(self) -> None:
         dest = self._dest()
         with self.assertRaises(MediaImportError) as ctx:
-            import_media_url(self._url("/fake.wav"), str(dest), allow_ytdlp=False)
+            import_media_url(self._url("/fake.wav"), str(dest), allow_private=True)
         self.assertIn("网页", str(ctx.exception))
 
     def test_rejects_empty_body_and_http_error(self) -> None:
         dest = self._dest()
         with self.assertRaises(MediaImportError) as empty_ctx:
-            import_media_url(self._url("/empty.wav"), str(dest), allow_ytdlp=False)
+            import_media_url(self._url("/empty.wav"), str(dest), allow_private=True)
         self.assertIn("为空", str(empty_ctx.exception))
         with self.assertRaises(MediaImportError) as missing_ctx:
-            import_media_url(self._url("/missing.wav"), str(dest), allow_ytdlp=False)
+            import_media_url(self._url("/missing.wav"), str(dest), allow_private=True)
         self.assertIn("HTTP 404", str(missing_ctx.exception))
 
     def test_rejects_oversized_download_without_partial_file(self) -> None:
         dest = self._dest()
         with self.assertRaises(MediaImportError) as ctx:
             import_media_url(
-                self._url("/sample.wav"), str(dest), max_bytes=64, allow_ytdlp=False
+                self._url("/sample.wav"), str(dest), max_bytes=64, allow_private=True
             )
         self.assertIn("上限", str(ctx.exception))
         self.assertEqual(list(dest.iterdir()), [])
+
+    def test_blocks_platform_share_hosts_without_network(self) -> None:
+        dest = self._dest()
+        for url in (
+            "https://music.163.com/song?id=1",
+            "https://y.qq.com/n/ryqq/songDetail/abc",
+            "https://www.bilibili.com/video/BV1xx",
+            "https://b23.tv/abc",
+            "https://music.apple.com/us/song/1",
+            "https://youtu.be/abc",
+        ):
+            with mock.patch("backend.media_import.socket.getaddrinfo") as resolver:
+                with self.assertRaises(MediaImportError) as ctx:
+                    import_media_url(url, str(dest))
+            self.assertIn("不解析", str(ctx.exception))
+            resolver.assert_not_called()
+
+    def test_blocks_localhost_private_and_metadata_addresses(self) -> None:
+        dest = self._dest()
+        cases = [
+            "http://127.0.0.1/a.wav",
+            "http://localhost/a.wav",
+            "http://10.0.0.5/a.wav",
+            "http://192.168.1.10/a.wav",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://100.64.0.1/a.wav",
+            "http://[::1]/a.wav",
+            "http://[fe80::1]/a.wav",
+            "http://0.0.0.0/a.wav",
+            "http://[::ffff:127.0.0.1]/a.wav",
+        ]
+        for url in cases:
+            with self.assertRaises(MediaImportError) as ctx:
+                import_media_url(url, str(dest))
+            self.assertIn("公网", str(ctx.exception), url)
+        self.assertEqual(list(dest.iterdir()), [])
+
+    def test_allows_only_public_routable_ip_when_private_import_disabled(self) -> None:
+        self.assertTrue(media_import.is_public_ip("93.184.216.34"))
+        self.assertTrue(media_import.is_public_ip("2606:2800:220:1:248:1893:25c8:1946"))
+        for value in ("127.0.0.1", "10.1.2.3", "172.16.1.1", "192.168.1.1", "169.254.1.1", "100.64.1.1", "224.0.0.1", "::1", "fd00::1", "fe80::1", "not-an-ip"):
+            self.assertFalse(media_import.is_public_ip(value), value)
+
+    def test_rejects_credentials_in_url(self) -> None:
+        dest = self._dest()
+        with self.assertRaises(MediaImportError) as ctx:
+            import_media_url("https://user:secret@example.com/a.wav", str(dest))
+        self.assertIn("凭据", str(ctx.exception))
+        self.assertNotIn("secret", str(ctx.exception))
+
+    def test_rejects_dns_resolving_to_private_address(self) -> None:
+        dest = self._dest()
+        fake = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.8", 443))]
+        with mock.patch("backend.media_import.socket.getaddrinfo", return_value=fake):
+            with self.assertRaises(MediaImportError) as ctx:
+                import_media_url("https://audio.example.com/a.wav", str(dest))
+        self.assertIn("公网", str(ctx.exception))
+
+    def test_rejects_backslash_obfuscated_url(self) -> None:
+        dest = self._dest()
+        with self.assertRaises(MediaImportError) as ctx:
+            import_media_url("https://example.com\\@127.0.0.1/a.wav", str(dest))
+        self.assertIn("反斜杠", str(ctx.exception))
 
     def test_probe_audio_wav_metadata(self) -> None:
         info = probe_audio(str(self.root / "sample.wav"), filename="我的 录音.wav")
@@ -232,6 +296,10 @@ class MediaImportApiTest(unittest.TestCase):
             daemon=True,
         )
         cls.media_thread.start()
+        cls._import_patch = mock.patch(
+            "backend.app.import_media_url", side_effect=cls._fake_import
+        )
+        cls._import_patch.start()
         cls.server = backend_app.create_server("127.0.0.1", 0)
         cls.port = int(cls.server.server_address[1])
         cls.thread = threading.Thread(
@@ -258,8 +326,32 @@ class MediaImportApiTest(unittest.TestCase):
         cls.media_server.shutdown()
         cls.media_server.server_close()
         cls.media_thread.join(timeout=5.0)
+        cls._import_patch.stop()
         backend_app._FRONTEND_DIR = cls._saved_frontend
         cls._tmp.cleanup()
+
+    @classmethod
+    def _fake_import(
+        cls, url: str, dest_dir: str, filename: str | None = None, **_: object
+    ) -> dict:
+        if "/page.html" in url:
+            raise MediaImportError(
+                "该链接返回的是网页/文本而不是音频文件。仅支持可直接下载的音频直链；"
+                "出于版权与平台规则，本软件不解析音乐平台分享页。请导入本地音频或使用官方导出功能。"
+            )
+        if "/missing" in url:
+            raise MediaImportError("下载失败：服务器返回 HTTP 404")
+        name = filename or ("stream.wav" if "/stream" in url else "sample.wav")
+        path = Path(dest_dir) / name
+        path.write_bytes(cls.wav_bytes)
+        return {
+            "path": str(path),
+            "filename": name,
+            "size_bytes": len(cls.wav_bytes),
+            "content_type": "audio/wav",
+            "source_url": url,
+            "import_policy": "direct-audio-only",
+        }
 
     def _request(
         self,
@@ -294,7 +386,7 @@ class MediaImportApiTest(unittest.TestCase):
         self.assertEqual(status, 200)
         payload = json.loads(body)
         self.assertIsInstance(payload["ffprobe"], bool)
-        self.assertIsInstance(payload["ytdlp"], bool)
+        self.assertEqual(payload["import_policy"], "direct-audio-only")
         self.assertIn("wav", payload["supported_exts"])
         self.assertIn("m4b", payload["supported_exts"])
         self.assertFalse(any(ext.startswith(".") for ext in payload["supported_exts"]))
@@ -333,14 +425,13 @@ class MediaImportApiTest(unittest.TestCase):
         self.assertFalse(json.loads(body)["ok"])
 
     def test_import_url_returns_audio_with_headers(self) -> None:
-        with mock.patch("backend.media_import.find_ytdlp", return_value=None):
-            status, headers, body = self._import(
-                {"url": f"帮我导入 {self._url('/sample.wav')}，谢谢"}
-            )
+        status, headers, body = self._import(
+            {"url": f"帮我导入 {self._url('/sample.wav')}，谢谢"}
+        )
         self.assertEqual(status, 200, body[:300])
         self.assertEqual(body, self.wav_bytes)
         self.assertTrue(headers["content-type"].startswith("audio/"))
-        self.assertEqual(headers["x-guitartab-used-ytdlp"], "0")
+        self.assertEqual(headers["x-guitartab-import-policy"], "direct-audio-only")
         self.assertEqual(
             urllib.parse.unquote(headers["x-guitartab-filename"]), "sample.wav"
         )
@@ -348,18 +439,16 @@ class MediaImportApiTest(unittest.TestCase):
         self.assertEqual(headers.get("cache-control"), "no-store")
 
     def test_import_url_custom_filename(self) -> None:
-        with mock.patch("backend.media_import.find_ytdlp", return_value=None):
-            status, headers, body = self._import(
-                {"url": self._url("/sample.wav"), "filename": "来自微信.wav"}
-            )
+        status, headers, body = self._import(
+            {"url": self._url("/sample.wav"), "filename": "来自微信.wav"}
+        )
         self.assertEqual(status, 200, body[:300])
         self.assertEqual(
             urllib.parse.unquote(headers["x-guitartab-filename"]), "来自微信.wav"
         )
 
     def test_import_url_html_page_friendly_error(self) -> None:
-        with mock.patch("backend.media_import.find_ytdlp", return_value=None):
-            status, headers, body = self._import({"url": self._url("/page.html")})
+        status, headers, body = self._import({"url": self._url("/page.html")})
         self.assertEqual(status, 400)
         self.assertIn("application/json", headers["content-type"])
         payload = json.loads(body)
@@ -398,11 +487,58 @@ class MediaImportApiTest(unittest.TestCase):
 
     def test_import_url_cleans_temp_directories(self) -> None:
         before = set(Path(tempfile.gettempdir()).glob("guitartab-import-*"))
-        with mock.patch("backend.media_import.find_ytdlp", return_value=None):
-            status, _, _ = self._import({"url": self._url("/sample.wav")})
+        status, _, _ = self._import({"url": self._url("/sample.wav")})
         self.assertEqual(status, 200)
         after = set(Path(tempfile.gettempdir()).glob("guitartab-import-*"))
         self.assertEqual(after - before, set())
+
+    def test_import_url_rejects_loopback_and_platform_links(self) -> None:
+        self._import_patch.stop()
+        try:
+            for url in (
+                self._url("/sample.wav"),
+                "https://music.163.com/song?id=1",
+                "https://y.qq.com/n/ryqq/songDetail/abc",
+            ):
+                status, headers, body = self._import({"url": url})
+                self.assertEqual(status, 400, (url, body[:300]))
+                self.assertIn("application/json", headers["content-type"])
+                payload = json.loads(body)
+                self.assertFalse(payload["ok"])
+                self.assertEqual(payload["error"]["code"], "IMPORT_FAILED")
+                self.assertIn("不解析" if "music" in url or "y.qq" in url else "公网", payload["error"]["message"])
+        finally:
+            self._import_patch.start()
+
+
+class ComplianceSourceTest(unittest.TestCase):
+    """防止重新引入平台解析/yt-dlp/内网访问回退。"""
+
+    def test_no_platform_parser_or_ytdlp_wiring(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        backend = (root / "backend" / "media_import.py").read_text(encoding="utf-8")
+        app_py = (root / "backend" / "app.py").read_text(encoding="utf-8")
+        app_js = (root / "frontend" / "app.js").read_text(encoding="utf-8")
+        index = (root / "frontend" / "index.html").read_text(encoding="utf-8")
+        asset = (
+            root / "android" / "java" / "com" / "guitartab" / "studio" / "AssetServer.java"
+        ).read_text(encoding="utf-8")
+        for name, text in {
+            "app.py": app_py,
+            "app.js": app_js,
+            "index.html": index,
+            "AssetServer.java": asset,
+        }.items():
+            self.assertNotIn("yt_dlp", text, name)
+            self.assertNotIn("find_ytdlp", text, name)
+            self.assertNotIn("Used-Ytdlp", text, name)
+        self.assertNotIn("import yt_dlp", backend)
+        self.assertIn('IMPORT_POLICY = "direct-audio-only"', backend)
+        self.assertIn("X-GuitarTab-Import-Policy", app_py)
+        self.assertIn("X-GuitarTab-Import-Policy", asset)
+        self.assertIn("validateImportUrl", asset)
+        self.assertIn("isPublicAddress", asset)
+        self.assertIn("不解析音乐", app_js)
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -77,7 +77,7 @@
   };
   const STEP_NAMES = ['decode', 'denoise', 'onset', 'pitch', 'tab'];
   const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-  const VERSION = '1.1.0';
+const VERSION = '1.2.0';
   const EFFECT_PARAM_LABELS = {
     drive: '失真 / 过载',
     tone: '音色（高中低频）',
@@ -398,11 +398,9 @@
     if (!els.importStatus || state.importing) return;
     const mode = (env && env.mode) || (OFFLINE_MODE ? 'offline' : 'server');
     if (mode === 'offline') {
-      els.importStatus.textContent = '离线版：支持音频直链（http/https）；也可以把音频文件或链接从其他应用分享到本应用。音乐平台页面链接请在电脑端解析并导出音频后导入。';
-    } else if (state.health && state.health.ytdlp) {
-      els.importStatus.textContent = '支持音频直链；已检测到 yt-dlp，可解析音乐平台与聊天分享页面链接。也可以把音频文件分享到本应用。';
+      els.importStatus.textContent = '离线版：支持公网音频直链（http/https）与系统分享的音频文件；出于版权与平台规则，不解析音乐平台分享页，也不使用登录态或 Cookie。请导入你有权使用的内容。';
     } else {
-      els.importStatus.textContent = '支持音频直链（http/https）；安装 yt-dlp 后可解析音乐平台与分享页面链接。也可以把音频文件分享到本应用。';
+      els.importStatus.textContent = '支持公网音频直链（http/https）；出于版权与平台规则，不解析音乐/视频平台分享页，也不使用登录态或 Cookie。请导入你有权使用的音频文件或直链。';
     }
     els.importStatus.classList.remove('is-error');
   }
@@ -3551,7 +3549,7 @@
       return Promise.resolve({ ok: false, message: message });
     }
     if (!/https?:\/\//i.test(text)) {
-      const message = '未找到 http/https 链接：请粘贴音频直链，或包含链接的音乐平台 / 聊天分享文本。';
+      const message = '未找到 http/https 链接：请粘贴音频直链，或包含直链的聊天文本。音乐平台分享页不受支持。';
       setImportStatus(message, true);
       showError(message);
       setStatus('链接格式不可用');
@@ -3594,7 +3592,7 @@
           throw new Error(detail);
         });
       }
-      const usedYtdlp = response.headers.get('X-GuitarTab-Used-Ytdlp') === '1';
+      const importPolicy = response.headers.get('X-GuitarTab-Import-Policy') || 'direct-audio-only';
       const filename = importedFileName(response, text);
       return response.blob().then(function (blob) {
         if (!blob || !blob.size) throw new Error('导入的音频为空，请换一个链接。');
@@ -3602,7 +3600,7 @@
         let type = String(blob.type || '').split(';')[0].trim().toLowerCase();
         if (!type || type === 'application/octet-stream') type = mimeFromFilename(filename);
         const file = new File([blob], filename, { type: type });
-        return { ok: true, file: file, filename: filename, usedYtdlp: usedYtdlp, source: usedYtdlp ? 'yt-dlp' : '直链下载' };
+        return { ok: true, file: file, filename: filename, importPolicy: importPolicy, source: '直链下载' };
       });
     }).then(function (imported) {
       state.importing = false;
