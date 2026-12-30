@@ -162,7 +162,14 @@ $hash = (Get-FileHash -Algorithm SHA256 $OutApk).Hash.ToLowerInvariant()
 Write-Host ("APK: {0} ({1} bytes)" -f $OutApk, $size)
 Write-Host ("SHA256: {0}" -f $hash)
 $sums = Join-Path $Dist "SHA256SUMS.txt"
-Set-Content -Path $sums -Value ("{0}  {1}" -f $hash, (Split-Path -Leaf $OutApk)) -Encoding ASCII
+$sumLines = @(("{0}  {1}" -f $hash, (Split-Path -Leaf $OutApk)))
+# Keep checksums for sibling release artifacts (e.g. the standalone UI zip).
+$uiZip = Join-Path $Dist "GuitarTabStudio-ui-standalone.zip"
+if (Test-Path $uiZip) {
+    $uiHash = (Get-FileHash -Algorithm SHA256 $uiZip).Hash.ToLowerInvariant()
+    $sumLines += ("{0}  {1}" -f $uiHash, (Split-Path -Leaf $uiZip))
+}
+Set-Content -Path $sums -Value $sumLines -Encoding ASCII
 
 # Keep the repository clean: staged www assets are reproducible.
 if (Test-Path $Www) { Remove-Item $Www -Recurse -Force -ErrorAction SilentlyContinue }

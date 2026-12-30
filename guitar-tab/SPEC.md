@@ -1,4 +1,4 @@
-﻿# GuitarTab Studio 规格说明书（SPEC）
+# GuitarTab Studio 规格说明书（SPEC）
 
 | 项目 | 内容 |
 |---|---|
@@ -1335,7 +1335,7 @@ guitar-tab\py.cmd desktop.py assets\demo_riff.wav --screenshot artifacts\desktop
 - `AndroidManifest.xml` 新增 `android.permission.MODIFY_AUDIO_SETTINGS`，版本升至 `versionCode="11"` / `versionName="2.9"`。
 - 新增 `NativeAudioRecorder.java`（Android `AudioRecord` 直出 16-bit 单声道 WAV，依次尝试 22050/44100/48000/16000 Hz，支持实时电平、5 分钟 / 60 MB 上限与自动清理）；`AssetServer.java` 仅只读提供当前 `/_recording/<token>.wav`；`LocalBridge.java` 暴露 `startNativeRecord` / `stopNativeRecord` / `cancelNativeRecord` / `getNativeRecordLevel` / `isNativeRecording` 并更新 `appInfo()` 为 `GuitarTabStudio/2.9 offline`。
 - `MainActivity.java` 修复 `onPermissionRequest`（仅授予 `RESOURCE_AUDIO_CAPTURE`、拒绝被覆盖的旧请求并捕获 `IllegalStateException`）、实现 `onPermissionRequestCanceled`、将 `setMediaPlaybackRequiresUserGesture` 设为 `false`，并在 `onDestroy` 释放录音器与待处理回调。
-- 产物：`dist/GuitarTabStudio-android-2.9-offline.apk`（**11,009,404 字节**，SHA-256 `18f67c5b3dbe77bcf2f9b08f7bdb6aef28af301112b9d05de679afc2b8080a22`，debug v2/v3，45 条目 / www 34 条目，`launchMode=2`）；旧 `2.8` APK 已删除；独立 UI 包同步刷新（`704,760` 字节，SHA-256 `0aa042b96da3faf61e95a6e440de1b6a7ae213327378de07794b7c442e1f0b48`）。
+- 产物（历史构建）：`dist/GuitarTabStudio-android-2.9-offline.apk`（**11,009,404 字节**，SHA-256 `18f67c5b3dbe77bcf2f9b08f7bdb6aef28af301112b9d05de679afc2b8080a22`，debug v2/v3，45 条目 / www 34 条目，`launchMode=2`）；旧 `2.8` APK 已删除；独立 UI 包同步刷新（`704,760` 字节，SHA-256 `0aa042b96da3faf61e95a6e440de1b6a7ae213327378de07794b7c442e1f0b48`）。v1.0.0 已以 Android 3.0 重新打包（versionCode 12 / versionName 3.0，含技巧识别模块），见仓库 `CHANGELOG.md`。
 
 ### 28.5 测试与验收
 

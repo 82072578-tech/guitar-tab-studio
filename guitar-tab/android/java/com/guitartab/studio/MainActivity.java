@@ -35,7 +35,7 @@ import java.util.Locale;
 import java.util.UUID;
 
 /**
- * GuitarTab Studio · 安卓离线版（2.9）。
+ * GuitarTab Studio · 安卓离线版（3.0）。
  *
  * 与 1.0 的局域网客户端不同：APK 自带 Python（Pyodide/WASM）、前端与示例音频，
  * 启动后在本机 127.0.0.1 起一个只读静态服务器，WebView 打开 ?offline=1 页面。
@@ -452,7 +452,7 @@ public class MainActivity extends Activity {
         }
         if (item.getItemId() == 2) {
             new AlertDialog.Builder(this)
-                    .setTitle("GuitarTab Studio 离线版 2.9")
+                    .setTitle("GuitarTab Studio 离线版 3.0")
                     .setMessage("完全离线：内置 Python（Pyodide）、numpy 与前端页面，音频分析与 TAB/和弦/效果器计算全部在本机完成，不需要电脑。\n\n首次打开音频时加载离线引擎需要数秒；较长音频的分析耗时取决于手机性能。\n\n支持 wav / mp3 / flac / m4a / ogg / webm；内置原生麦克风录音（直出 WAV，不依赖 WebView 编码）；可切换木吉他 / 电吉他模式，六线 TAB 谱与效果器分析可导出 PDF，TXT/JSON/PDF 导出保存到「下载/GuitarTab」。\n\n为避免重复占用内存，同一时间仅运行一个离线实例；再次打开会回到当前页面。")
                     .setPositiveButton("知道了", null)
                     .show();

@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 使用说明与常见问题
+    url: https://github.com/82072578-tech/guitar-tab-studio/blob/main/guitar-tab/README.md
+    about: 安装、启动、录音、导出与限制说明
+  - name: 安卓离线版说明
+    url: https://github.com/82072578-tech/guitar-tab-studio/blob/main/guitar-tab/android/README.md
+    about: APK 安装、签名变更与重新构建说明

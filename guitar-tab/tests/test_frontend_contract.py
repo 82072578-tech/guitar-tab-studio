@@ -203,11 +203,11 @@ class FrontendContractTest(unittest.TestCase):
         for token in ("saveBase64", "application/pdf", "Base64.decode"):
             self.assertIn(token, bridge, f"LocalBridge 缺少 PDF 保存契约：{token}")
         manifest = _read_text(ROOT / "android" / "AndroidManifest.xml")
-        self.assertIn('android:versionName="2.9"', manifest)
-        self.assertIn('android:versionCode="11"', manifest)
+        self.assertIn('android:versionName="3.0"', manifest)
+        self.assertIn('android:versionCode="12"', manifest)
         self.assertIn('android:launchMode="singleTask"', manifest)
         self.assertIn('android.permission.MODIFY_AUDIO_SETTINGS', manifest)
-        self.assertIn('GuitarTabStudio/2.9 offline', bridge)
+        self.assertIn('GuitarTabStudio/3.0 offline', bridge)
         self.assertIn('startNativeRecord', bridge)
         main_activity = _read_text(
             ROOT / "android" / "java" / "com" / "guitartab" / "studio" / "MainActivity.java"

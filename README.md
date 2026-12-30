@@ -1,5 +1,9 @@
 # GuitarTab Studio
 
+[![Release](https://img.shields.io/github/v/release/82072578-tech/guitar-tab-studio?label=release)](https://github.com/82072578-tech/guitar-tab-studio/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](guitar-tab/requirements.txt)
+
 **音频 → 电吉他 / 木吉他六线 TAB**：上传或录制一段音乐，自动提取单声部旋律、生成六线 ASCII TAB、指板位置、和弦解读与效果器参数参考。
 
 本项目是本地离线应用（Windows / macOS / Linux），提供三种使用形态：
@@ -10,6 +14,15 @@
 - **Android 离线 APK**：内置 Pyodide + numpy，完全在手机本地分析，无需电脑/网络
 
 > 完整工程位于 [guitar-tab/](guitar-tab/) 子目录。仓库保留该层级，文档中的 `guitar-tab\...` 命令可直接从仓库根复制运行。
+
+## 下载（v1.0.0）
+
+- **Android 离线 APK（3.0）**：[GuitarTabStudio-android-3.0-offline.apk](guitar-tab/dist/GuitarTabStudio-android-3.0-offline.apk)
+  — 11,034,058 字节，versionCode 12 / versionName 3.0，已同步最新技巧识别（`backend/techniques.py`）与四向联动界面，内置原生 `AudioRecord` 录音，debug 签名 v2/v3。
+  **从 2.9 升级前请先卸载旧版**：v1.0.0 重新生成了调试签名证书，签名不一致无法覆盖安装（卸载会清除手机上的样本历史）。
+- **独立 UI 前端包**：[GuitarTabStudio-ui-standalone.zip](guitar-tab/dist/GuitarTabStudio-ui-standalone.zip)
+  — 717,348 字节（纯前端原生 UI + 零依赖 `ui-adapter.js`，支持双击离线预览或接入真实后端，可通过 `python guitar-tab/tools/package_ui.py` 重新生成）。
+- **SHA-256 校验和**：[SHA256SUMS.txt](guitar-tab/dist/SHA256SUMS.txt)；发行说明见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Release v1.0.0](https://github.com/82072578-tech/guitar-tab-studio/releases/tag/v1.0.0)。
 
 ## 快速开始
 
@@ -22,12 +35,6 @@ guitar-tab\start-desktop.cmd    :: Windows 桌面版
 
 依赖：Python 3.10+（推荐 3.12；`py.cmd`/`py.sh` 会自动发现解释器，也可使用 DSH 内置 Python）+ numpy + ffmpeg（非 WAV 格式需要，可选）。
 可选增强：`guitar-tab\setup_deps.cmd`（Windows）/ `guitar-tab/setup_deps.sh`（POSIX）安装 scipy / soundfile / librosa。
-
-**Android 安装包**：[guitar-tab/dist/GuitarTabStudio-android-2.9-offline.apk](guitar-tab/dist/GuitarTabStudio-android-2.9-offline.apk)
-（11,009,404 字节，versionCode 11 / versionName 2.9，内置原生 `AudioRecord` 录音，debug 签名 v2/v3，SHA-256 见 [SHA256SUMS.txt](guitar-tab/dist/SHA256SUMS.txt)；基于 v1.3.6 构建，尚未重打最新技巧识别模块）。
-
-**独立 UI 前端包**：[guitar-tab/dist/GuitarTabStudio-ui-standalone.zip](guitar-tab/dist/GuitarTabStudio-ui-standalone.zip)
-（纯前端原生 UI + 零依赖 `ui-adapter.js`，支持双击离线预览或接入真实后端，可通过 `python guitar-tab/tools/package_ui.py` 重新生成）。
 
 ## 功能
 
@@ -47,11 +54,15 @@ guitar-tab\start-desktop.cmd    :: Windows 桌面版
 ## 文档
 
 - 使用说明：[guitar-tab/README.md](guitar-tab/README.md)
+- 变更日志：[CHANGELOG.md](CHANGELOG.md)
+- 贡献指南：[CONTRIBUTING.md](CONTRIBUTING.md)
 - 规格与接口契约：[guitar-tab/SPEC.md](guitar-tab/SPEC.md)
 - 安卓离线版：[guitar-tab/android/README.md](guitar-tab/android/README.md)
 - 环境勘察：[guitar-tab/docs/ENV.md](guitar-tab/docs/ENV.md)
+- 移动端说明：[guitar-tab/docs/MOBILE.md](guitar-tab/docs/MOBILE.md)
 - PDF 导出说明：[guitar-tab/docs/PDF_EXPORT.md](guitar-tab/docs/PDF_EXPORT.md)
 - 第三方组件与许可证：[guitar-tab/THIRD_PARTY_NOTICES.md](guitar-tab/THIRD_PARTY_NOTICES.md)
+- 验证记录：[guitar-tab/VERIFICATION.md](guitar-tab/VERIFICATION.md) · 代码审查记录：[guitar-tab/REVIEW.md](guitar-tab/REVIEW.md)
 
 ## 截图
 
@@ -66,7 +77,7 @@ guitar-tab\start-desktop.cmd    :: Windows 桌面版
 guitar-tab\py.cmd -m unittest discover -s guitar-tab/tests -t guitar-tab
 ```
 
-v1.3.6（含三端录音升级）全量 **370 项**测试通过；本次增量新增 `test_techniques.py`（9 项）并通过 `test_tab.py` + `test_techniques.py` + `test_ui_static.py` 共 **102 项**测试、`node --check` 与 Node DOM / Fake IndexedDB 行为校验（当前受限环境未安装 `numpy`，建议在含 `numpy` 的本机环境复跑全量 `unittest discover`）。Android 侧无真机/模拟器，交付前完成构建、签名、APK 资源检查与静态校验。
+v1.0.0 全量 **381 项**测试通过（Python 3.12.14 + numpy 2.3.5 + ffmpeg 9.1；其中 2 项转码测试在未安装 ffmpeg 时自动跳过），`node --check` 与 Node DOM / Fake IndexedDB 行为校验通过。Android 3.0 APK 已重新构建，并完成 v2/v3 签名校验、`aapt2 badging` 与资源检查（含 `techniques.py`、无测试页）；本环境无真机/模拟器，未做真机安装与性能实测。
 
 ## 许可
 
